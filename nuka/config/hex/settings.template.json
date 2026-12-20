@@ -474,6 +474,18 @@
       {
         "matched_phrase": "юникод",
         "output": "Unicode"
+      },
+      {
+        "matched_phrase": "Нука",
+        "output": "Ну-ка"
+      },
+      {
+        "matched_phrase": "Nuka",
+        "output": "Ну-ка"
+      },
+      {
+        "matched_phrase": "Nuca",
+        "output": "Ну-ка"
       }
     ],
     "transformations": [
