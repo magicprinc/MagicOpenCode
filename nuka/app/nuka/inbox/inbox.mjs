@@ -91,6 +91,13 @@ function cleanText(value, maxLength) {
   return cleaned.replace(/\s+/g, " ").trim().slice(0, maxLength);
 }
 
+function localDate() {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
 /**
  * Plain text for Markdown notes: neutralize links, images and embedded HTML.
  * @param {unknown} value
@@ -142,11 +149,12 @@ export function parseTaskResult(raw) {
  * one critical section and another writer cannot corrupt the file.
  * @param {{slug: string, title: string, description: string}} task
  * @param {string} inboxPath
- * @param {{ lockTimeoutMs?: number, deadlineAt?: number }} options
+ * @param {{ lockTimeoutMs?: number, deadlineAt?: number, createdDate?: string }} options
  */
 export async function appendTask(task, inboxPath = INBOX_PATH, {
   lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
   deadlineAt,
+  createdDate = localDate(),
 } = {}) {
   const title = plainText(task.title, 120);
   const description = plainText(task.description, 2000);
@@ -176,7 +184,7 @@ export async function appendTask(task, inboxPath = INBOX_PATH, {
       : existing.endsWith(newline + newline)
         ? ""
         : existing.endsWith(newline) ? newline : newline + newline;
-    const block = `## ${anchor} — ${escapeMarkdownText(title)}${newline}${newline}${escapeMarkdownText(description)}${newline}`;
+    const block = `## ${anchor} — ${escapeMarkdownText(title)}${newline}${newline}Добавлено: ${createdDate}${newline}${newline}${escapeMarkdownText(description)}${newline}`;
     if (Date.now() + reserveMs > effectiveDeadline) throw new Error("Время на запись в INBOX.md истекло");
     await appendFile(inboxPath, separator + block, "utf8");
     return { anchor, title, description };

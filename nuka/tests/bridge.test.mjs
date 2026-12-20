@@ -196,10 +196,12 @@ test("task command uses the real default appender with inboxPath and deadline op
     const result = await handle({ text: "Ну-ка, дело проверить запись", context: appContext }, transport, {
       inboxPath: file,
       deadlineAt: Date.now() + 3000,
+      now: Date.parse("2026-12-20T23:30:00.000Z"),
+      timeZone: "Europe/Moscow",
     });
     assert.equal(result.text, "Дело добавлено: real_task_1 — Проверить запись");
     const content = await readFile(file, "utf8");
-    assert.ok(content.startsWith("existing note\n\n## real_task_1 — Проверить запись\n"));
+    assert.equal(content, "existing note\n\n## real_task_1 — Проверить запись\n\nДобавлено: 2026-12-21\n\nЗаписать через реальный writer.\n");
     assert.ok(content.endsWith("\n\nЗаписать через реальный writer.\n"));
     await assert.rejects(readFile(join(dir, ".INBOX.md.lock"), "utf8"), error => error.code === "ENOENT");
   } finally {
@@ -234,16 +236,20 @@ test("appendTask writes once, preserves existing notes, separates entries and pi
   try {
     const file = join(dir, "INBOX.md");
     await writeFile(file, "", "utf8");
-    const first = await appendTask({ slug: "obsidian_setup", title: "Изучить Obsidian", description: "Найти плагины." }, file);
+    const first = await appendTask({ slug: "obsidian_setup", title: "Изучить Obsidian", description: "Найти плагины." }, file, {
+      createdDate: "2026-12-20",
+    });
     assert.equal(first.anchor, "obsidian_setup_1");
-    assert.equal(await readFile(file, "utf8"), "## obsidian_setup_1 — Изучить Obsidian\n\nНайти плагины.\n");
+    assert.equal(await readFile(file, "utf8"), "## obsidian_setup_1 — Изучить Obsidian\n\nДобавлено: 2026-12-20\n\nНайти плагины.\n");
 
-    const second = await appendTask({ slug: "obsidian_setup", title: "Второе дело", description: "Проверить календарь." }, file);
+    const second = await appendTask({ slug: "obsidian_setup", title: "Второе дело", description: "Проверить календарь." }, file, {
+      createdDate: "2026-12-20",
+    });
     assert.equal(second.anchor, "obsidian_setup_2");
     const content = await readFile(file, "utf8");
     assert.equal(content.match(/obsidian_setup_1/g).length, 1);
-    assert.ok(content.includes("## obsidian_setup_1 — Изучить Obsidian\n\nНайти плагины.\n"));
-    assert.ok(content.endsWith("\n## obsidian_setup_2 — Второе дело\n\nПроверить календарь.\n"));
+    assert.ok(content.includes("## obsidian_setup_1 — Изучить Obsidian\n\nДобавлено: 2026-12-20\n\nНайти плагины.\n"));
+    assert.ok(content.endsWith("\n## obsidian_setup_2 — Второе дело\n\nДобавлено: 2026-12-20\n\nПроверить календарь.\n"));
     await assert.rejects(appendTask({ slug: "x", title: "t", description: "d" }, join(dir, "missing.md")));
   } finally {
     await rm(dir, { recursive: true, force: true });

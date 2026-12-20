@@ -131,7 +131,7 @@ async function handleWebCommand(route, original, transport, queries, selectSourc
   return result ? { text: result } : failed(route, original, COMMAND_INVALID_REPLY);
 }
 
-async function handleTask(route, original, transport, saveTask, deadlineAt) {
+async function handleTask(route, original, transport, saveTask, deadlineAt, createdDate) {
   const fallback = route.source === "clipboard" ? COMMAND_FAILED : original;
   let response;
   try {
@@ -149,7 +149,7 @@ async function handleTask(route, original, transport, saveTask, deadlineAt) {
   try {
     // Confirmation is returned only after the append succeeded, so its anchor is
     // proof that the note exists and a stable reference for later messages.
-    const saved = await saveTask(task, { deadlineAt });
+    const saved = await saveTask(task, { deadlineAt, createdDate });
     return { text: `Дело добавлено: ${saved.anchor} — ${saved.title}` };
   } catch {
     return { text: fallback };
@@ -195,7 +195,7 @@ export async function handle(request, transport, {
       return { text: error instanceof UserError ? error.message : COMMAND_FAILED };
     }
   }
-  if (route.action === "task") return handleTask(route, text, transport, save, deadlineAt);
+  if (route.action === "task") return handleTask(route, text, transport, save, deadlineAt, currentTime.date);
   if (route.action === "action_items") route = { ...route, prompt: buildActionItemsPrompt(route.input, currentTime) };
   if (route.action === "joke") {
     return handleWebCommand(route, text, transport, jokeQueries(route.input), selectJokeCandidates, buildJokePrompt, selectJokeReply);
