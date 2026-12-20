@@ -37,6 +37,7 @@ MagicOpenCode is my workshop for tools that make working with OpenCode faster, s
 | **Nuka** | Voice assistant for Hex + OpenCode | [nuka/README.md](nuka/README.md) |
 | **BrowserKit** | Headless Chrome/Camoucat capture, layout audit and stealth tools for agents | [browser/README.md](browser/README.md) |
 | **Sidebar Settings** | Restores a persistent Settings entry in the OpenCode Desktop left sidebar | [plugin_settings/README.md](plugin_settings/README.md) |
+| **Hack Width** | Local binary workaround to widen the OpenCode Desktop chat column | [hack_width/README.md](hack_width/README.md) |
 
 ---
 
