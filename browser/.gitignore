@@ -1,0 +1,17 @@
+# Local runtime output (the default is outside the repository)
+artifacts/
+profiles/
+*.har
+*.api.json
+*.har.orig
+
+# Local test and analysis records
+.planning/
+
+# Python and tool caches
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.pyright/

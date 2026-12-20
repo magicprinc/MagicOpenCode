@@ -1,0 +1,25 @@
+{
+  "sha256": "56c5d5dd35128f51efe012a77f01a36f605c78c2e8401d6faefae655b9db9660",
+  "report_url": "https://www.virustotal.com/gui/file/56c5d5dd35128f51efe012a77f01a36f605c78c2e8401d6faefae655b9db9660",
+  "date": "2026-12-18T23:28:32+00:00",
+  "stats": {
+    "malicious": 1,
+    "suspicious": 0,
+    "undetected": 65,
+    "harmless": 0,
+    "timeout": 0,
+    "confirmed-timeout": 0,
+    "failure": 0,
+    "type-unsupported": 3
+  },
+  "detections": [
+    {
+      "engine_name": "APEX",
+      "engine_version": "6.855",
+      "engine_update": "20261216",
+      "category": "malicious",
+      "result": "Malicious",
+      "method": "blacklist"
+    }
+  ]
+}

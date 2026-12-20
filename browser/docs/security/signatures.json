@@ -1,0 +1,272 @@
+[
+  {
+    "file": "AccessibleMarshal.dll",
+    "hash": "AE04FB7F12FDE411340A1B6B5E482C7D85351ADCB05605A76A3B1737D7EB291B",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "camoucat.exe",
+    "hash": "56C5D5DD35128F51EFE012A77F01A36F605C78C2E8401D6FAEFAE655B9DB9660",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "concrt140.dll",
+    "hash": "54716F0738AF891F283D213B5C8D11B25896BB8EE3097D301EAE718560CF974E",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "CoreMessagingXP.dll",
+    "hash": "049A1379592513D05BADA39D43A46124833C2E5F6EC2EEC299927339E12D57DF",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "dxcompiler.dll",
+    "hash": "B4450D0257579F35C4668CFC227346E355EB43995C2A47A2DC28C96D46ED6195",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "freebl3.dll",
+    "hash": "A61E16EA9152E5051ACD7A37DDE4DDC70A665EC42B200DB5FF7754FABA4355F5",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "gkcodecs.dll",
+    "hash": "A778D5B5E67B4CB6DABFBB4918B87A70BDA9193A1F2880329A223F1269AC3AA8",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "InstallationDirLayout.dll",
+    "hash": "2D400CFD52C89A1F3F62657016661FFB5DEBC9483367A97E6BADA25282288667",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "lgpllibs.dll",
+    "hash": "AE99009766566160F28850B173E59BB8A2E6C5BF267E2921F87F2D90F63B2F8F",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "libEGL.dll",
+    "hash": "E2014CD06A54A8721BE81A6B1D95CE52A2A074556A44A5495B67F5042B5DF292",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "libGLESv2.dll",
+    "hash": "A418D6C233A9D46D5604C95D19DDF36D1F002A59FFD7A4E0326B0CFB32E20736",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "marshal.dll",
+    "hash": "E39108048F78DF267F6A4DAE912B997046425FAD98966C2CCB8AA84932BEF647",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "Microsoft.InputStateManager.dll",
+    "hash": "D7480554E2C70A82EC3C2F08E10D82062827982E77751A1D73658C07A7003593",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "Microsoft.Internal.FrameworkUdk.dll",
+    "hash": "76FA4A93D1AE9C77F8C89222FBE7870E9B7C6ECCF8D35D91EC43404DF180E29C",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "Microsoft.UI.Composition.OSSupport.dll",
+    "hash": "31AE35A221A818F7993FD47870F61A6D2E99176D9958854AFE81AE3F9BBD0593",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "Microsoft.UI.Input.dll",
+    "hash": "F0CD283D139AA6D8DABBB7DDB4E9E030C3FD8AE7F3825437034C1ECF63154306",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "Microsoft.UI.Windowing.Core.dll",
+    "hash": "380262ED900765A811CB71E15F243053EF901377C12D24084EC59BF48CE331D9",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "Microsoft.UI.Windowing.dll",
+    "hash": "C875035075A1C59F658F4B232F1D8A07FEE479D1FF3A5FEBE8BB448D7AA990CC",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "Microsoft.WindowsAppRuntime.dll",
+    "hash": "FF2139E2E4A454A23EA624717CD7F867FD8ED92B54F718657159452CD59440FF",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "Microsoft.WindowsAppRuntime.Insights.Resource.dll",
+    "hash": "FD3B03BE01FCEC958CFABADCA9E1A301B4D15392DFB9B7C56A9907051D9A30BE",
+    "status": "Valid",
+    "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "mozavcodec.dll",
+    "hash": "810C25AD8D6AA57E5FD04F6EEF8620582B82A300E435F8970E08F8031C9D91BD",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "mozavutil.dll",
+    "hash": "028635BE103423EABC15E384E77BA96556BF82BB43CE6422557E1C450E4FCCDA",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "mozglue.dll",
+    "hash": "6A46373E8C47B85DF644A015E2ED836C4EE4573ABD6016BBD23ECFD1EC59AB9D",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "mozinference.dll",
+    "hash": "D1E4A5BDC64D46017FB5CBABCCCBF7FD34147F31DBB7B4D9AE43DB5BF7F0D3CC",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "msvcp140_1.dll",
+    "hash": "206C931BF90FDAD8816DE3B5E2EF80B2BCAA9406C89ECC05FE6FDDFFE251E982",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "msvcp140_2.dll",
+    "hash": "D50D7883F20D1DC6191768D3746F52DD9CAC89C346FFAED5BE1F110C2F34A838",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "msvcp140_atomic_wait.dll",
+    "hash": "3D0CBFAA1BF3EECF5A3F4491D2960EE803CB994F30292C6ADC4A07C498F60E2B",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "msvcp140_codecvt_ids.dll",
+    "hash": "8A65C7596EF2E6938731F5A1058E7E40145B6D97967CC649231A076B9A608D78",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "msvcp140.dll",
+    "hash": "7C26614E1D733892C2DEAC7E245CE115504B1D80592DD0A01B08E3E5A55F89CA",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "nmhproxy.exe",
+    "hash": "D8DB93E567F6B434DA76618AB3550B3F3015C51AAC557FF8DFBE673AFFB22931",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "notification-helper.exe",
+    "hash": "363D39506F10A6FBBF09D4BDE7484626C09EE6EEA5972E6D3C820FD29457E05A",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "notificationserver.dll",
+    "hash": "9DC366826299CF9AFE9DDDEF77C6A900E1950DA836AFAC6F7E1F2CA73ABEC306",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "nss3.dll",
+    "hash": "8C7A315F2AEE4B50377851C82F06426DAC57FE7DDE33AE81665813D43044EB34",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "onnxruntime.dll",
+    "hash": "D1D013F81FAF4CDF59CA0DABF043198C53C962E79C4BAB69B507C0C199FCAEF9",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "plugin-container.exe",
+    "hash": "BABEA7A913925F2A77169B34EC4D6BF5AC7A4BE68DB81F9B84FF33D96F2F2886",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "private_browsing.exe",
+    "hash": "6DC6A14F5246F069C9853BD570E0BF0535AA98431107D4A202079C0B69264DED",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "softokn3.dll",
+    "hash": "05C71F3DE8F8C822AD0E8489C47C898B4A8D6245856A730BD699880C053000F9",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "vccorlib140.dll",
+    "hash": "09F93D5FF96AE09767F3E1AF3CDD43A5A58F2598654FC63089429BB6F9F4737F",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "vcruntime140_1.dll",
+    "hash": "A7146C08F89FE5B04541AB507CDB59FF7B44534D4BA3C668A426C6450A03434E",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "vcruntime140_threads.dll",
+    "hash": "40F39E8CEE5F5A531B4010E18B807E8FE265B908DC58F959ECB7EBC6EA6CB11A",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "vcruntime140.dll",
+    "hash": "D1F4225DF2CD877DBF130D5668A021DCE3F94118455FF5EC952061C30AFC9CE7",
+    "status": "Valid",
+    "signer": "CN=Microsoft Windows Software Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+  },
+  {
+    "file": "xul.dll",
+    "hash": "151CED070D885C5B3D415911B02F0E3A7C75F4669403AE3EB01AE7D3F783A280",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "desktop-launcher.exe",
+    "hash": "ED5C5FD4D3A58E9B7B60DD6AB1E6D6814853F65CB8576B6D2C692DCBB515F15B",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "clearkey.dll",
+    "hash": "805314305EDDC2397199E324D184B8FFCF6E756101E86984FAE066A8E09B84F8",
+    "status": "NotSigned",
+    "signer": null
+  },
+  {
+    "file": "InstallationDirLayout.dll",
+    "hash": "C5E5A4087B1FD63F229F863D524C6A4368C306955CBECC2BB6DD47FF0BBBB162",
+    "status": "NotSigned",
+    "signer": null
+  }
+]
