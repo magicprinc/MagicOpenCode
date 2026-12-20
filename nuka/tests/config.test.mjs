@@ -31,7 +31,7 @@ function secretKeyPaths(value, path = "template", hits = []) {
 
 test("Hex settings template is valid, contains the full replacement set and no secret-like keys", async () => {
   const template = JSON.parse(await readFile(hexTemplatePath, "utf8"));
-  assert.deepEqual(validateTemplate(template), { ruleCount: 121, transformations: ["nuka-voice"] });
+  assert.deepEqual(validateTemplate(template), { ruleCount: 122, transformations: ["nuka-voice"] });
   assert.deepEqual(secretKeyPaths(template), []);
   assert.equal(template["labs.voice_prompt"], false);
   assert.equal(template["labs.dictation_style_choice"], "verbatim");
@@ -42,7 +42,7 @@ test("Hex settings template is valid, contains the full replacement set and no s
   assert.equal(mode.name, "Global");
   assert.deepEqual(mode.transformations, ["nuka-voice"]);
   assert.equal(mode.post_processing.enabled, false);
-  assert.equal(mode.replacements.length, 121);
+  assert.equal(mode.replacements.length, 122);
   assert.ok(mode.replacements.some(rule => rule.matched_phrase === "линкиден" && rule.output === "LinkedIn"));
   assert.ok(mode.replacements.some(rule => rule.matched_phrase === "юникод" && rule.output === "Unicode"));
   for (const phrase of ["Нука", "Nuka", "Nuca"]) {
@@ -50,6 +50,7 @@ test("Hex settings template is valid, contains the full replacement set and no s
   }
   assert.ok(mode.replacements.some(rule => rule.matched_phrase === "Ишью" && rule.output === "issue"));
   assert.ok(mode.replacements.some(rule => rule.matched_phrase === "опен код" && rule.output === "OpenCode"));
+  assert.ok(mode.replacements.some(rule => rule.matched_phrase === "Апдейт" && rule.output === "update"));
   assert.equal("transcription.model" in template, false);
   assert.equal(JSON.stringify(template).includes("jevApiKey"), false);
 
@@ -120,6 +121,6 @@ test("deploy-hex and restore-hex-settings dry-runs and a temporary deploy work w
 
   const restore = spawnSync(process.execPath, [restoreScript, "--dry-run"], { encoding: "utf8" });
   assert.equal(restore.status, 0, restore.stderr);
-  assert.match(restore.stdout, /Rules: 121; transformations: nuka-voice; voice_prompt: off/);
+  assert.match(restore.stdout, /Rules: 122; transformations: nuka-voice; voice_prompt: off/);
   assert.match(restore.stdout, /Dry run: validation passed/);
 });

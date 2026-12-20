@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Restore the Nuka-related Hex settings from config/hex/settings.template.json:
-// the 121 global replacements, the active nuka-voice transformation, disabled
+// the 122 global replacements, the active nuka-voice transformation, disabled
 // built-in voice prompt, dictation style/flags and the Right Shift / Ctrl+Num 1
 // hotkeys. Other personal Hex settings, API tokens and the chosen local ASR model
 // are intentionally left untouched.

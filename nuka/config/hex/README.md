@@ -6,7 +6,7 @@
 
 | Key | Purpose |
 |---|---|
-| `dictation_processing.default_mode` | The Global mode: `name: "Global"`, empty app/site filters, built-in `post_processing` disabled, `transformations: ["nuka-voice"]` so every desktop dictation goes through Nuka, and **121 global replacements** that normalize recurring speech-recognition confusions (`саммари`/`суммари` → `summary`, `коммит` → `commit`, `ревью` → `review`, `линкиден` → `LinkedIn`, `юникод`/`юникот` → `Unicode`, spoken punctuation and symbols, and more). |
+| `dictation_processing.default_mode` | The Global mode: `name: "Global"`, empty app/site filters, built-in `post_processing` disabled, `transformations: ["nuka-voice"]` so every desktop dictation goes through Nuka, and **122 global replacements** that normalize recurring speech-recognition confusions (`саммари`/`суммари` → `summary`, `коммит` → `commit`, `ревью` → `review`, `линкиден` → `LinkedIn`, `юникод`/`юникот` → `Unicode`, spoken punctuation and symbols, and more). |
 | `labs.voice_prompt` | `false` — disables Hex's built-in voice prompt so it does not intercept phrases starting with «Ну-ка». |
 | `labs.dictation_style` / `labs.dictation_style_choice` | Enables the local dictation style layer in `verbatim` mode, so Hex does not rewrite transcripts before Nuka sees them. |
 | `labs.spoken_formatting` / `labs.spoken_symbols` | Keeps Hex's local spoken symbol/formatting handling enabled before the Nuka transformation. |

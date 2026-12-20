@@ -494,6 +494,10 @@
       {
         "matched_phrase": "опен код",
         "output": "OpenCode"
+      },
+      {
+        "matched_phrase": "Апдейт",
+        "output": "update"
       }
     ],
     "transformations": [

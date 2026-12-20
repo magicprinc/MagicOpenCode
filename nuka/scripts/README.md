@@ -21,7 +21,7 @@ Use this for a portable copy. On a machine where the repository stays in place y
 
 ## `restore-hex-settings.mjs`
 
-Validates [config/hex/settings.template.json](../config/hex/settings.template.json), backs up `%APPDATA%\hex\settings.json`, applies the safe subset through `hex settings apply - --json` and reads the result back to confirm that all 121 replacements and the `nuka-voice` transformation are active. Other Hex settings, tokens and the selected local ASR model stay untouched.
+Validates [config/hex/settings.template.json](../config/hex/settings.template.json), backs up `%APPDATA%\hex\settings.json`, applies the safe subset through `hex settings apply - --json` and reads the result back to confirm that all 122 replacements and the `nuka-voice` transformation are active. Other Hex settings, tokens and the selected local ASR model stay untouched.
 
 ```powershell
 # Validate the template without touching Hex
