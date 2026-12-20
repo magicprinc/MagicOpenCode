@@ -1,6 +1,6 @@
 // Dependency-free ESLint config using the globally installed ESLint CLI.
 export default [{
-  files: ["app/**/*.js", "app/**/*.mjs", "tests/**/*.mjs", "scripts/**/*.mjs"],
+  files: ["app/**/*.js", "app/**/*.mjs", "tests/**/*.mjs", "scripts/**/*.mjs", "eval/**/*.mjs"],
   languageOptions: {
     ecmaVersion: 2026,
     sourceType: "module",

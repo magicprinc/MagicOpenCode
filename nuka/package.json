@@ -5,8 +5,8 @@
   "type": "module",
   "description": "Voice assistant integration between Hex dictation and a running local OpenCode service",
   "scripts": {
-    "test": "node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs tests/config.test.mjs",
-    "lint": "biome lint app tests scripts && eslint app tests scripts",
-    "check": "node --check app/nuka/bridge.mjs && biome lint app tests scripts && eslint app tests scripts"
+    "test": "node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs tests/config.test.mjs tests/eval.test.mjs",
+    "lint": "biome lint app tests scripts eval && eslint app tests scripts eval",
+    "check": "node --check app/nuka/bridge.mjs && biome lint app tests scripts eval && eslint app tests scripts eval"
   }
 }

@@ -11,8 +11,8 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 
 ## 0. Build an evaluation baseline first
 
-- [ ] Create a small synthetic eval set per action (JSONL or JS fixtures) with input, invariants and optional reference output.
-- [ ] Separate fast offline unit tests from a manual live-eval runner; keep live evals out of `pnpm test` because model output varies.
+- [x] Create a small synthetic eval set per action (JSONL or JS fixtures) with input, invariants and optional reference output. (Implemented in `eval/synthetic-cases.mjs`.)
+- [x] Separate fast offline unit tests from a manual live-eval runner; keep live evals out of `pnpm test` because model output varies. (Implemented in `eval/run-live-eval.mjs` + `tests/eval.test.mjs`.)
 - [ ] Define per-action quality criteria:
   - cleanup: meaning, negation, numbers, IDs/URLs, punctuation, added words, over-correction;
   - translate / по-русски: fluency, terminology, preserved facts, natural Russian/English;
@@ -159,7 +159,7 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 - [x] Normalize search queries deterministically in code: drop command words/filler words, collapse whitespace and punctuation, cap length; measure retrieval quality against raw dictated text before considering an LLM query-rewriter. (Implemented in `commands/search-query.mjs`; retrieval A/B measurement remains.)
 - [x] Deduplicate joke search results by canonical source ID/host alias (for example `v1/v2/v3.anekdot.ru/id/<id>`) in code, keeping the best snippet.
 - [x] Validate answer citations against supplied source URLs in code; strip or flag any URL the model returns outside that set.
-- [ ] Put deterministic output post-processing in code: trim, strip accidental code fences, normalize whitespace and verify required shapes before considering any model retry.
+- [ ] Put deterministic output post-processing in code: trim, strip accidental code fences, normalize whitespace and verify required shapes before considering any model retry. (Trim/whitespace/JSON/symbol/link guards implemented; accidental full-answer code fence stripping is still open.)
 - [x] Keep command trigger normalization (prefix variants, `юникод`/`Unicode`, LinkedIn speech variants) in code, not in prompts.
 - [ ] Record local latency/failure categories without storing user text, so optimization decisions rely on measurements.
 - [ ] For every proposed new LLM step, document why a deterministic rule, template, parser or existing library is insufficient.

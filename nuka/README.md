@@ -8,7 +8,7 @@ Hold a key, speak naturally, and get clean text or useful actions back in the fo
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26.15-339933?logo=node.js&logoColor=white">
   <img alt="OpenCode 2.6.5" src="https://img.shields.io/badge/OpenCode-2.6.5-111111">
   <img alt="Hex dev 2311" src="https://img.shields.io/badge/Hex-dev--2311-5B5BD6">
-  <img alt="Tests 74 passing" src="https://img.shields.io/badge/tests-74%20passing-2EA043">
+  <img alt="Tests 76 passing" src="https://img.shields.io/badge/tests-76%20passing-2EA043">
 </p>
 
 ## Highlights
@@ -167,12 +167,17 @@ scripts/
   README.md                  Deployment and restore instructions
   deploy-hex.mjs             Copy launcher/helper to Hex config, rewrite paths, verify hashes
   restore-hex-settings.mjs   Back up settings, apply template, verify readback
+eval/
+  README.md                  Synthetic-only prompt evaluation rules
+  synthetic-cases.mjs        Observable invariants for the main commands
+  run-live-eval.mjs          Manual runner (--offline routing check or live OpenCode smoke eval)
 tests/
   bridge.test.mjs            Commands, routing, buffer, failures, Unicode/emoji, task lease, transport
   argument-web.test.mjs      Clipboard, URL rules, SSRF, redirects, limits, worker, IP pinning
   joke.test.mjs              Joke queries, site allowlist, candidate bounds, search/fallback flow
-  research.test.mjs          Answer query, source bounds, search/fallback and buffer flows
+  research.test.mjs          Answer query, source bounds, citation filtering and buffer flows
   config.test.mjs            Settings/OpenCode templates, secret-key checks, deploy/restore dry-runs
+  eval.test.mjs              Synthetic eval fixture integrity and offline runner checks
 eslint.config.mjs            Dependency-free ESLint rules
 package.json                 Test/lint/check scripts
 ```
@@ -259,12 +264,15 @@ node --check app/nuka/bridge.mjs
 Or directly:
 
 ```powershell
-node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs tests/config.test.mjs
-biome lint app tests scripts
-eslint app tests scripts
+node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs tests/config.test.mjs tests/eval.test.mjs
+node eval/run-live-eval.mjs --offline   # routing/model checks without model calls
+biome lint app tests scripts eval
+eslint app tests scripts eval
 ```
 
-Current verification: **74/74 tests passing**, Biome and ESLint clean, syntax checks pass, and strict TypeScript checks pass for pure routing/prompt/joke/research/search-query/temporal modules.
+For a manual live prompt evaluation against running OpenCode (synthetic phrases only): `node eval/run-live-eval.mjs [--only <case-id>]`.
+
+Current verification: **76/76 tests passing**, Biome and ESLint clean, syntax checks pass, and strict TypeScript checks pass for pure routing/prompt/joke/research/search-query/temporal modules.
 
 ## Current scope and limitations
 
