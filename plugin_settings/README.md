@@ -4,7 +4,7 @@ A small, dependency-free GUI plugin for **OpenCode Desktop (Rune)** that puts a 
 
 The row uses the same `Layout.OpenSettings()` command as `Ctrl+,`, so it opens Settings directly from any conversation without leaving the current page.
 
-> Tested on OpenCode Desktop **2.6.4** (Rune, Windows x64). It uses the public GUI plugin API (`plugin.defineWindow`, the `sidebar.section` slot and the `Layout` service); if a future OpenCode release changes that API, the plugin may need a small update.
+> Tested on OpenCode Desktop **2.6.4–2.6.6** (Rune, Windows x64); the installed plugin files match this repository's `src/`. It uses the public GUI plugin API (`plugin.defineWindow`, the `sidebar.section` slot and the `Layout` service); if a future OpenCode release changes that API, the plugin may need a small update.
 
 ## Project layout
 
@@ -110,7 +110,7 @@ dist/
 
 `tests/project.test.mjs` verifies the manifest fields, example config, and the project checker.
 
-These are unit tests with mocks; they do not launch the GUI. The row was originally verified in OpenCode Desktop 2.6.4; if a future version changes the `sidebar.section` slot or `Layout.OpenSettings()` service, update the plugin and re-check in the app.
+These are unit tests with mocks; they do not launch the GUI. The row was verified in OpenCode Desktop 2.6.4–2.6.6; if a future version changes the `sidebar.section` slot or `Layout.OpenSettings()` service, update the plugin and re-check in the app.
 
 ## Limitations
 
