@@ -1,11 +1,11 @@
 // Dependency-free ESLint config using the globally installed ESLint CLI.
 export default [{
-  files: ["app/**/*.js", "app/**/*.mjs", "tests/**/*.mjs"],
+  files: ["app/**/*.js", "app/**/*.mjs", "tests/**/*.mjs", "scripts/**/*.mjs"],
   languageOptions: {
     ecmaVersion: 2026,
     sourceType: "module",
     globals: {
-      process: "readonly", Buffer: "readonly", URL: "readonly", URLSearchParams: "readonly",
+      console: "readonly", process: "readonly", Buffer: "readonly", URL: "readonly", URLSearchParams: "readonly",
       AbortSignal: "readonly", fetch: "readonly", Headers: "readonly", Response: "readonly",
       TextDecoder: "readonly", TextEncoder: "readonly", setTimeout: "readonly", clearTimeout: "readonly",
     },

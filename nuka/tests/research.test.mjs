@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { handle, COMMAND_FAILED } from "../app/nuka/bridge.mjs";
-import { ACTIONS } from "../app/nuka/prompts.mjs";
-import { answerQuery, isHttpUrl, selectAnswerSources, MAX_CITATION_URL_CHARS } from "../app/nuka/research.mjs";
+import { ACTIONS } from "../app/nuka/routing/prompts.mjs";
+import { answerQuery, isHttpUrl, selectAnswerSources, MAX_CITATION_URL_CHARS } from "../app/nuka/commands/research.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
 const searchResult = (url, title, content) => ({ url, title, content, time: {} });

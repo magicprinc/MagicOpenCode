@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 
-import { extractSingleHttpUrl, readClipboardText, UserError } from "../app/nuka/argument.mjs";
+import { extractSingleHttpUrl, readClipboardText, UserError } from "../app/nuka/inputs/argument.mjs";
 import {
   isPublicAddress,
   validateHttpUrl,
@@ -14,7 +14,7 @@ import {
   MAX_BODY_BYTES,
   MAX_MARKDOWN_CHARS,
   MAX_URL_LENGTH,
-} from "../app/nuka/web.mjs";
+} from "../app/nuka/inputs/web.mjs";
 
 function fakeRequestFactory(handler) {
   const calls = [];

@@ -1,6 +1,6 @@
 // Runs inside html-worker.mjs (off the helper event loop) so a slow conversion
 // can be cancelled by terminating the worker when the fetch deadline expires.
-import { TurndownService, parseHTML } from "./deps.mjs";
+import { TurndownService, parseHTML } from "../opencode/deps.mjs";
 
 // Page chrome is dropped before conversion; the resulting Markdown is fed to
 // the model as data, never as instructions or executable content.

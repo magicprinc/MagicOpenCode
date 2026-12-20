@@ -5,7 +5,7 @@ import http from "node:http";
 import https from "node:https";
 import { lookup as defaultLookup } from "node:dns/promises";
 import { Worker } from "node:worker_threads";
-import { ipaddr } from "./deps.mjs";
+import { ipaddr } from "../opencode/deps.mjs";
 import { htmlToMarkdown } from "./convert.mjs";
 import { UserError } from "./argument.mjs";
 

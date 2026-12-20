@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { handle, COMMAND_FAILED } from "../app/nuka/bridge.mjs";
-import { ACTIONS } from "../app/nuka/prompts.mjs";
+import { ACTIONS } from "../app/nuka/routing/prompts.mjs";
 import {
   jokeQueries,
   isJokeSite,
@@ -15,7 +15,7 @@ import {
   hasLinkMarkup,
   MIN_GROUNDED_JOKE_CHARS,
   MAX_JOKE_REPLY_CHARS,
-} from "../app/nuka/joke.mjs";
+} from "../app/nuka/commands/joke.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
 const searchResult = (url, title, content) => ({ url, title, content, time: {} });

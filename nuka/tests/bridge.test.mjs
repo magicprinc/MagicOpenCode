@@ -8,12 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/route.mjs";
+import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/routing/route.mjs";
 import { handle, isSingleEmoji, isSingleSymbol, COMMAND_FAILED, HELP_TEXT } from "../app/nuka/bridge.mjs";
-import { UserError } from "../app/nuka/argument.mjs";
-import { createTransport, computeCallBudget, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode.mjs";
-import { ACTIONS, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/prompts.mjs";
-import { appendTask, parseTaskResult, inboxLockName } from "../app/nuka/inbox.mjs";
+import { UserError } from "../app/nuka/inputs/argument.mjs";
+import { createTransport, computeCallBudget, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
+import { ACTIONS, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/routing/prompts.mjs";
+import { appendTask, parseTaskResult, inboxLockName } from "../app/nuka/inbox/inbox.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
 const helper = fileURLToPath(new URL("../app/nuka/bridge.mjs", import.meta.url));

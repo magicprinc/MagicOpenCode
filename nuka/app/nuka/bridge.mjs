@@ -1,18 +1,18 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { resolveRoute, buildPrompt, MAX_INPUT_CHARS } from "./route.mjs";
-import { createTransport, MODEL_TIMEOUT_MS } from "./opencode.mjs";
-import { appendTask, parseTaskResult, INBOX_PATH } from "./inbox.mjs";
-import { readClipboardText, extractSingleHttpUrl, UserError } from "./argument.mjs";
-import { buildJokePrompt, buildAnswerPrompt } from "./prompts.mjs";
-import { jokeQueries, selectJokeCandidates, selectJokeReply } from "./joke.mjs";
-import { answerQuery, selectAnswerSources } from "./research.mjs";
+import { resolveRoute, buildPrompt, MAX_INPUT_CHARS } from "./routing/route.mjs";
+import { createTransport, MODEL_TIMEOUT_MS } from "./opencode/opencode.mjs";
+import { appendTask, parseTaskResult, INBOX_PATH } from "./inbox/inbox.mjs";
+import { readClipboardText, extractSingleHttpUrl, UserError } from "./inputs/argument.mjs";
+import { buildJokePrompt, buildAnswerPrompt } from "./routing/prompts.mjs";
+import { jokeQueries, selectJokeCandidates, selectJokeReply } from "./commands/joke.mjs";
+import { answerQuery, selectAnswerSources } from "./commands/research.mjs";
 
 // Main helper pipeline for one dictation: route → resolve clipboard/URL →
 // one model call (or local append) → validated text for Hex to paste.
 // Load conversion dependencies only on the URL branch, so ordinary dictation stays fast.
 async function fetchWebPage(url, options) {
-  const { fetchPageAsMarkdown } = await import("./web.mjs");
+  const { fetchPageAsMarkdown } = await import("./inputs/web.mjs");
   return fetchPageAsMarkdown(url, options);
 }
 
