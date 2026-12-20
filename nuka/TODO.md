@@ -172,7 +172,7 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 
 ## Release / housekeeping
 
-- [ ] Publish the Sol-reviewed Nuka story/wishlist as a GitHub issue in `anomalyco/hex` (awaiting owner approval; draft is kept in the conversation, not in Git).
+- [x] Publish the reviewed Nuka story/wishlist as a GitHub issue in `anomalyco/hex`: https://github.com/anomalyco/hex/issues/4230 (reviewed by Sol 6.2 and GPT-6.3 Astra High; published after owner approval).
 - [ ] Decide whether the seven older non-Nuka backups (`settings.json.bak-20261129-*`, `bak-codeswitch-*`, `bak-labs-verbatim-*`, `opencode.json.bak-20261207-*`, `bak-20261212-*`, `bak-20261218-*`, `bak-menu-extras-*`) are still needed; they contain older settings/MCP/plugin states not present in current configs.
 
 ## Rejected / not planned
