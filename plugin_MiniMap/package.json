@@ -1,0 +1,12 @@
+{
+  "name": "opencode-timeline-minimap",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Compact timeline outline for OpenCode Desktop (Rune): colored turn slices, hover previews, click and keyboard jumps",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/model.test.mjs tests/plugin.test.mjs",
+    "check": "node scripts/check.mjs",
+    "rust:check": "cargo fmt --manifest-path native/minimap-core/Cargo.toml --all -- --check && cargo clippy --manifest-path native/minimap-core/Cargo.toml --locked --all-targets -- -D warnings && cargo nextest run --manifest-path native/minimap-core/Cargo.toml --locked && cargo deny --manifest-path native/minimap-core/Cargo.toml --locked check"
+  }
+}

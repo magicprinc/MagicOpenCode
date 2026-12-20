@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "timeline-minimap"
+name = "Timeline Minimap"
+version = "0.1.0"
+contract = "1.22"
+description = "A compact colored outline of the chat timeline with hover previews and click/keyboard jumps"
+entry = "init.js"
