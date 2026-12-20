@@ -5,6 +5,7 @@ Phase-0 prompt-quality tooling for Nuka. It gives future prompt, model or retrie
 ## Files
 
 - `synthetic-cases.mjs` — synthetic-only cases covering the main commands, with conservative observable invariants (`mustMatch`, `mustNotMatch`, `exact`, `maxLength`).
+- `injection-cases.mjs` — inert synthetic prompt-injection payloads used only by deterministic tests; never sent to a real model.
 - `run-live-eval.mjs` — manual runner:
   - `node eval/run-live-eval.mjs --offline` checks routing, prompt/model selection and case integrity without calling any model;
   - `node eval/run-live-eval.mjs [--only <case-id>]` sends the synthetic phrases through the real helper against the running OpenCode service and checks the invariants.

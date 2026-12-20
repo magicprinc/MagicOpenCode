@@ -70,12 +70,16 @@ export function filterAnswerCitations(text, sources) {
       .filter(Boolean),
   );
   let result = typeof text === "string" ? text : "";
-  result = result.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/giu, (match, label, url) => allowed.has(url) ? match : label);
+  // Any Markdown link is kept only when its target is an exact supplied HTTP(S)
+  // source URL; unknown and dangerous schemes (javascript:, data:, file:)
+  // collapse to their visible label.
+  result = result.replace(/\[([^\]\n]+)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)/giu, (match, label, target) => allowed.has(target) ? match : label);
   result = result.replace(/https?:\/\/[^\s<>()]+/giu, token => {
     const trimmed = token.replace(/[.,;:!?]+$/u, "");
     if (!allowed.has(trimmed)) return "";
     const suffix = token.slice(trimmed.length);
     return `${trimmed}${suffix}`;
   });
-  return result.replace(/[ \t]{2,}/gu, " ").replace(/ +\n/gu, "\n").trim();
+  result = result.replace(/\b(?:javascript|data|vbscript|file):[^\s<>]+/giu, "");
+  return result.replace(/[ \t]{2,}/gu, " ").replace(/ +([,.;:!?])/gu, "$1").replace(/ +\n/gu, "\n").trim();
 }

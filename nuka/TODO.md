@@ -25,7 +25,7 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
   - что от меня хотят?: recall of actions/deadlines/open questions, no invented tasks;
   - анекдот: relevance to situation, grounded source text, clean fallback.
 - [ ] Track latency (p50/p95), output length and failure rate alongside quality for every prompt change.
-- [ ] Add a prompt-injection corpus for dictated text, clipboard text and fetched/search pages; assert that data is never obeyed and non-empty safe fallback is returned.
+- [x] Add a prompt-injection corpus for dictated text, clipboard text and fetched/search pages; assert that data is never obeyed and non-empty safe fallback is returned. (Implemented in `eval/injection-cases.mjs` + `tests/prompt-injection.test.mjs`: JSON prompt boundaries, no re-routing from clipboard/pages/model replies, task Markdown escaping, citation/dangerous-scheme filtering, no secret leaks.)
 - [ ] Keep prompts versioned and record in the eval notes which prompt/model/variant produced each result.
 - [ ] When comparing outputs, use deterministic checks first and pairwise judging with a second model only for subjective quality; beware self-preference bias.
 
@@ -159,10 +159,21 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 - [x] Normalize search queries deterministically in code: drop command words/filler words, collapse whitespace and punctuation, cap length; measure retrieval quality against raw dictated text before considering an LLM query-rewriter. (Implemented in `commands/search-query.mjs`; retrieval A/B measurement remains.)
 - [x] Deduplicate joke search results by canonical source ID/host alias (for example `v1/v2/v3.anekdot.ru/id/<id>`) in code, keeping the best snippet.
 - [x] Validate answer citations against supplied source URLs in code; strip or flag any URL the model returns outside that set.
-- [ ] Put deterministic output post-processing in code: trim, strip accidental code fences, normalize whitespace and verify required shapes before considering any model retry. (Trim/whitespace/JSON/symbol/link guards implemented; accidental full-answer code fence stripping is still open.)
+- [ ] Add `scripts/export-hex-settings.mjs` to regenerate `config/hex/settings.template.json` from live Hex settings using an explicit whitelist and secret-key guard, plus a sync check test.
+- [ ] Add `scripts/merge-opencode-template.mjs` to merge `providers.deepseek` and `websearch` from `config/opencode/opencode.template.json` into the live `opencode.json` with backup/validation, preserving personal agents, plugins, MCP and credentials.
+- [ ] Add `scripts/verify-environment.mjs`: check Hex/OpenCode/Node/PowerShell versions, absolute pnpm paths in `opencode/deps.mjs` and `opencode/opencode.mjs`, template secret scan, SHA-256 of deployed files and `hex commands check`.
+- [ ] Put deterministic output post-processing in code: trim, strip accidental outer code fences, strip formulaic preambles, normalize whitespace and verify required shapes before considering any model retry. (Trim/whitespace/JSON/symbol/link guards implemented; full-answer fence/preamble cleanup still open.)
 - [x] Keep command trigger normalization (prefix variants, `юникод`/`Unicode`, LinkedIn speech variants) in code, not in prompts.
-- [ ] Record local latency/failure categories without storing user text, so optimization decisions rely on measurements.
+- [ ] Record local latency/failure categories without storing user text, so optimization decisions rely on measurements; add a tiny summary report script for p50/p95 and failure rate.
 - [ ] For every proposed new LLM step, document why a deterministic rule, template, parser or existing library is insufficient.
+- [ ] Fetch the top 1–2 supplied source pages locally with the existing SSRF-safe loader when `отвечай` snippets are too short, within the shared deadline.
+- [ ] Replace/compare raw joke topic queries with deterministic keyword extraction (stop-word removal, entities) before considering an LLM query-rewriter; measure retrieval on the eval set.
+- [ ] Consider a Windows environment integration test or manual smoke checklist for opening Hex, granting permission after config hash changes, and verifying `nuka-voice` logs show `exec code=0`.
+
+## Release / housekeeping
+
+- [ ] Publish the Sol-reviewed Nuka story/wishlist as a GitHub issue in `anomalyco/hex` (awaiting owner approval; draft is kept in the conversation, not in Git).
+- [ ] Decide whether the seven older non-Nuka backups (`settings.json.bak-20261129-*`, `bak-codeswitch-*`, `bak-labs-verbatim-*`, `opencode.json.bak-20261207-*`, `bak-20261212-*`, `bak-20261218-*`, `bak-menu-extras-*`) are still needed; they contain older settings/MCP/plugin states not present in current configs.
 
 ## Rejected / not planned
 
