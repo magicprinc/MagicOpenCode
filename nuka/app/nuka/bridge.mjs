@@ -4,6 +4,9 @@ import { resolveRoute, buildPrompt, MAX_INPUT_CHARS } from "./route.mjs";
 import { createTransport, MODEL_TIMEOUT_MS } from "./opencode.mjs";
 import { appendTask, parseTaskResult, INBOX_PATH } from "./inbox.mjs";
 import { readClipboardText, extractSingleHttpUrl, UserError } from "./argument.mjs";
+import { buildJokePrompt, buildAnswerPrompt } from "./prompts.mjs";
+import { jokeQueries, selectJokeCandidates, selectJokeReply } from "./joke.mjs";
+import { answerQuery, selectAnswerSources } from "./research.mjs";
 
 // Main helper pipeline for one dictation: route → resolve clipboard/URL →
 // one model call (or local append) → validated text for Hex to paste.
@@ -17,10 +20,18 @@ export const COMMAND_FAILED = "Не удалось выполнить коман
 // Help is generated locally so it keeps working when OpenCode is not running.
 export const HELP_TEXT = [
   "Команды (нужен запущенный OpenCode):",
-  "• Ну-ка, почисти <текст> — исправить орфографию, окончания, пунктуацию и термины.",
   "• Ну-ка, переведи <текст> — перевести на технический английский.",
+  "• Ну-ка, по-русски <текст> — перевести на русский и понятно объяснить; понимает LinkedIn Jargon и термины.",
+  "• Ну-ка, перефразируй <текст> — вежливо и солидно переписать фразу.",
+  "• Ну-ка, кратко <текст> — краткое summary текста или страницы по ссылке.",
+  "• Ну-ка, отформатируй <текст> — почистить и красиво отформатировать текст.",
   "• Ну-ка, смайл <описание> — вернуть один эмодзи.",
+  "• Ну-ка, Unicode <описание> — вернуть один Unicode-символ.",
   "• Ну-ка, дело <описание> — добавить дело в INBOX.md и вернуть его уникальный номер (Anchor Label).",
+  "• Ну-ка, LinkedIn <фраза> — превратить обычную фразу в серьёзный, правдоподобный LinkedIn/HR-пост.",
+  "• Ну-ка, отвечай <вопрос> — кратко ответить, при необходимости с поиском в интернете.",
+  "• Ну-ка, что от меня хотят? <текст> — выделить действия, сроки и открытые вопросы.",
+  "• Ну-ка, анекдот <ситуация> — найти подходящий анекдот на русских сайтах или вернуть мудрую мысль.",
   "• Вместо текста можно сказать «буфер»: возьмёт текст или ссылку из буфера обмена.",
   "",
   "Справка (работает всегда, даже без OpenCode):",
@@ -47,9 +58,62 @@ export function isSingleEmoji(value) {
   return value.split("\u200D").some(part => EMOJI_MODIFIER_BASE_ONLY.test(part));
 }
 
+const SYMBOL_SEGMENTER = new Intl.Segmenter("und", { granularity: "grapheme" });
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+const SYMBOL_BASE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+
+/**
+ * A symbol needs at least one visible base code point. This rejects zero-width
+ * spaces, combining marks and invisible letters such as U+3164 HANGUL FILLER.
+ * @param {string} value
+ */
+function hasVisibleSymbolBase(value) {
+  for (const char of value) {
+    if (!DEFAULT_IGNORABLE.test(char) && SYMBOL_BASE.test(char)) return true;
+  }
+  return false;
+}
+
+/** Accept exactly one non-whitespace grapheme cluster with a visible base as a Unicode symbol. */
+export function isSingleSymbol(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (/[\p{White_Space}\p{Cc}]/u.test(value)) return false;
+  // A plain ASCII letter or digit means the model echoed prose, not a symbol.
+  if (/^[A-Za-z0-9]$/.test(value)) return false;
+  // Format/control characters, separators, combining marks and default-ignorable
+  // characters alone are invisible (e.g. U+200B, U+3164) and must not be pasted.
+  if (!hasVisibleSymbolBase(value)) return false;
+  return [...SYMBOL_SEGMENTER.segment(value)].length === 1;
+}
+
 function failed(route, original) {
   if (route.source === "clipboard") return { text: COMMAND_FAILED };
   return { text: route.action === "cleanup" ? original : COMMAND_FAILED };
+}
+
+async function runSearches(transport, queries) {
+  if (typeof transport?.search !== "function" || queries.length === 0) return [];
+  const settled = await Promise.allSettled(queries.map(async query => transport.search(query)));
+  return settled.map(result => result.status === "fulfilled" ? result.value : null);
+}
+
+// Joke and answer commands add optional web-search context before one model
+// call. Search is best-effort: no search or a failed search still lets the
+// model answer (a wise thought for jokes, own knowledge for questions).
+async function handleWebCommand(route, original, transport, queries, selectSources, buildPromptFor, selectReply = raw => typeof raw === "string" ? raw.trim() : "") {
+  const responses = await runSearches(transport, queries);
+  const sources = selectSources(responses);
+  let response;
+  try {
+    response = await transport.generate({ ...route, prompt: buildPromptFor(route.input, sources) });
+  } catch {
+    return failed(route, original);
+  }
+  // Keep the complete local transcript when the service is offline; clipboard
+  // commands cannot fall back to "буфер" text and report a short failure instead.
+  if (response?.unavailable) return { text: route.source === "clipboard" ? COMMAND_FAILED : original };
+  const result = selectReply(response?.text, sources).trim();
+  return result ? { text: result } : failed(route, original);
 }
 
 async function handleTask(route, original, transport, saveTask, deadlineAt) {
@@ -114,6 +178,13 @@ export async function handle(request, transport, {
     }
   }
   if (route.action === "task") return handleTask(route, text, transport, save, deadlineAt);
+  if (route.action === "joke") {
+    return handleWebCommand(route, text, transport, jokeQueries(route.input), selectJokeCandidates, buildJokePrompt, selectJokeReply);
+  }
+  if (route.action === "answer") {
+    const query = answerQuery(route.input);
+    return handleWebCommand(route, text, transport, query ? [query] : [], selectAnswerSources, buildAnswerPrompt);
+  }
 
   let response;
   try {
@@ -124,7 +195,11 @@ export async function handle(request, transport, {
   if (response?.unavailable) return { text: route.source === "clipboard" ? COMMAND_FAILED : text };
 
   const result = typeof response?.text === "string" ? response.text.trim() : "";
-  if (!result || (route.action === "emoji" && !isSingleEmoji(result))) return failed(route, text);
+  if (!result
+    || (route.action === "emoji" && !isSingleEmoji(result))
+    || (route.action === "unicode" && !isSingleSymbol(result))) {
+    return failed(route, text);
+  }
   return { text: result };
 }
 

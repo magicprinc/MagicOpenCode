@@ -9,8 +9,18 @@ import { ACTIONS } from "./prompts.mjs";
 
 // Speech recognition can write the trigger as "Ну-ка", "Нука", "Ну ка" or with a dash.
 const PREFIX = /^\s*ну[\s—–-]*ка(?=$|[\s,:;.!?—–-])/iu;
-// The action is one word; punctuation directly after it is command syntax, not its argument.
-const ACTION = /^([\p{L}]+)(?=$|[\s,:;—–]|[.!?](?=\s|$))/u;
+// Multi-word actions are matched before the single-word action grammar.
+// «По-русски» may be dictated with a hyphen or as two words; «что от меня
+// хотят?» is a phrase whose trailing punctuation is command syntax.
+const RUSSIAN_ACTION = /^по[\s-]*русски(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
+const ACTION_ITEMS = /^что\s+от\s+меня\s+хотят(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
+/** @type {ReadonlyArray<readonly [RegExp, string]>} */
+const SPECIAL_ACTIONS = [
+  [RUSSIAN_ACTION, "по-русски"],
+  [ACTION_ITEMS, "action_items"],
+];
+// Punctuation directly after an action word is command syntax, not its argument.
+const ACTION = /^([\p{L}]+(?:-[\p{L}]+)*)(?=$|[\s,:;—–]|[.!?](?=\s|$))/u;
 // A lone number, emoji or punctuation mark needs no LLM cleanup and is kept offline.
 const LOCAL_ONLY = /^[\p{P}\p{S}\p{N}\p{M}\s]+$/u;
 
@@ -100,10 +110,23 @@ export function resolveRoute(text, context) {
   if (!prefix) return modelRoute("cleanup", text);
 
   const rest = text.slice(prefix[0].length).replace(/^[\s,:;.!?—–-]+/u, "");
-  const command = ACTION.exec(rest);
-  if (!command) return { kind: "passthrough" };
-  const action = command[1].toLocaleLowerCase("ru");
-  const body = commandBody(rest.slice(command[0].length));
+  let action = "";
+  let remainder = "";
+  for (const [pattern, name] of SPECIAL_ACTIONS) {
+    const match = pattern.exec(rest);
+    if (match) {
+      action = name;
+      remainder = rest.slice(match[0].length);
+      break;
+    }
+  }
+  if (!action) {
+    const command = ACTION.exec(rest);
+    if (!command) return { kind: "passthrough" };
+    action = command[1].toLocaleLowerCase("ru");
+    remainder = rest.slice(command[0].length);
+  }
+  const body = commandBody(remainder);
   if (action === "команда" || action === "команды") {
     return body ? { kind: "passthrough" } : { kind: "help" };
   }
@@ -113,5 +136,16 @@ export function resolveRoute(text, context) {
   if (action === "переведи") return commandRoute("translate", body);
   if (action === "смайл") return commandRoute("emoji", body);
   if (action === "дело") return commandRoute("task", body);
+  // GigaAM hears "LinkedIn" in several ways; accept all common variants.
+  if (["linkedin", "линкедин", "линкидин", "линкидын", "линкдин"].includes(action)) return commandRoute("linkedin", body);
+  // «объясни» stays a silent alias for phrases learned before the rename.
+  if (action === "по-русски" || action === "объясни") return commandRoute("explain", body);
+  if (action === "анекдот") return commandRoute("joke", body);
+  if (action === "перефразируй") return commandRoute("rephrase", body);
+  if (action === "кратко") return commandRoute("summary", body);
+  if (action === "отформатируй") return commandRoute("format", body);
+  if (action === "unicode" || action === "юникод") return commandRoute("unicode", body);
+  if (action === "отвечай") return commandRoute("answer", body);
+  if (action === "action_items") return commandRoute("action_items", body);
   return { kind: "passthrough" };
 }

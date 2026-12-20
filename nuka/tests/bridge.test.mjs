@@ -9,10 +9,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/route.mjs";
-import { handle, isSingleEmoji, COMMAND_FAILED, HELP_TEXT } from "../app/nuka/bridge.mjs";
+import { handle, isSingleEmoji, isSingleSymbol, COMMAND_FAILED, HELP_TEXT } from "../app/nuka/bridge.mjs";
 import { UserError } from "../app/nuka/argument.mjs";
-import { createTransport, MODEL_TIMEOUT_MS } from "../app/nuka/opencode.mjs";
-import { ACTIONS } from "../app/nuka/prompts.mjs";
+import { createTransport, computeCallBudget, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode.mjs";
+import { ACTIONS, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/prompts.mjs";
 import { appendTask, parseTaskResult, inboxLockName } from "../app/nuka/inbox.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
@@ -37,6 +37,73 @@ test("all listed live paths follow the tested prompts and exact model references
   const task = model("дело", "Изучить Obsidian");
   assert.deepEqual(task.model, { providerID: "deepseek", id: "deepseek-flash", variant: "none" });
   assert.equal(task.prompt, `${ACTIONS.task.system}\n"Изучить Obsidian"`);
+  for (const phrase of ["LinkedIn я починил баг", "Линкидын я починил баг", "линкедин я починил баг"]) {
+    const linkedin = resolveRoute(`Нука, ${phrase}`, appContext);
+    assert.equal(linkedin.action, "linkedin");
+    assert.equal(linkedin.input, "я починил баг");
+    assert.deepEqual(linkedin.model, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" });
+    assert.equal(linkedin.prompt, `${ACTIONS.linkedin.system}\n"я починил баг"`);
+  }
+  const explainRoute = resolveRoute("Ну-ка, по-русски: синергия и align стейкхолдеров", appContext);
+  assert.equal(explainRoute.action, "explain");
+  assert.equal(explainRoute.input, "синергия и align стейкхолдеров");
+  assert.deepEqual(explainRoute.model, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" });
+  assert.equal(explainRoute.prompt, `${ACTIONS.explain.system}\n"синергия и align стейкхолдеров"`);
+  assert.match(ACTIONS.explain.system, /LinkedIn Jargon/);
+  assert.match(ACTIONS.explain.system, /на русский/);
+  for (const phrase of ["Ну-ка, по русски этот текст", "Нука, порусски этот текст", "Ну-ка, объясни этот текст"]) {
+    const variant = resolveRoute(phrase, appContext);
+    assert.equal(variant.action, "explain", phrase);
+    assert.equal(variant.input, "этот текст", phrase);
+  }
+  const russianClipboard = resolveRoute("Ну-ка, по-русски буфер", appContext);
+  assert.equal(russianClipboard.action, "explain");
+  assert.equal(russianClipboard.source, "clipboard");
+  assert.deepEqual(resolveRoute("Ну-ка, по-человечески этот текст", appContext), { kind: "passthrough" });
+  assert.deepEqual(resolveRoute("Ну-ка, по-русски", appContext), { kind: "passthrough" });
+
+  const SOL = { providerID: "openai", id: "gpt-6.2-sol", variant: "high" };
+  const DEEPSEEK_LOW = { providerID: "deepseek", id: "deepseek-flash", variant: "low" };
+  const DEEPSEEK_NONE = { providerID: "deepseek", id: "deepseek-flash", variant: "none" };
+  const newActions = [
+    ["joke", "анекдот", "опоздал на работу", SOL],
+    ["rephrase", "перефразируй", "эта штука не работает", SOL],
+    ["summary", "кратко", "длинный текст", SOL],
+    ["format", "отформатируй", "план релиза", DEEPSEEK_LOW],
+    ["unicode", "Unicode", "умножение как в Европе", DEEPSEEK_NONE],
+    ["unicode", "юникод", "стрелка вправо", DEEPSEEK_NONE],
+    ["answer", "отвечай", "кто такой Алан Тьюринг", SOL],
+    ["action_items", "что от меня хотят?", "сделай отчёт к пятнице", SOL],
+  ];
+  for (const [action, phrase, input, expectedModel] of newActions) {
+    const route = model(phrase, input);
+    assert.equal(route.action, action, phrase);
+    assert.equal(route.input, input, phrase);
+    assert.equal(route.source, "inline", phrase);
+    assert.deepEqual(route.model, expectedModel, phrase);
+    assert.equal(route.prompt, `${ACTIONS[action].system}\n${JSON.stringify(input)}`, phrase);
+  }
+  for (const phrase of ["Ну-ка, что от меня хотят? проверь почту", "Нука, что от меня хотят: проверь почту", "Ну-ка, что от меня хотят, проверь почту"]) {
+    const asks = resolveRoute(phrase, appContext);
+    assert.equal(asks.action, "action_items", phrase);
+    assert.equal(asks.input, "проверь почту", phrase);
+  }
+  const asksClipboard = resolveRoute("Ну-ка, что от меня хотят? буфер", appContext);
+  assert.equal(asksClipboard.action, "action_items");
+  assert.equal(asksClipboard.source, "clipboard");
+  assert.deepEqual(resolveRoute("Ну-ка, что от меня хотят?", appContext), { kind: "passthrough" });
+  assert.equal(resolveRoute("Что от меня хотят?", appContext).action, "cleanup");
+  assert.deepEqual(resolveRoute("Ну-ка, анекдот", appContext), { kind: "passthrough" });
+  assert.match(ACTIONS.rephrase.system, /Java/);
+  assert.match(ACTIONS.summary.system, /summary/);
+  assert.match(ACTIONS.format.system, /списки/);
+  assert.match(ACTIONS.unicode.system, /Unicode/);
+  assert.match(ACTIONS.unicode.system, /× \(U\+00D7\)/);
+  assert.match(ACTIONS.answer.system, /веб-поиска/);
+  assert.match(ACTIONS.action_items.system, /срок/);
+  assert.match(ACTIONS.joke.system, /мудрую мысль/);
+  assert.match(buildJokePrompt("ситуация", [{ title: "Т", text: "Шутка" }]), /"situation":"ситуация"/);
+  assert.match(buildAnswerPrompt("вопрос", [{ title: "Т", url: "https://example.com", text: "Факт" }]), /"question":"вопрос"/);
 });
 
 test("prefix variants, a technical word starting like the prefix, and unknown commands", () => {
@@ -66,10 +133,12 @@ test("help is local, works in either form and with punctuation, and never calls 
   for (const text of ["Ну-ка, команда", "Ну-ка, команды", "нука команда.", "Ну ка, команды!"]) {
     assert.equal((await handle({ text, context: appContext }, spy)).text, HELP_TEXT, text);
   }
-  for (const token of ["почисти", "переведи", "смайл", "дело", "команда", "Ctrl+NumPad 1"]) assert.ok(HELP_TEXT.includes(token), token);
+  for (const token of ["переведи", "смайл", "дело", "LinkedIn", "по-русски", "LinkedIn Jargon", "перефразируй", "кратко", "отформатируй", "Unicode", "отвечай", "что от меня хотят", "анекдот", "команда", "Ctrl+NumPad 1"]) assert.ok(HELP_TEXT.includes(token), token);
+  assert.doesNotMatch(HELP_TEXT, /Ну-ка, почисти/);
+  assert.doesNotMatch(HELP_TEXT, /Ну-ка, объясни/);
   assert.match(HELP_TEXT, /Справка \(работает всегда, даже без OpenCode\)/);
   assert.doesNotMatch(HELP_TEXT, /Голосовые команды \(OpenCode должен быть запущен\)/);
-  for (const phrase of ["Ну-ка, команда деплоя", "Ну-ка, команды сервисов", "Ну-ка, командовать", "Ну-ка, переведи.", "Ну-ка, переведи :", "Ну-ка, почисти ,", "Ну-ка, смайл ;"]) {
+  for (const phrase of ["Ну-ка, команда деплоя", "Ну-ка, команды сервисов", "Ну-ка, командовать", "Ну-ка, переведи.", "Ну-ка, переведи :", "Ну-ка, почисти ,", "Ну-ка, смайл ;", "Ну-ка, анекдот", "Ну-ка, перефразируй", "Ну-ка, кратко", "Ну-ка, отформатируй", "Ну-ка, Unicode", "Ну-ка, отвечай", "Ну-ка, что от меня хотят?"]) {
     assert.deepEqual(resolveRoute(phrase, appContext), { kind: "passthrough" }, phrase);
   }
   assert.deepEqual(resolveRoute("Ну-ка, команда", { source: "dictation" }), { kind: "passthrough" });
@@ -397,7 +466,7 @@ test("buffer errors are short, private, and stop before the model or INBOX write
   assert.equal(longCalls, 0);
   // If service disappears, inline cleanup keeps local text; buffer commands explain failure instead of pasting "буфер".
   const unavailable = { generate: async () => ({ unavailable: true }) };
-  for (const action of ["почисти", "переведи", "смайл", "дело"]) {
+  for (const action of ["почисти", "переведи", "смайл", "дело", "кратко", "отформатируй", "Unicode", "перефразируй", "что от меня хотят?"]) {
     const text = `Ну-ка, ${action} буфер`;
     assert.equal((await handle({ text, context: appContext }, unavailable, { readClipboard: async () => "проверь", saveTask: async () => { throw new Error("must not save"); } })).text, COMMAND_FAILED, text);
   }
@@ -444,6 +513,40 @@ test("one transport call per routed phrase, requested result, and local failure 
   for (const result of ["🚂.", "два", ""]) assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fake({ text: result }))).text, COMMAND_FAILED);
 });
 
+test("rephrase, summary, format, unicode and action items call the model once and validate unicode output", async () => {
+  const cases = [
+    ["Ну-ка, перефразируй эта штука не работает", "rephrase", "Эта штука не работает."],
+    ["Ну-ка, кратко длинная портянка", "summary", "• Главное."],
+    ["Ну-ка, отформатируй план релиза", "format", "1. План\n2. Релиз"],
+    ["Ну-ка, Unicode умножение как в Европе", "unicode", "×"],
+    ["Ну-ка, юникод стрелка вправо", "unicode", "→"],
+    ["Ну-ка, что от меня хотят? сделай отчёт к пятнице", "action_items", "• Сделать отчёт к пятнице."],
+  ];
+  for (const [text, action, reply] of cases) {
+    const seen = [];
+    const transport = { generate: async route => { seen.push(route); return { text: `  ${reply}  ` }; } };
+    assert.equal((await handle({ text, context: appContext }, transport)).text, reply, text);
+    assert.equal(seen.length, 1, text);
+    assert.equal(seen[0].action, action, text);
+    assert.ok(seen[0].prompt.startsWith(`${ACTIONS[action].system}\n`), text);
+  }
+
+  for (const bad of ["×.", "× ×", "dw", "a", "1", "×\n", " ×", "", "аб", "\u200B", "\u200D", "\uFE0F", "\u0301", "\u00AD", "\u2060", "\u200B\u200B", "a\u200B", "\u3164", "\u115F", "\u1160", "\uFEFF"]) {
+    assert.equal(isSingleSymbol(bad), false, JSON.stringify(bad));
+  }
+  for (const bad of ["×.", "× ×", "dw", "a", "1", "", "аб", "\u200B", " \u200B ", "\u0301", "\u00AD", "\u3164", " \u3164 "]) {
+    const result = await handle({ text: "Ну-ка, Unicode знак умножения", context: appContext }, { generate: async () => ({ text: bad }) });
+    assert.equal(result.text, COMMAND_FAILED, JSON.stringify(bad));
+  }
+  assert.equal((await handle({ text: "Ну-ка, Unicode знак умножения", context: appContext }, { generate: async () => ({ text: "  ×\n" }) })).text, "×");
+  for (const good of ["×", "→", "♥", "❤️", "©", "№", "π", "€", "∞", "👍🏽"]) assert.equal(isSingleSymbol(good), true, good);
+
+  // Inline commands keep the complete transcript when OpenCode is unavailable.
+  for (const text of ["Ну-ка, перефразируй проверь", "Ну-ка, кратко проверь", "Ну-ка, отформатируй проверь", "Ну-ка, Unicode стрелка", "Ну-ка, что от меня хотят? проверь"]) {
+    assert.equal((await handle({ text, context: appContext }, { generate: async () => ({ unavailable: true }) })).text, text, text);
+  }
+});
+
 test("overlong input is kept locally and never calls the model", async () => {
   let calls = 0;
   const fake = { generate: async () => { calls++; return { text: "unexpected" }; } };
@@ -475,7 +578,18 @@ test("non-GUI contexts, commands and symbols make zero calls at the transport bo
 test("a spawned helper with no service registration returns the exact original and sends no generation", async () => {
   const isolated = await mkdtemp(join(tmpdir(), "nuka-offline-"));
   try {
-    for (const text of ["проверь смс", "Ну-ка, переведи проверь смс", "Ну-ка, смайл старый поезд"]) {
+    for (const text of [
+      "проверь смс",
+      "Ну-ка, переведи проверь смс",
+      "Ну-ка, смайл старый поезд",
+      "Ну-ка, анекдот опоздал на работу",
+      "Ну-ка, отвечай что такое DNS",
+      "Ну-ка, перефразируй эта штука не работает",
+      "Ну-ка, кратко проверь",
+      "Ну-ка, отформатируй проверь",
+      "Ну-ка, Unicode стрелка",
+      "Ну-ка, что от меня хотят? проверь",
+    ]) {
       const result = spawnSync(node, [helper], {
         input: JSON.stringify({ text, context: appContext }),
         encoding: "utf8",
@@ -540,6 +654,8 @@ test("the installed SDK sends exactly one POST with the fixed model and prompt t
     assert.equal(server.requests[0].headers.authorization, `Basic ${Buffer.from("test-user:test-password").toString("base64")}`);
   } finally { await server.close(); }
   assert.equal(MODEL_TIMEOUT_MS, 27000);
+  assert.equal(SEARCH_TIMEOUT_MS, 6000);
+  assert.equal(GENERATION_RESERVE_MS, 10000);
 });
 
 test("the whole deadline covers a stalled discovery before any generation", async () => {
@@ -601,4 +717,165 @@ test("a timeout makes one attempt and does not paste original as a successful tr
     assert.ok(Date.now() - started < 550);
     assert.equal(server.requests.length, 2);
   } finally { await server.close(); }
+});
+
+const webSearchReply = (results) => jsonReply(200, {
+  location: { directory: "C:/opt/node/MagicOpenCode/nuka" },
+  data: { providerID: "exa", results },
+});
+
+test("transport search posts one websearch request and reuses discovery for joke selection", async () => {
+  const sources = [
+    { url: "https://www.anekdot.ru/id/1409236/", title: "Анекдот про сон", content: "Проснулся, проспал, побежал.", time: {} },
+    { url: "https://pikabu.ru/story/1", title: "Не анекдот", content: "Пост с Пикабу.", time: {} },
+    { url: "https://anekdotovmir.ru/opozdanie", title: "Анекдоты про опоздание", content: "Начальник кричит на подчинённого.", time: {} },
+  ];
+  const searchQueries = [];
+  const generateBodies = [];
+  const server = await mockService((entry, res) => {
+    if (entry.method === "POST" && entry.url === "/api/websearch") {
+      searchQueries.push(entry.body);
+      return webSearchReply(sources)(entry, res);
+    }
+    if (entry.method === "POST" && entry.url === "/api/experimental/generate/text") {
+      generateBodies.push(entry.body);
+      return jsonReply(200, { data: { text: JSON.stringify({ kind: "joke", text: "Проснулся, проспал, побежал." }) } })(entry, res);
+    }
+    return jsonReply(404, { error: "unexpected request" })(entry, res);
+  });
+  try {
+    let discoveries = 0;
+    const transport = createTransport({ discover: async () => { discoveries++; return { url: server.url }; } });
+    const output = await handle({ text: "Ну-ка, анекдот опоздал на работу", context: appContext }, transport);
+    assert.equal(output.text, "Проснулся, проспал, побежал.");
+    assert.equal(discoveries, 1);
+    assert.equal(searchQueries.length, 2);
+    assert.deepEqual(searchQueries.map(body => body.query), [
+      "site:anekdot.ru анекдот опоздал на работу",
+      "анекдот опоздал на работу",
+    ]);
+    assert.equal(generateBodies.length, 1);
+    assert.deepEqual(generateBodies[0].model, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" });
+    const payload = JSON.parse(generateBodies[0].prompt.slice(ACTIONS.joke.system.length + 1));
+    assert.equal(payload.situation, "опоздал на работу");
+    assert.deepEqual(payload.candidates.map(candidate => candidate.title), ["Анекдот про сон", "Анекдоты про опоздание"]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("transport search returns unavailable without discovery and does not rediscover", async () => {
+  let discoveries = 0;
+  const transport = createTransport({ discover: async () => { discoveries++; return undefined; } });
+  assert.deepEqual(await transport.search("анекдот"), { unavailable: true });
+  assert.deepEqual(await transport.generate({ prompt: "p", model: { providerID: "x", id: "y" } }), { unavailable: true });
+  assert.equal(discoveries, 1);
+});
+
+test("transport search respects the shared deadline and makes one attempt", async () => {
+  const server = await mockService((entry, res) => {
+    setTimeout(() => webSearchReply([])(entry, res), 600);
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }), timeoutMs: 90, generationReserveMs: 0 });
+    const started = Date.now();
+    await assert.rejects(transport.search("анекдот про кота"));
+    assert.ok(Date.now() - started < 500);
+    assert.equal(server.requests.length, 1);
+    assert.equal(server.requests[0].url, "/api/websearch");
+  } finally {
+    await server.close();
+  }
+});
+
+test("call budgets round fractional reserves down to an integer accepted by AbortSignal.timeout", async () => {
+  assert.equal(computeCallBudget(9999, { capMs: SEARCH_TIMEOUT_MS, reserveMs: GENERATION_RESERVE_MS }), 4999);
+  assert.equal(computeCallBudget(27000, { capMs: SEARCH_TIMEOUT_MS, reserveMs: GENERATION_RESERVE_MS }), 6000);
+  assert.equal(computeCallBudget(90, { capMs: 6000, reserveMs: 0 }), 90);
+  assert.equal(computeCallBudget(90, { capMs: 6000, reserveMs: 10000 }), 45);
+  assert.equal(computeCallBudget(-5, { capMs: 6000 }), 0);
+  for (const left of [1, 2, 3, 9999, 10001, 27001]) {
+    const budget = computeCallBudget(left, { capMs: SEARCH_TIMEOUT_MS, reserveMs: GENERATION_RESERVE_MS });
+    assert.ok(Number.isInteger(budget) && budget >= 0, `${left} -> ${budget}`);
+  }
+  const server = await mockService(webSearchReply([]));
+  try {
+    const transport = createTransport({
+      discover: async () => ({ url: server.url }),
+      timeoutMs: 9999,
+      searchTimeoutMs: SEARCH_TIMEOUT_MS,
+      generationReserveMs: GENERATION_RESERVE_MS,
+    });
+    assert.deepEqual(await transport.search("анекдот"), { results: [] });
+    assert.equal(server.requests.length, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("one stalled joke search is capped so the other candidate still reaches generation", async () => {
+  const searched = [];
+  const generated = [];
+  const server = await mockService((entry, res) => {
+    if (entry.method === "POST" && entry.url === "/api/websearch") {
+      searched.push(entry.body.query);
+      if (entry.body.query.startsWith("site:anekdot.ru")) return; // deliberately never answers
+      return webSearchReply([
+        { url: "https://anekdotovmir.ru/a", title: "Анекдот", content: "Проснулся, проспал, побежал.", time: {} },
+      ])(entry, res);
+    }
+    if (entry.method === "POST" && entry.url === "/api/experimental/generate/text") {
+      generated.push(entry.body);
+      return jsonReply(200, { data: { text: JSON.stringify({ kind: "joke", text: "Проснулся, проспал, побежал." }) } })(entry, res);
+    }
+    return jsonReply(404, { error: "unexpected request" })(entry, res);
+  });
+  try {
+    const transport = createTransport({
+      discover: async () => ({ url: server.url }),
+      timeoutMs: 5000,
+      searchTimeoutMs: 120,
+      generationReserveMs: 0,
+    });
+    const started = Date.now();
+    const output = await handle({ text: "Ну-ка, анекдот опоздал на работу", context: appContext }, transport);
+    assert.equal(output.text, "Проснулся, проспал, побежал.");
+    assert.ok(Date.now() - started < 1500, `elapsed ${Date.now() - started}`);
+    assert.equal(searched.length, 2);
+    assert.equal(generated.length, 1);
+    const payload = JSON.parse(generated[0].prompt.slice(ACTIONS.joke.system.length + 1));
+    assert.deepEqual(payload.candidates.map(candidate => candidate.title), ["Анекдот"]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("when both joke searches stall, the shared budget still generates the wise-thought fallback", async () => {
+  const generated = [];
+  const server = await mockService((entry, res) => {
+    if (entry.method === "POST" && entry.url === "/api/websearch") return; // both stall
+    if (entry.method === "POST" && entry.url === "/api/experimental/generate/text") {
+      generated.push(entry.body);
+      return jsonReply(200, { data: { text: JSON.stringify({ kind: "thought", text: "Мысль. — Автор" }) } })(entry, res);
+    }
+    return jsonReply(404, { error: "unexpected request" })(entry, res);
+  });
+  try {
+    const transport = createTransport({
+      discover: async () => ({ url: server.url }),
+      timeoutMs: 5000,
+      searchTimeoutMs: 120,
+      generationReserveMs: 0,
+    });
+    const started = Date.now();
+    const output = await handle({ text: "Ну-ка, анекдот небывалая ситуация", context: appContext }, transport);
+    assert.equal(output.text, "Мысль. — Автор");
+    assert.ok(Date.now() - started < 1500, `elapsed ${Date.now() - started}`);
+    assert.equal(server.requests.filter(entry => entry.url === "/api/websearch").length, 2);
+    assert.equal(generated.length, 1);
+    const payload = JSON.parse(generated[0].prompt.slice(ACTIONS.joke.system.length + 1));
+    assert.deepEqual(payload.candidates, []);
+  } finally {
+    await server.close();
+  }
 });

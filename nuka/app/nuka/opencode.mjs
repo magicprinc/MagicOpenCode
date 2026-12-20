@@ -6,6 +6,23 @@ import { OpenCode } from "file:///C:/Users/magic/AppData/Local/pnpm/global/v11/2
 
 /** One whole-helper budget for discovery plus generation; the parent timeout is later. */
 export const MODEL_TIMEOUT_MS = 27000;
+/** A single web search is capped so a stalled search cannot starve the model call. */
+export const SEARCH_TIMEOUT_MS = 6000;
+/** Keep roughly this much of the shared deadline available for generation after searching. */
+export const GENERATION_RESERVE_MS = 10000;
+
+/**
+ * Integer per-call budget from the remaining shared deadline. A fractional
+ * reserve must be rounded down because AbortSignal.timeout rejects fractions.
+ * @param {number} leftMs
+ * @param {{ capMs?: number, reserveMs?: number }} [options]
+ * @returns {number}
+ */
+export function computeCallBudget(leftMs, { capMs = Number.POSITIVE_INFINITY, reserveMs = 0 } = {}) {
+  const left = Math.max(0, Math.floor(leftMs));
+  const reserve = Math.min(reserveMs, left / 2);
+  return Math.floor(Math.min(left, capMs, Math.max(0, left - reserve)));
+}
 
 class BudgetExceeded extends Error {}
 
@@ -31,45 +48,77 @@ function isLoopbackHttp(rawUrl) {
 }
 
 /**
- * Discover the already-running service, and issue at most one stateless generation.
- * No ensure/start call and no retry. Discovery and generation share one deadline.
+ * Discover the already-running service once per helper, then issue at most one
+ * stateless call per request: generation, web search, or both (search then
+ * generate). No ensure/start call and no retry. Discovery and every request
+ * share one end-to-end deadline.
  */
-export function createTransport({ discover = () => Service.discover(), timeoutMs = MODEL_TIMEOUT_MS, deadlineAt = Date.now() + timeoutMs } = {}) {
+export function createTransport({
+  discover = () => Service.discover(),
+  timeoutMs = MODEL_TIMEOUT_MS,
+  deadlineAt = Date.now() + timeoutMs,
+  searchTimeoutMs = SEARCH_TIMEOUT_MS,
+  generationReserveMs = GENERATION_RESERVE_MS,
+} = {}) {
   const remaining = () => deadlineAt - Date.now();
-  return {
-    async generate({ prompt, model }) {
+  /** @type {Promise<any> | undefined} */
+  let clientPromise;
+
+  const getClient = () => {
+    clientPromise ??= (async () => {
       let endpoint;
       try {
         endpoint = await withBudget(discover(), remaining());
       } catch (error) {
         if (error instanceof BudgetExceeded) throw error;
-        return { unavailable: true };
+        return null;
       }
-      if (!endpoint || !isLoopbackHttp(endpoint.url)) return { unavailable: true };
-
-      let client;
+      if (!endpoint || !isLoopbackHttp(endpoint.url)) return null;
       try {
-        client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) });
+        return OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) });
       } catch {
+        return null;
+      }
+    })();
+    return clientPromise;
+  };
+
+  // capMs bounds this call; reserveMs keeps part of the remaining shared budget
+  // for the generation that follows a search. The reserve is halved for tiny
+  // budgets so short test/fallback deadlines still get a chance to search.
+  async function call(run, { capMs = Number.POSITIVE_INFINITY, reserveMs = 0 } = {}) {
+    const client = await getClient();
+    if (!client) return { unavailable: true };
+    const budget = computeCallBudget(remaining(), { capMs, reserveMs });
+    if (budget <= 0) throw new BudgetExceeded();
+    const signal = AbortSignal.timeout(budget);
+    try {
+      return await run(client, signal);
+    } catch (error) {
+      if (signal.aborted) throw new BudgetExceeded();
+      if (error?.name === "ClientError" && error?.reason === "Transport") {
         return { unavailable: true };
       }
+      throw error;
+    }
+  }
 
-      const budget = remaining();
-      if (budget <= 0) throw new BudgetExceeded();
-      const signal = AbortSignal.timeout(budget);
-      try {
-        const response = await client.experimental.generate.text({
-          prompt,
-          model: { providerID: model.providerID, id: model.id, ...(model.variant ? { variant: model.variant } : {}) },
-        }, { signal });
-        return { text: response?.text };
-      } catch (error) {
-        if (signal.aborted) throw new BudgetExceeded();
-        if (error?.name === "ClientError" && error?.reason === "Transport") {
-          return { unavailable: true };
-        }
-        throw error;
-      }
+  return {
+    async generate({ prompt, model }) {
+      const response = await call((client, signal) => client.experimental.generate.text({
+        prompt,
+        model: { providerID: model.providerID, id: model.id, ...(model.variant ? { variant: model.variant } : {}) },
+      }, { signal }));
+      if (response?.unavailable) return { unavailable: true };
+      return { text: response?.text };
+    },
+    async search(query) {
+      const response = await call(
+        (client, signal) => client.websearch.query({ query }, { signal }),
+        { capMs: searchTimeoutMs, reserveMs: generationReserveMs },
+      );
+      if (response?.unavailable) return { unavailable: true };
+      return { results: Array.isArray(response?.data?.results) ? response.data.results : [] };
     },
   };
 }

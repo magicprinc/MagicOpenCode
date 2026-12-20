@@ -2,20 +2,21 @@
 
 **A local-first voice assistant for [Hex](https://github.com/anomalyco/hex) and [OpenCode](https://opencode.ai/).**
 
-Hold a key, speak naturally, and get clean text or useful actions back in the focused field. Speech recognition stays local (GigaAM in Hex); Nuka adds one careful pipeline for cleaning dictation, translating, choosing a single emoji, and adding tasks to an Obsidian inbox.
+Hold a key, speak naturally, and get clean text or useful actions back in the focused field. Speech recognition stays local (GigaAM in Hex); Nuka adds one careful pipeline for cleaning dictation, translating and explaining text, summarizing, formatting and rephrasing, choosing a single emoji or Unicode symbol, answering questions with web search, finding a fitting anecdote, and adding tasks to an Obsidian inbox.
 
 <p>
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26.15-339933?logo=node.js&logoColor=white">
   <img alt="OpenCode 2.6.5" src="https://img.shields.io/badge/OpenCode-2.6.5-111111">
   <img alt="Hex dev 2311" src="https://img.shields.io/badge/Hex-dev--2311-5B5BD6">
-  <img alt="Tests 39 passing" src="https://img.shields.io/badge/tests-39%20passing-2EA043">
+  <img alt="Tests 66 passing" src="https://img.shields.io/badge/tests-66%20passing-2EA043">
 </p>
 
 ## Highlights
 
-- **Local speech recognition.** Audio stays on this machine. Text reaches a cloud model when you dictate in normal mode (Right Shift cleanup), run a model-backed command, or explicitly use `буфер` with text or a fetched page. Use the raw hotkey when text must stay completely local.
+- **Local speech recognition.** Audio stays on this machine. Text reaches a cloud model when you dictate in normal mode (Right Shift cleanup), run a model-backed command, or explicitly use `буфер` with text or a fetched page. For `отвечай` and `анекдот`, a search query derived from your text also goes to the web-search provider configured in OpenCode. Use the raw hotkey when text must stay completely local.
 - **Fast cleanup.** DeepSeek Flash runs with thinking disabled (`#none`) and an anti-deliberation prompt for short, predictable rewrites.
-- **Clipboard and URLs.** Say `буфер` after a command to use clipboard text; if the clipboard is one HTTP(S) URL, Nuka safely fetches the page and converts it to Markdown first.
+- **Clipboard and URLs for any command.** Say `буфер` after any command to use clipboard text; if the clipboard is one HTTP(S) URL, Nuka safely fetches the page and converts it to Markdown first.
+- **Grounded answer and anecdote commands.** `отвечай` enriches one Sol High call with bounded web-search sources; `анекдот` searches well-known Russian joke sites and asks Sol High for strict JSON: either a verbatim joke excerpt from the supplied candidates or a wise thought. An invented joke is rejected locally instead of pasted, and inline source links are stripped before candidates reach the model and again from the returned excerpt.
 - **Inbox tasks with stable anchors.** `Ну-ка, дело …` formats a task, appends it to `INBOX.md` under a unique label like `md_cleanup_1`, and returns that label as proof and reference.
 - **Safe by construction.** Frontend-only dictations are eligible, SSRF is blocked with DNS pinning, redirects are revalidated, clipboard is read only on explicit request, and task fields are escaped before writing to Markdown.
 
@@ -26,22 +27,40 @@ Hold **Right Shift**, speak, release. Hex pastes the result into the field that 
 | Command | What it does | Model |
 |---|---|---|
 | `Right Shift` + dictation | Clean spelling, endings, punctuation, casing and IT terminology | `deepseek/deepseek-flash#none` |
-| `Ну-ка, почисти <text>` | Explicit cleanup | `deepseek/deepseek-flash#none` |
 | `Ну-ка, переведи <text>` | Natural English translation for engineers | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, по-русски <text>` | Translate into Russian and explain plainly, including LinkedIn Jargon/HR buzzwords and technical terms | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, перефразируй <text>` | Remove rudeness, fix grammar, dress the phrase in polite, expert-level wording | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, кратко <text>` | Short, structured summary of text or a fetched page | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, отформатируй <text>` | Clean and format text with paragraphs and lists; useful for pasting into chat or documents | `deepseek/deepseek-flash#low` |
 | `Ну-ка, смайл <description>` | Exactly one Unicode emoji | `deepseek/deepseek-flash#low` |
+| `Ну-ка, Unicode <description>` | Exactly one Unicode symbol (`×`, `→`, `№`, …); `юникод` is accepted too | `deepseek/deepseek-flash#none` |
 | `Ну-ка, дело <description>` | Append a cleaned task to `INBOX.md` and return its unique anchor | `deepseek/deepseek-flash#none` |
+| `Ну-ка, LinkedIn <phrase>` | Turn a plain phrase into a credible, sendable LinkedIn/HR post with pompous corporate phrasing, English buzzwords and emojis | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, отвечай <question>` | Concise answer with one best-effort web search and source links when used | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, что от меня хотят? <text>` | Extract required actions, deadlines and open questions from a long message | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, анекдот <situation>` | Find a fitting joke on popular Russian joke sites, or a wise thought if none fits | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, команда` / `Ну-ка, команды` | Local command help (works without OpenCode) | none |
 | `Ctrl+NumPad 1` (configurable raw hotkey) | Raw local transcript: no cleanup, no replacements, no OpenCode | none |
 
+`Ну-ка, почисти …` and `Ну-ка, объясни …` still work as silent aliases (cleanup and `по-русски` respectively) but are intentionally not listed in the built-in help; plain «что от меня хотят?» without the `Ну-ка` prefix is ordinary dictation. Recognized LinkedIn speech variants are `Линкидын`, `Линкедин`, `Линкидин` and `линкдин`; `по-русски` also accepts `по русски` and `порусски`.
+
 ### Using the clipboard
 
-Use the literal word **`буфер`** in place of inline text:
+Use the literal word **`буфер`** in place of inline text with **any** command:
 
 ```text
 Ну-ка, переведи буфер
-Ну-ка, почисти буфер
+Ну-ка, по-русски буфер
+Ну-ка, перефразируй буфер
+Ну-ка, кратко буфер
+Ну-ка, отформатируй буфер
 Ну-ка, смайл буфер
+Ну-ка, Unicode буфер
 Ну-ка, дело буфер
+Ну-ка, LinkedIn буфер
+Ну-ка, отвечай буфер
+Ну-ка, что от меня хотят? буфер
+Ну-ка, анекдот буфер
 ```
 
 - If the trimmed clipboard is exactly one `http://` or `https://` URL, the page is fetched securely and converted to Markdown before the command runs.
@@ -78,17 +97,18 @@ flowchart LR
     G -->|single http(s) URL| I["SSRF-safe fetch\nDNS pin + limits"]
     I --> J["Worker: HTML → Markdown\ncancellable by deadline"]
     J --> F
-    F --> K["One stateless POST\nOpenCode generate.text"]
+    F --> K["OpenCode: optional websearch\n(answer, joke) → generate.text"]
     K --> L{"Action"}
-    L -->|cleanup / translate / emoji| M["Validated result"]
-    L -->|дело| N["JSON task → lock → append INBOX.md\n→ return anchor"]
+    L -->|text commands| M["Validated result"]
+    L -->|дело| N["JSON task → lease → append INBOX.md\n→ return anchor"]
     M --> O["Hex pastes into focused field"]
     N --> O
 ```
 
 - **Hex** runs the QuickJS launcher in `app/hex.config.js`, which starts Node with JSON on stdin (fixed executable and arguments, no shell, no dictated text in process arguments).
-- **OpenCode** is never launched or restarted by Nuka. `opencode.mjs` calls `Service.discover()` and sends one `POST /api/experimental/generate/text` to the already-running loopback service, with a single deadline for discovery + generation.
-- **Budgets:** the Node helper gets 27 s, its parent `execFile` 29 s, and the Hex transform 30 s.
+- **OpenCode** is never launched or restarted by Nuka. `opencode.mjs` discovers the already-running loopback service once per helper and shares one end-to-end deadline across discovery, optional `POST /api/websearch` calls, and a single `POST /api/experimental/generate/text`. No agent session or shell/file tool is created.
+- **Web-grounded commands.** `отвечай` sends one search query and passes up to 5 bounded sources as JSON data to Sol High; if search fails or finds nothing, the model answers from its own knowledge. `анекдот` runs two searches in parallel (a `site:anekdot.ru` query and a broad «анекдот …» query), filters results to a curated allowlist of popular Russian joke sites, strips link URLs from candidate text while keeping labels, interleaves and bounds candidates, and asks Sol High for `{"kind":"joke"|"thought","text":"…"}`. A `joke` reply is accepted only when it matches candidate text verbatim (ignoring punctuation and case) with a meaningful length; the returned text is the matched source excerpt, never the model's Markdown wrapper or a link. Otherwise the command fails closed. A `thought` reply is accepted as the fallback.
+- **Budgets:** the Node helper gets 27 s, its parent `execFile` 29 s, and the Hex transform 30 s. Each web search is capped at 6 s and reserves up to 10 s of the remaining shared deadline for generation, so one stalled search cannot starve the other candidate or the fallback answer.
 - **Lazy URL dependencies:** Turndown, LinkeDOM and ipaddr.js are imported only on the URL branch, so ordinary dictation pays no startup cost for them.
 
 ## Security model
@@ -102,9 +122,14 @@ flowchart LR
 | Redirects | Handled manually, max 3, each hop revalidated, HTTPS → HTTP downgrade rejected. |
 | Response | 2 MiB body cap (declared and streamed), 5 s total fetch budget including DNS, only HTML/XHTML/plain text/Markdown, no JavaScript execution. |
 | Conversion | Inert Linkedom DOM cleanup + Turndown in a worker that is terminated when the deadline expires; final Markdown capped at 20,000 characters. |
-| Prompt boundary | Page and clipboard content are JSON-encoded data; re-routing page text is impossible; task fields are stripped of HTML/links and Markdown-escaped before append. |
-| Output | Model output is validated (single emoji, task JSON, non-empty text); provider error bodies are never pasted. |
+| Prompt boundary | Page, clipboard, web-search snippets and candidate jokes are JSON-encoded data; re-routing page text is impossible; task fields are stripped of HTML/links and Markdown-escaped before append. |
+| Web search | Only `отвечай` and `анекдот` call OpenCode's configured search provider; queries and result counts are bounded, snippets are capped (≤1,500 chars ×10 for jokes, ≤1,200 chars ×5 for answers), joke candidates must belong to the curated Russian joke-site allowlist, candidate link URLs are stripped (labels kept), citation URLs are kept intact up to 2,048 chars and longer ones are omitted, and each search is capped at 6 s with a generation reserve. |
+| Output | Model output is validated (single emoji; single visible non-whitespace grapheme for Unicode, rejecting zero-width, default-ignorable and combining-only characters; task JSON; strict JSON grounded in candidate text for jokes, returning the plain verbatim source excerpt without model Markdown or links; non-empty text); provider error bodies are never pasted. |
 | Inbox | Kernel-managed exclusive named-pipe/abstract-socket lease held by the writer and released on process death, append-only write, unique anchor selection inside the critical section. |
+
+### LinkedIn/HR style
+
+`Ну-ка, LinkedIn …` produces a plausible corporate post you could genuinely send to a manager, colleagues or other people: serious, polished and pompous, with short dramatic lines, emojis, hashtags, and English business words even where Russian equivalents exist — not only IT terms, but marketing, HR and startup buzzwords (`alignment`, `stakeholders`, `impactful`, `ownership`, `deliverables`, `roadmap`, `branding`, `storytelling`, `engagement`, `value proposition`, `seamless`). It is not satire or mockery; it preserves the original fact and does not invent concrete achievements or numbers. The reverse command `Ну-ка, по-русски …` translates foreign text into Russian, explains what the jargon and fresh anglicisms actually mean in plain Russian, and flags empty promises or missing substance. Speech variants `по русски` and `порусски` are accepted too; `объясни` remains an undocumented alias for previously learned phrases.
 
 ## Repository layout
 
@@ -115,7 +140,9 @@ app/
     bridge.mjs             stdin JSON → command → stdout JSON
     route.mjs              Prefix/action parser and inline-vs-clipboard source
     prompts.mjs            Prompts and exact model/variant references
-    opencode.mjs           Service discovery + one stateless generation
+    opencode.mjs           Service discovery, one generation, optional websearch
+    joke.mjs               Joke-site allowlist, queries, candidate filtering
+    research.mjs           Answer query and source selection for web-grounded answers
     argument.mjs           PowerShell clipboard reader and URL classification
     web.mjs                SSRF-safe fetch, DNS pinning, redirects, body limits
     convert.mjs            Inert HTML cleanup and Markdown conversion
@@ -123,8 +150,10 @@ app/
     inbox.mjs              Task JSON validation, kernel lease, unique anchor, INBOX append
     deps.mjs               Absolute ESM paths for globally installed pnpm libraries
 tests/
-  bridge.test.mjs          Commands, buffer routing, errors, task lock and Model transport
+  bridge.test.mjs          Commands, routing, buffer, failures, Unicode/emoji, task lease, transport
   argument-web.test.mjs    Clipboard, URL rules, SSRF, redirects, limits, worker, IP pinning
+  joke.test.mjs            Joke queries, site allowlist, candidate bounds, search/fallback flow
+  research.test.mjs        Answer query, source bounds, search/fallback and buffer flows
 eslint.config.mjs          Dependency-free ESLint rules
 package.json               Test/lint/check scripts
 ```
@@ -159,7 +188,7 @@ For DeepSeek, the local OpenCode config should expose all four reasoning variant
 }
 ```
 
-`none` maps to `thinking: disabled` and is required by cleanup and task formatting.
+`none` maps to `thinking: disabled` and is required by cleanup, task formatting and Unicode-symbol lookup.
 
 ## Setup
 
@@ -188,18 +217,20 @@ node --check app/nuka/bridge.mjs
 Or directly:
 
 ```powershell
-node --test tests/bridge.test.mjs tests/argument-web.test.mjs
+node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs
 biome lint app tests
 eslint app tests
 ```
 
-Current verification: **39/39 tests passing**, Biome and ESLint clean, syntax checks pass, strict TypeScript checks pass for pure routing/prompt modules, and independent static review passed for the buffer/URL path.
+Current verification: **66/66 tests passing**, Biome and ESLint clean, syntax checks pass, and strict TypeScript checks pass for pure routing/prompt/joke/research modules.
 
 ## Current scope and limitations
 
-- Implemented commands are exactly those listed above; formatting from clipboard, summary/explain/answer/rephrase/Unicode commands are not part of this runtime yet.
-- Translation is Russian → English; the reverse direction is a future command.
-- Nuka uses stateless text generation, not agent sessions or model tools. Fetching and `INBOX.md` writing are local, audited code.
-- Emoji validation accepts standard single-glyph sequences and human-based ZWJ sequences; some exotic non-human ZWJ combinations are intentionally rejected rather than guessed.
-- Provider latency varies (typically ~0.5–2 s for thinking-disabled cleanup); OpenCode may internally retry a provider request during overload, which Nuka does not control.
+- Implemented commands are exactly those listed above. `почисти` and `объясни` remain undocumented aliases; `юникод` is accepted as a speech-friendly spelling of `Unicode`.
+- Translation is Russian → English; `по-русски` handles the reverse direction and explanations.
+- Nuka does not run OpenCode agent sessions or shell/file tools. Text commands use stateless `generate.text`; `отвечай` and `анекдот` additionally use OpenCode's configured `/api/websearch` endpoint; URL fetching, clipboard reading and `INBOX.md` writing are local, audited code.
+- `отвечай` and `анекдот` depend on the search provider configured in OpenCode (Exa in the verified setup) and its quota; without search results they gracefully fall back to model knowledge or a wise thought. Web sources are never fetched directly by these two commands — they see only bounded snippets returned by the search provider.
+- Emoji validation accepts standard single-glyph sequences and human-based ZWJ sequences; some exotic non-human ZWJ combinations are intentionally rejected rather than guessed. Unicode validation accepts exactly one non-whitespace grapheme cluster with a visible base and rejects plain ASCII letters/digits plus invisible format, default-ignorable and combining-only characters (including U+200B and U+3164).
+- For `анекдот`, a joke that cannot be grounded verbatim in the fetched search snippets is rejected with the standard command-failure message; the model is not asked to retry. The fallback wise thought is model-generated and its attribution is not independently verified.
+- Provider latency varies (typically ~0.5–2 s for thinking-disabled cleanup); `отвечай` and `анекдот` add a search round trip. OpenCode may internally retry a provider request during overload, which Nuka does not control.
 - Prompt quality audit and further prompt experiments are intentionally postponed until the core feature set is complete.
