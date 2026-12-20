@@ -4,6 +4,11 @@ Backlog of ideas for improving prompt quality, search grounding and evaluation. 
 
 Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in `app/nuka/joke.mjs` and `app/nuka/research.mjs`. Use only synthetic or public data for live prompt experiments — never private dictations, clipboard contents or personal files.
 
+## Guiding principle: deterministic code first, model last
+
+- Anything deterministic belongs in local code: routing, parsing, normalization, validation, filtering, date arithmetic, URL canonicalization/deduplication, citation checks and error classification. Code costs no tokens or money per run, is testable, and keeps as much work as possible off the model.
+- Model calls are reserved for context-dependent understanding and generation. Before adding a new LLM step, first check whether a rule, template, local parser or existing library solves it.
+
 ## 0. Build an evaluation baseline first
 
 - [ ] Create a small synthetic eval set per action (JSONL or JS fixtures) with input, invariants and optional reference output.
@@ -88,7 +93,6 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 
 - [ ] Expand the Unicode symbol dictionary for common ambiguous descriptions: multiplication (`×` not `·`/`x`), division, plus-minus, arrows, comparison signs, currency, degree, number sign, infinity, approx, not-equal.
 - [ ] Add examples for the difference between Unicode symbol and emoji (`×` vs ❌, `→` vs ➡️) and test ambiguous requests.
-- [ ] Consider a deterministic local lookup for frequent symbol names, calling the model only for uncommon descriptions; measure latency and accuracy.
 - [ ] Compare DeepSeek `#none` vs `#low` for Unicode and emoji; check whether `#low` improves ambiguous emoji choice enough to justify extra time.
 - [ ] Add rejection examples (prose, punctuation sentences, multi-symbol replies) and verify the single-symbol validators stay aligned with prompt expectations.
 
@@ -146,8 +150,24 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 - [ ] Revisit user-visible failure behavior after a bad model reply (currently commands fail closed with the standard message); decide whether a single bounded retry is worthwhile for some actions.
 - [ ] Add a small live smoke checklist (synthetic phrases) to run manually after any prompt/model change, including one URL/буфер case and one offline case.
 
+## 14. Code-over-agent automation backlog
+
+- [ ] Classify transport failures in local code (OpenCode unavailable, deadline exceeded, provider error, invalid/ungrounded reply) and return short, distinct user messages instead of one generic failure.
+- [ ] Compute current date, weekday and timezone in Node and pass them into `answer` and `action_items` prompt data.
+- [ ] Normalize search queries deterministically in code: drop command words/filler words, collapse whitespace and punctuation, cap length; measure retrieval quality against raw dictated text before considering an LLM query-rewriter.
+- [ ] Deduplicate joke search results by canonical source ID/host alias (for example `v1/v2/v3.anekdot.ru/id/<id>`) in code, keeping the best snippet.
+- [ ] Validate answer citations against supplied source URLs in code; strip or flag any URL the model returns outside that set.
+- [ ] Put deterministic output post-processing in code: trim, strip accidental code fences, normalize whitespace and verify required shapes before considering any model retry.
+- [ ] Keep command trigger normalization (prefix variants, `юникод`/`Unicode`, LinkedIn speech variants) in code, not in prompts.
+- [ ] Record local latency/failure categories without storing user text, so optimization decisions rely on measurements.
+- [ ] For every proposed new LLM step, document why a deterministic rule, template, parser or existing library is insufficient.
+
+## Rejected / not planned
+
+- **Deterministic local Unicode symbol lookup/cache.** Rejected by the owner: symbol descriptions are rare and fuzzy ("something like multiplication in Europe"), so a fixed table or cache would be hard to maintain and not worth it. Keep the model-based Unicode symbol lookup.
+
 ## Suggested order
 
 1. **P0:** eval harness + synthetic fixtures + prompt-injection corpus.
-2. **P1:** cleanup lexicon/examples; current date in answer/action items; joke query expansion and fallback threshold; LinkedIn few-shot tone calibration; translate glossary.
-3. **P2:** model/variant sweeps, Unicode deterministic lookup, long-page chunking, answer page fetching, joke retry on validation failure.
+2. **P1:** transport error taxonomy; current date in answer/action items; deterministic citation/query/URL post-processing; cleanup lexicon/examples; joke query normalization and fallback threshold; LinkedIn few-shot tone calibration; translate glossary.
+3. **P2:** model/variant sweeps, long-page chunking, answer page fetching, joke retry on validation failure.
