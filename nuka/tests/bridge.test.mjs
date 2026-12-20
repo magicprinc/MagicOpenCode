@@ -13,7 +13,7 @@ import { handle, isSingleEmoji, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT,
 import { UserError } from "../app/nuka/inputs/argument.mjs";
 import { createTransport, computeCallBudget, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
 import { ACTIONS, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/routing/prompts.mjs";
-import { appendTask, parseTaskResult, inboxLockName } from "../app/nuka/inbox/inbox.mjs";
+import { appendTask, parseTaskResult, inboxLockName, TASK_STATUS } from "../app/nuka/inbox/inbox.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
 const helper = fileURLToPath(new URL("../app/nuka/bridge.mjs", import.meta.url));
@@ -162,12 +162,16 @@ test("task command validates model JSON, calls saver once, and keeps original on
   let calls = 0;
   let saved = null;
   const transport = { generate: async r => { calls++; assert.deepEqual(r, route); return { text: good }; } };
-  const result = await handle({ text: original, context: appContext }, transport, { saveTask: async task => {
-    saved = task;
-    return { anchor: "obsidian_setup_1", title: task.title };
-  } });
+  const testOptions = { now: Date.parse("2026-12-20T10:15:00.000Z"), timeZone: "UTC" };
+  const result = await handle({ text: original, context: appContext }, transport, {
+    ...testOptions,
+    saveTask: async task => {
+      saved = task;
+      return { anchor: "obsidian_setup_1", title: task.title };
+    },
+  });
   assert.deepEqual(saved, { slug: "obsidian_setup", title: "Изучить Obsidian", description: "Найти живые плагины. Импортировать данные." });
-  assert.equal(result.text, "Дело добавлено: obsidian_setup_1 — Изучить Obsidian");
+  assert.equal(result.text, "☑️ 2026-12-20T10:15 ┼ obsidian_setup_1 ┼ Изучить Obsidian");
   assert.equal(calls, 1);
 
   for (const reply of [{ text: "not json" }, { text: '{"slug":"x","title":"","description":"y"}' }, { text: '{"slug":"x","title":"t"}' }, { unavailable: true }]) {
@@ -180,7 +184,10 @@ test("task command validates model JSON, calls saver once, and keeps original on
   assert.equal((await handle({ text: original, context: appContext }, { generate: async () => { throw new Error("offline"); } }, { saveTask: async () => { errorSaveCalls++; } })).text, COMMAND_FAILED);
   assert.equal((await handle({ text: original, context: appContext }, { generate: async () => ({ text: good }) }, { saveTask: async () => { errorSaveCalls++; throw new Error("disk"); } })).text, original);
   assert.equal(errorSaveCalls, 1);
-  assert.equal((await handle({ text: original, context: appContext }, { generate: async () => ({ text: good }) }, { saveTask: async () => ({ anchor: "task_1", title: "t" }) })).text, "Дело добавлено: task_1 — t");
+  assert.equal((await handle({ text: original, context: appContext }, { generate: async () => ({ text: good }) }, {
+    ...testOptions,
+    saveTask: async () => ({ anchor: "task_1", title: "t" }),
+  })).text, "☑️ 2026-12-20T10:15 ┼ task_1 ┼ t");
   assert.throws(() => parseTaskResult('{"slug":"x","title":"### ","description":"d"}'));
   assert.deepEqual(parseTaskResult('{"slug":"x","title":"[Заголовок](javascript:bad)","description":"Текст ![img](http://evil) <b>жирный</b> [ссылка](http://evil)"}'), {
     slug: "x", title: "Заголовок", description: "Текст img жирный ссылка",
@@ -199,14 +206,19 @@ test("task command uses the real default appender with inboxPath and deadline op
       now: Date.parse("2026-12-20T23:30:00.000Z"),
       timeZone: "Europe/Moscow",
     });
-    assert.equal(result.text, "Дело добавлено: real_task_1 — Проверить запись");
+    assert.equal(result.text, "☑️ 2026-12-21T02:30 ┼ real_task_1 ┼ Проверить запись");
     const content = await readFile(file, "utf8");
-    assert.equal(content, "existing note\n\n## 2026-12-21T02:30\t┼\treal_task_1\t┼\tПроверить запись\n\nЗаписать через реальный writer.\n");
+    assert.equal(content, "existing note\n\n##☐ 2026-12-21T02:30 ┼ real_task_1 ┼ Проверить запись\n\nЗаписать через реальный writer.\n");
     assert.ok(content.endsWith("\n\nЗаписать через реальный writer.\n"));
     await assert.rejects(readFile(join(dir, ".INBOX.md.lock"), "utf8"), error => error.code === "ENOENT");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("task statuses use distinct replaceable markers", () => {
+  assert.deepEqual(TASK_STATUS, { open: "☐", done: "✅", delayed: "⏳", failed: "❌" });
+  assert.equal(new Set(Object.values(TASK_STATUS)).size, 4);
 });
 
 test("task fields neutralize reference-style Markdown too, even with definitions already in INBOX", async () => {
@@ -221,7 +233,7 @@ test("task fields neutralize reference-style Markdown too, even with definitions
     }, file);
     const content = await readFile(file, "utf8");
     assert.equal(saved.title, "Заголовок [ref] и ![img][ref]");
-    assert.ok(content.includes("\t┼\tref_task_1\t┼\tЗаголовок \\[ref\\] и \\!\\[img\\]\\[ref\\]"));
+    assert.match(content, /^##☐ \d{4}-\d{2}-\d{2}T\d{2}:\d{2} ┼ ref_task_1 ┼ Заголовок \\\[ref\\\] и \\!\\\[img\\\]\\\[ref\\\]$/mu);
     assert.ok(content.includes("Текст \\!\\[картинка\\]\\[ref\\], \\[ссылка\\]\\[ref\\] и"));
     assert.ok(!content.includes("![картинка][ref]"));
     assert.ok(!content.includes("<script>"));
@@ -240,7 +252,7 @@ test("appendTask writes once, preserves existing notes, separates entries and pi
       createdAt: "2026-12-20T13:45",
     });
     assert.equal(first.anchor, "obsidian_setup_1");
-    assert.equal(await readFile(file, "utf8"), "## 2026-12-20T13:45\t┼\tobsidian_setup_1\t┼\tИзучить Obsidian\n\nНайти плагины.\n");
+    assert.equal(await readFile(file, "utf8"), "##☐ 2026-12-20T13:45 ┼ obsidian_setup_1 ┼ Изучить Obsidian\n\nНайти плагины.\n");
 
     const second = await appendTask({ slug: "obsidian_setup", title: "Второе дело", description: "Проверить календарь." }, file, {
       createdAt: "2026-12-20T13:45",
@@ -248,8 +260,8 @@ test("appendTask writes once, preserves existing notes, separates entries and pi
     assert.equal(second.anchor, "obsidian_setup_2");
     const content = await readFile(file, "utf8");
     assert.equal(content.match(/obsidian_setup_1/g).length, 1);
-    assert.ok(content.includes("## 2026-12-20T13:45\t┼\tobsidian_setup_1\t┼\tИзучить Obsidian\n\nНайти плагины.\n"));
-    assert.ok(content.endsWith("\n## 2026-12-20T13:45\t┼\tobsidian_setup_2\t┼\tВторое дело\n\nПроверить календарь.\n"));
+    assert.ok(content.includes("##☐ 2026-12-20T13:45 ┼ obsidian_setup_1 ┼ Изучить Obsidian\n\nНайти плагины.\n"));
+    assert.ok(content.endsWith("\n##☐ 2026-12-20T13:45 ┼ obsidian_setup_2 ┼ Второе дело\n\nПроверить календарь.\n"));
     await assert.rejects(appendTask({ slug: "x", title: "t", description: "d" }, join(dir, "missing.md")));
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -269,12 +281,12 @@ test("concurrent appendTask writers serialize on the kernel lease and preserve e
     assert.deepEqual(anchors, Array.from({ length: count }, (_, index) => `race_${index + 1}`).sort());
     const content = await readFile(file, "utf8");
     for (const result of results) {
-      const heading = `\t┼\t${result.anchor}\t┼\t${result.title}`;
+      const heading = ` ┼ ${result.anchor} ┼ ${result.title}`;
       assert.equal(content.split(/\r?\n/).filter(line =>
-        /^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}\t┼\t/u.test(line) && line.endsWith(heading)).length, 1, result.anchor);
+        /^##☐ \d{4}-\d{2}-\d{2}T\d{2}:\d{2} ┼ /u.test(line) && line.endsWith(heading)).length, 1, result.anchor);
       assert.ok(content.includes(result.description));
     }
-    assert.equal(content.match(/^## /gm)?.length, count);
+    assert.equal(content.match(/^##☐ /gm)?.length, count);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -296,7 +308,7 @@ test("appendTask keeps retrying a busy kernel lease until the shared deadline fr
     });
     assert.equal(saved.anchor, "waited_1");
     assert.ok(Date.now() - started >= 100);
-    assert.ok((await readFile(file, "utf8")).includes("\t┼\twaited_1\t┼\tДождаться"));
+    assert.ok((await readFile(file, "utf8")).includes(" ┼ waited_1 ┼ Дождаться"));
   } finally {
     if (holder.listening) await new Promise(resolve => holder.close(resolve));
     await rm(dir, { recursive: true, force: true });
@@ -365,7 +377,7 @@ setInterval(() => {}, 1000);`;
     child = undefined;
     const saved = await appendTask({ slug: "crashed", title: "После смерти", description: "Lease освобождён ОС." }, file, { lockTimeoutMs: 2000 });
     assert.equal(saved.anchor, "crashed_1");
-    assert.ok((await readFile(file, "utf8")).includes("\t┼\tcrashed_1\t┼\tПосле смерти"));
+    assert.ok((await readFile(file, "utf8")).includes(" ┼ crashed_1 ┼ После смерти"));
   } finally {
     if (child) child.kill();
     await rm(dir, { recursive: true, force: true });
@@ -413,6 +425,8 @@ test("buffer text and URL reach the command once; inline text and raw context ne
     fetchPage: async (url, opts) => { fetches.push(url); deadlineSeen = opts.deadlineAt; return "# Страница\n\nТекст страницы."; },
     saveTask: async task => { savedTask = task; return { anchor: "from_buffer_1", title: task.title }; },
     deadlineAt: Date.now() + 20000,
+    now: Date.parse("2026-12-20T10:15:00.000Z"),
+    timeZone: "UTC",
   };
   assert.equal((await handle({ text: "Ну-ка, переведи буфер.", context: appContext }, transport, options)).text, "Готово.");
   assert.equal(reads, 1);
@@ -441,7 +455,7 @@ test("buffer text and URL reach the command once; inline text and raw context ne
   assert.ok(deadlineSeen > Date.now() && deadlineSeen <= Date.now() + 20000);
 
   // Task and emoji work through the same buffer source.
-  assert.equal((await handle({ text: "Ну-ка, дело буфер", context: appContext }, transport, options)).text, "Дело добавлено: from_buffer_1 — Из буфера");
+  assert.equal((await handle({ text: "Ну-ка, дело буфер", context: appContext }, transport, options)).text, "☑️ 2026-12-20T10:15 ┼ from_buffer_1 ┼ Из буфера");
   assert.deepEqual(savedTask, { slug: "from_buffer", title: "Из буфера", description: "Сделать дело." });
 
   // Raw/non-GUI context never reads clipboard.

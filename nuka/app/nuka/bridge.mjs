@@ -150,7 +150,7 @@ async function handleTask(route, original, transport, saveTask, deadlineAt, crea
     // Confirmation is returned only after the append succeeded, so its anchor is
     // proof that the note exists and a stable reference for later messages.
     const saved = await saveTask(task, { deadlineAt, createdAt });
-    return { text: `Дело добавлено: ${saved.anchor} — ${saved.title}` };
+    return { text: `☑️ ${createdAt} ┼ ${saved.anchor} ┼ ${saved.title}` };
   } catch {
     return { text: fallback };
   }

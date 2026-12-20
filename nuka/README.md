@@ -73,12 +73,12 @@ Use the literal word **`буфер`** in place of inline text with **any** comma
 `Ну-ка, дело …` sends the task description — dictated inline, or clipboard text / fetched page Markdown when `буфер` is used — to the model. Existing `INBOX.md` content is never sent to the model. The model returns structured task data; the local helper validates it, chooses a unique anchor across the entire `INBOX.md`, escapes Markdown, acquires a short-lived lock, and appends:
 
 ```md
-## obsidian_setup_1 — Изучить и настроить Obsidian как базу знаний и инбокс
+##☐ 2026-12-20T13:45 ┼ obsidian_setup_1 ┼ Изучить и настроить Obsidian как базу знаний и инбокс
 
 Изучить Obsidian и помочь человеку его освоить. Найти нужные живые плагины, всё настроить и начать пользоваться, импортировав всё из Notion.
 ```
 
-The pasted confirmation is `Дело добавлено: obsidian_setup_1 — <title>`. The anchor is returned only after the append succeeds, so it can be used as a reference in later messages.
+The pasted confirmation is `☑️ 2026-12-20T13:45 ┼ obsidian_setup_1 ┼ <title>`. The timestamp is the local creation minute. New tasks start with `☐`; to change state later, replace only the marker in `INBOX.md`: `✅` done, `⏳` delayed, `❌` failed. The anchor is returned only after the append succeeds, so it can be used as a reference in later messages.
 
 If another helper holds the inbox lease, the writer retries every ~40 ms until the shared command budget is nearly exhausted instead of corrupting or abandoning the file. The lease is a Windows named pipe (`\\.\pipe\nuka-inbox-<hash>`; an abstract Unix socket on POSIX) held open by the writer. The kernel closes it automatically when the process exits or crashes, so there are no stale lock files to recover and another process can never steal a live lease.
 

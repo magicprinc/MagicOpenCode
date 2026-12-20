@@ -5,6 +5,17 @@ import net from "node:net";
 
 export const INBOX_PATH = "C:\\DOC_APR\\ya\\PLAN\\INBOX.md";
 
+/**
+ * Status markers at the start of an INBOX task heading. Replace only the
+ * marker in place when a task changes state; keep timestamp, anchor and title.
+ */
+export const TASK_STATUS = Object.freeze({
+  open: "☐",
+  done: "✅",
+  delayed: "⏳",
+  failed: "❌",
+});
+
 const LOCK_RETRY_MS = 40;
 const DEFAULT_LOCK_TIMEOUT_MS = 3000;
 
@@ -149,6 +160,8 @@ export function parseTaskResult(raw) {
  * Append one task without rewriting existing notes. A short-lived OS-managed
  * lease serializes concurrent helpers so anchor selection and the append are
  * one critical section and another writer cannot corrupt the file.
+ * New tasks start with the `☐` status marker; only the marker needs replacing
+ * later (`TASK_STATUS`) to change state without touching history.
  * @param {{slug: string, title: string, description: string}} task
  * @param {string} inboxPath
  * @param {{ lockTimeoutMs?: number, deadlineAt?: number, createdAt?: string }} options
@@ -186,7 +199,7 @@ export async function appendTask(task, inboxPath = INBOX_PATH, {
       : existing.endsWith(newline + newline)
         ? ""
         : existing.endsWith(newline) ? newline : newline + newline;
-    const block = `## ${createdAt}\t┼\t${anchor}\t┼\t${escapeMarkdownText(title)}${newline}${newline}${escapeMarkdownText(description)}${newline}`;
+    const block = `##${TASK_STATUS.open} ${createdAt} ┼ ${anchor} ┼ ${escapeMarkdownText(title)}${newline}${newline}${escapeMarkdownText(description)}${newline}`;
     if (Date.now() + reserveMs > effectiveDeadline) throw new Error("Время на запись в INBOX.md истекло");
     await appendFile(inboxPath, separator + block, "utf8");
     return { anchor, title, description };
