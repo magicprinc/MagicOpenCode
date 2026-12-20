@@ -112,11 +112,13 @@ test("stripLinks removes links while keeping their visible text", () => {
   assert.equal(stripLinks("[ref]: ./docs/page\nТекст [label][ref] и всё."), "Текст label и всё.");
   assert.equal(stripLinks('<a href="https://example.com">метка</a> и <img src="x.png">'), "метка и");
   assert.equal(stripLinks("Пишите <reader@example.invalid> и всё."), "Пишите и всё.");
+  assert.equal(stripLinks("Пишите <reader@localhost> и всё."), "Пишите и всё.");
   assert.equal(stripLinks('Почта reader@example.invalid и <a href="x">сайт</a>.'), "Почта и сайт.");
   assert.equal(stripLinks("Автоссылка <ftp://example.com/file> и всё."), "Автоссылка и всё.");
   assert.equal(stripLinks("Ссылка ftp://example.com/file и всё."), "Ссылка и всё.");
   assert.equal(hasLinkMarkup("Смотри [тут](https://example.com)"), true);
   assert.equal(hasLinkMarkup("Пишите <reader@example.invalid>"), true);
+  assert.equal(hasLinkMarkup("Пишите <reader@localhost>"), true);
   assert.equal(hasLinkMarkup("Почта reader@example.invalid"), true);
   assert.equal(hasLinkMarkup("Обычный текст без ссылок."), false);
 });
@@ -189,6 +191,7 @@ test("isGroundedJoke accepts verbatim candidate text ignoring punctuation and re
     "Мысль внешний [вложенный] текст — Автор",
   );
   assert.equal(selectJokeReply(reply("thought", "Мысль от <reader@example.invalid> — Автор"), []), "Мысль от — Автор");
+  assert.equal(selectJokeReply(reply("thought", "Мысль от <reader@localhost> — Автор"), []), "Мысль от — Автор");
   assert.equal(selectJokeReply(reply("thought", "Мысль от reader@example.invalid — Автор"), []), "Мысль от — Автор");
 });
 
@@ -306,6 +309,7 @@ test("joke handle accepts only JSON jokes grounded in candidates or a JSON wise 
     [reply("thought", "Терпение и труд всё перетрут. — Пословица"), "Терпение и труд всё перетрут. — Пословица"],
     [reply("thought", "Мысль [ссылка](https://spam.example) — Автор"), "Мысль ссылка — Автор"],
     [reply("thought", "Мысль <reader@example.invalid> — Автор"), "Мысль — Автор"],
+    [reply("thought", "Мысль <reader@localhost> — Автор"), "Мысль — Автор"],
   ];
   for (const [modelReply, expected] of outcomes) {
     const fake = {
