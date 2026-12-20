@@ -98,7 +98,7 @@ function stripMarkdownLinks(input) {
  * @returns {boolean}
  */
 export function hasLinkMarkup(value) {
-  return /\]\(|\]\[|<a\b|<(?:https?:|mailto:)|\b(?:https?:\/\/|www\.|mailto:)/iu.test(String(value ?? ""));
+  return /\]\(|\]\[|<a\b|<(?:[a-z][a-z0-9+.-]*:)[^>\s]+>|<[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+>|\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)[^\s<>]+|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b/iu.test(String(value ?? ""));
 }
 
 /**
@@ -114,10 +114,12 @@ export function stripLinks(value) {
     .replace(/^[ \t]*\[[^\]\n]+\]:[ \t]*\S.*$/gmu, "")
     .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/giu, "$1")
     .replace(/<img\b[^>]*>/giu, "")
-    .replace(/<(?:https?:\/\/|mailto:)[^>\s]+>/giu, "");
+    .replace(/<[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+>/gu, "")
+    .replace(/<(?:[a-z][a-z0-9+.-]*:)[^>\s]+>/giu, "");
   text = stripMarkdownLinks(text);
   return text
-    .replace(/\b(?:https?:\/\/|www\.|mailto:)[^\s<>]+/giu, "")
+    .replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)[^\s<>]+/giu, "")
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b/gu, "")
     .replace(/[ \t]{2,}/gu, " ")
     .replace(/ +([,.;:!?])/gu, "$1")
     .replace(/\n{3,}/gu, "\n\n")
