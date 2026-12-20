@@ -105,6 +105,11 @@ test("all listed live paths follow the tested prompts and exact model references
   assert.match(ACTIONS.answer.system, /веб-поиска/);
   assert.match(ACTIONS.action_items.system, /срок/);
   assert.match(ACTIONS.joke.system, /мудрую мысль/);
+  for (const action of ["cleanup", "translate", "task", "linkedin", "explain", "rephrase", "summary", "format", "answer", "action_items"]) {
+    assert.match(ACTIONS[action].system, /«один» → 1/, action);
+    assert.match(ACTIONS[action].system, /цифрами/, action);
+    assert.match(ACTIONS[action].system, /не словами по-русски или по-английски/, action);
+  }
   assert.match(buildJokePrompt("ситуация", [{ title: "Т", text: "Шутка" }]), /"situation":"ситуация"/);
   assert.match(buildAnswerPrompt("вопрос", [{ title: "Т", url: "https://example.com", text: "Факт" }]), /"question":"вопрос"/);
 });

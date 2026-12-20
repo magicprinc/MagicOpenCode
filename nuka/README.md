@@ -26,7 +26,7 @@ Hold **Right Shift**, speak, release. Hex pastes the result into the field that 
 
 | Command | What it does | Model |
 |---|---|---|
-| `Right Shift` + dictation | Clean spelling, endings, punctuation, casing and IT terminology | `deepseek/deepseek-flash#none` |
+| `Right Shift` + dictation | Clean spelling, endings, punctuation, casing, IT terminology; write spoken numbers as digits | `deepseek/deepseek-flash#none` |
 | `Ну-ка, переведи <text>` | Natural English translation for engineers | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, по-русски <text>` | Translate into Russian and explain plainly, including LinkedIn Jargon/HR buzzwords and technical terms | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, перефразируй <text>` | Remove rudeness, fix grammar, dress the phrase in polite, expert-level wording | `openai/gpt-6.2-sol#high` |
