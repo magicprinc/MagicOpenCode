@@ -201,7 +201,7 @@ test("task command uses the real default appender with inboxPath and deadline op
     });
     assert.equal(result.text, "Дело добавлено: real_task_1 — Проверить запись");
     const content = await readFile(file, "utf8");
-    assert.equal(content, "existing note\n\n## real_task_1 — Проверить запись\n\nДобавлено: 2026-12-21\n\nЗаписать через реальный writer.\n");
+    assert.equal(content, "existing note\n\n## 2026-12-21T02:30\t┼\treal_task_1\t┼\tПроверить запись\n\nЗаписать через реальный writer.\n");
     assert.ok(content.endsWith("\n\nЗаписать через реальный writer.\n"));
     await assert.rejects(readFile(join(dir, ".INBOX.md.lock"), "utf8"), error => error.code === "ENOENT");
   } finally {
@@ -221,7 +221,7 @@ test("task fields neutralize reference-style Markdown too, even with definitions
     }, file);
     const content = await readFile(file, "utf8");
     assert.equal(saved.title, "Заголовок [ref] и ![img][ref]");
-    assert.ok(content.includes("— Заголовок \\[ref\\] и \\!\\[img\\]\\[ref\\]"));
+    assert.ok(content.includes("\t┼\tref_task_1\t┼\tЗаголовок \\[ref\\] и \\!\\[img\\]\\[ref\\]"));
     assert.ok(content.includes("Текст \\!\\[картинка\\]\\[ref\\], \\[ссылка\\]\\[ref\\] и"));
     assert.ok(!content.includes("![картинка][ref]"));
     assert.ok(!content.includes("<script>"));
@@ -237,19 +237,19 @@ test("appendTask writes once, preserves existing notes, separates entries and pi
     const file = join(dir, "INBOX.md");
     await writeFile(file, "", "utf8");
     const first = await appendTask({ slug: "obsidian_setup", title: "Изучить Obsidian", description: "Найти плагины." }, file, {
-      createdDate: "2026-12-20",
+      createdAt: "2026-12-20T13:45",
     });
     assert.equal(first.anchor, "obsidian_setup_1");
-    assert.equal(await readFile(file, "utf8"), "## obsidian_setup_1 — Изучить Obsidian\n\nДобавлено: 2026-12-20\n\nНайти плагины.\n");
+    assert.equal(await readFile(file, "utf8"), "## 2026-12-20T13:45\t┼\tobsidian_setup_1\t┼\tИзучить Obsidian\n\nНайти плагины.\n");
 
     const second = await appendTask({ slug: "obsidian_setup", title: "Второе дело", description: "Проверить календарь." }, file, {
-      createdDate: "2026-12-20",
+      createdAt: "2026-12-20T13:45",
     });
     assert.equal(second.anchor, "obsidian_setup_2");
     const content = await readFile(file, "utf8");
     assert.equal(content.match(/obsidian_setup_1/g).length, 1);
-    assert.ok(content.includes("## obsidian_setup_1 — Изучить Obsidian\n\nДобавлено: 2026-12-20\n\nНайти плагины.\n"));
-    assert.ok(content.endsWith("\n## obsidian_setup_2 — Второе дело\n\nДобавлено: 2026-12-20\n\nПроверить календарь.\n"));
+    assert.ok(content.includes("## 2026-12-20T13:45\t┼\tobsidian_setup_1\t┼\tИзучить Obsidian\n\nНайти плагины.\n"));
+    assert.ok(content.endsWith("\n## 2026-12-20T13:45\t┼\tobsidian_setup_2\t┼\tВторое дело\n\nПроверить календарь.\n"));
     await assert.rejects(appendTask({ slug: "x", title: "t", description: "d" }, join(dir, "missing.md")));
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -269,7 +269,9 @@ test("concurrent appendTask writers serialize on the kernel lease and preserve e
     assert.deepEqual(anchors, Array.from({ length: count }, (_, index) => `race_${index + 1}`).sort());
     const content = await readFile(file, "utf8");
     for (const result of results) {
-      assert.equal(content.match(new RegExp(`^## ${result.anchor} — ${result.title}$`, "gm"))?.length, 1, result.anchor);
+      const heading = `\t┼\t${result.anchor}\t┼\t${result.title}`;
+      assert.equal(content.split(/\r?\n/).filter(line =>
+        /^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}\t┼\t/u.test(line) && line.endsWith(heading)).length, 1, result.anchor);
       assert.ok(content.includes(result.description));
     }
     assert.equal(content.match(/^## /gm)?.length, count);
@@ -294,7 +296,7 @@ test("appendTask keeps retrying a busy kernel lease until the shared deadline fr
     });
     assert.equal(saved.anchor, "waited_1");
     assert.ok(Date.now() - started >= 100);
-    assert.ok((await readFile(file, "utf8")).includes("## waited_1 — Дождаться"));
+    assert.ok((await readFile(file, "utf8")).includes("\t┼\twaited_1\t┼\tДождаться"));
   } finally {
     if (holder.listening) await new Promise(resolve => holder.close(resolve));
     await rm(dir, { recursive: true, force: true });
@@ -363,7 +365,7 @@ setInterval(() => {}, 1000);`;
     child = undefined;
     const saved = await appendTask({ slug: "crashed", title: "После смерти", description: "Lease освобождён ОС." }, file, { lockTimeoutMs: 2000 });
     assert.equal(saved.anchor, "crashed_1");
-    assert.ok((await readFile(file, "utf8")).includes("## crashed_1 — После смерти"));
+    assert.ok((await readFile(file, "utf8")).includes("\t┼\tcrashed_1\t┼\tПосле смерти"));
   } finally {
     if (child) child.kill();
     await rm(dir, { recursive: true, force: true });

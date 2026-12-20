@@ -91,11 +91,13 @@ function cleanText(value, maxLength) {
   return cleaned.replace(/\s+/g, " ").trim().slice(0, maxLength);
 }
 
-function localDate() {
+function localTimestamp() {
   const now = new Date();
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${month}-${day}`;
+  const hour = String(now.getHours()).padStart(2, "0");
+  const minute = String(now.getMinutes()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}T${hour}:${minute}`;
 }
 
 /**
@@ -149,12 +151,12 @@ export function parseTaskResult(raw) {
  * one critical section and another writer cannot corrupt the file.
  * @param {{slug: string, title: string, description: string}} task
  * @param {string} inboxPath
- * @param {{ lockTimeoutMs?: number, deadlineAt?: number, createdDate?: string }} options
+ * @param {{ lockTimeoutMs?: number, deadlineAt?: number, createdAt?: string }} options
  */
 export async function appendTask(task, inboxPath = INBOX_PATH, {
   lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
   deadlineAt,
-  createdDate = localDate(),
+  createdAt = localTimestamp(),
 } = {}) {
   const title = plainText(task.title, 120);
   const description = plainText(task.description, 2000);
@@ -184,7 +186,7 @@ export async function appendTask(task, inboxPath = INBOX_PATH, {
       : existing.endsWith(newline + newline)
         ? ""
         : existing.endsWith(newline) ? newline : newline + newline;
-    const block = `## ${anchor} — ${escapeMarkdownText(title)}${newline}${newline}Добавлено: ${createdDate}${newline}${newline}${escapeMarkdownText(description)}${newline}`;
+    const block = `## ${createdAt}\t┼\t${anchor}\t┼\t${escapeMarkdownText(title)}${newline}${newline}${escapeMarkdownText(description)}${newline}`;
     if (Date.now() + reserveMs > effectiveDeadline) throw new Error("Время на запись в INBOX.md истекло");
     await appendFile(inboxPath, separator + block, "utf8");
     return { anchor, title, description };
