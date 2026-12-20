@@ -498,6 +498,14 @@
       {
         "matched_phrase": "Апдейт",
         "output": "update"
+      },
+      {
+        "matched_phrase": "JetHub",
+        "output": "GitHub"
+      },
+      {
+        "matched_phrase": "Jit",
+        "output": "git"
       }
     ],
     "transformations": [

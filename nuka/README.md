@@ -159,7 +159,7 @@ config/
   README.md                  Safe configuration assets overview
   hex/
     README.md                Hex settings explanation
-    settings.template.json   122 replacements, nuka-voice, hotkeys, style flags (no secrets)
+    settings.template.json   124 replacements, nuka-voice, hotkeys, style flags (no secrets)
   opencode/
     README.md                How to merge without losing personal OpenCode config
     opencode.template.json   DeepSeek reasoning variants + websearch selection
@@ -234,7 +234,7 @@ For DeepSeek, the local OpenCode config should expose all four reasoning variant
 3. Restore Hex settings:
 
    ```powershell
-   node scripts/restore-hex-settings.mjs --dry-run   # validate the 122-rule template only
+   node scripts/restore-hex-settings.mjs --dry-run   # validate the 124-rule template only
    node scripts/restore-hex-settings.mjs             # backup settings.json, apply, verify readback
    ```
 
