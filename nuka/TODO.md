@@ -77,6 +77,7 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 
 ## 7. Format (`FORMAT_SYSTEM`, DeepSeek Flash `#low`)
 
+- [x] Allow light Markdown when it improves readability (bold key points, lists, inline code/code blocks) and a few fitting emojis for informal text, while avoiding over-formatting and full-answer code fences.
 - [ ] Define rules for headings vs paragraphs vs lists and when not to format a short one-line message.
 - [ ] Add guidance for code blocks, commands, tables and nested lists so output can be pasted into chat or Markdown documents safely.
 - [ ] Decide whether output should use Markdown or plain text by context; test both Slack-like chat and docs.

@@ -97,6 +97,9 @@ test("all listed live paths follow the tested prompts and exact model references
   assert.match(ACTIONS.rephrase.system, /Java/);
   assert.match(ACTIONS.summary.system, /summary/);
   assert.match(ACTIONS.format.system, /списки/);
+  assert.match(ACTIONS.format.system, /Markdown, когда он реально улучшает читаемость/);
+  assert.match(ACTIONS.format.system, /без фанатизма/);
+  assert.match(ACTIONS.format.system, /1–3/);
   assert.match(ACTIONS.unicode.system, /Unicode/);
   assert.match(ACTIONS.unicode.system, /× \(U\+00D7\)/);
   assert.match(ACTIONS.answer.system, /веб-поиска/);
