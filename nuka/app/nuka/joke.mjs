@@ -27,21 +27,100 @@ function normalizeForGrounding(value) {
 }
 
 /**
- * Remove inline Markdown links, reference links, autolinks and bare URLs while
- * keeping visible link labels. Applied before candidates reach the model and
- * again when extracting a grounded source excerpt, so no source link is pasted.
+ * Find the matching closing bracket for a Markdown link label or destination,
+ * honoring nesting and backslash escapes, or return -1 when it is not closed.
+ * @param {string} text
+ * @param {number} start
+ * @param {string} open
+ * @param {string} close
+ * @returns {number}
+ */
+function findMatchingBracket(text, start, open, close) {
+  let depth = 0;
+  for (let index = start; index < text.length; index++) {
+    const char = text[index];
+    if (char === "\\") {
+      index++;
+      continue;
+    }
+    if (char === open) depth++;
+    else if (char === close) {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Replace Markdown inline/reference links and images with their visible label.
+ * The scanner supports nested brackets in labels and nested parentheses in
+ * absolute or relative destinations, which regex replacements miss.
+ * @param {string} input
+ * @returns {string}
+ */
+function stripMarkdownLinks(input) {
+  let output = "";
+  let index = 0;
+  while (index < input.length) {
+    const char = input[index];
+    if (char === "\\") {
+      output += input.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    const image = char === "!" && input[index + 1] === "[";
+    if (char === "[" || image) {
+      const openLabel = image ? index + 1 : index;
+      const closeLabel = findMatchingBracket(input, openLabel, "[", "]");
+      if (closeLabel > openLabel) {
+        const next = input[closeLabel + 1];
+        if (next === "(" || next === "[") {
+          const closeTarget = findMatchingBracket(input, closeLabel + 1, next, next === "(" ? ")" : "]");
+          if (closeTarget > closeLabel + 1) {
+            const label = input.slice(openLabel + 1, closeLabel);
+            output += stripMarkdownLinks(label);
+            index = closeTarget + 1;
+            continue;
+          }
+        }
+      }
+    }
+    output += char;
+    index++;
+  }
+  return output;
+}
+
+/**
+ * Detect leftover link markup; used as a fail-closed guard after stripping.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function hasLinkMarkup(value) {
+  return /\]\(|\]\[|<a\b|<(?:https?:|mailto:)|\b(?:https?:\/\/|www\.|mailto:)/iu.test(String(value ?? ""));
+}
+
+/**
+ * Remove Markdown links (inline, image and reference), reference definitions,
+ * HTML anchors/images, autolinks and bare URLs while keeping visible labels.
+ * Applied before candidates reach the model and again to every joke/thought
+ * reply, so no source link is pasted.
  * @param {unknown} value
  * @returns {string}
  */
 export function stripLinks(value) {
-  return String(value ?? "")
-    .replace(/!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/gu, "$1")
-    .replace(/\[([^\]\n]+)\]\[[^\]\n]*\]/gu, "$1")
-    .replace(/<(?:https?:\/\/|www\.)[^>\s]+>/giu, "")
-    .replace(/https?:\/\/[^\s<>()]+/giu, "")
-    .replace(/\bwww\.[^\s<>()]+/giu, "")
+  let text = String(value ?? "")
+    .replace(/^[ \t]*\[[^\]\n]+\]:[ \t]*\S.*$/gmu, "")
+    .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/giu, "$1")
+    .replace(/<img\b[^>]*>/giu, "")
+    .replace(/<(?:https?:\/\/|mailto:)[^>\s]+>/giu, "");
+  text = stripMarkdownLinks(text);
+  return text
+    .replace(/\b(?:https?:\/\/|www\.|mailto:)[^\s<>]+/giu, "")
     .replace(/[ \t]{2,}/gu, " ")
     .replace(/ +([,.;:!?])/gu, "$1")
+    .replace(/\n{3,}/gu, "\n\n")
     .trim();
 }
 
@@ -199,6 +278,7 @@ export function isGroundedJoke(text, candidates) {
 export function selectJokeReply(raw, candidates) {
   const reply = parseJokeReply(raw);
   if (!reply) return "";
-  if (reply.kind === "joke") return groundedJokeExcerpt(reply.text, candidates);
-  return reply.text;
+  const result = reply.kind === "joke" ? groundedJokeExcerpt(reply.text, candidates) : stripLinks(reply.text);
+  if (!result || hasLinkMarkup(result)) return "";
+  return result;
 }

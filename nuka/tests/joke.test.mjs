@@ -12,6 +12,7 @@ import {
   groundedJokeExcerpt,
   selectJokeReply,
   stripLinks,
+  hasLinkMarkup,
   MIN_GROUNDED_JOKE_CHARS,
   MAX_JOKE_REPLY_CHARS,
 } from "../app/nuka/joke.mjs";
@@ -102,6 +103,16 @@ test("stripLinks removes links while keeping their visible text", () => {
   assert.equal(stripLinks("![картинка](https://example.com/i.png) и **жирный**"), "картинка и **жирный**");
   assert.equal(stripLinks("[только ссылка](https://example.com)"), "только ссылка");
   assert.equal(stripLinks("https://example.com/only"), "");
+  // Nested labels and relative destinations need balanced-bracket parsing.
+  assert.equal(
+    stripLinks("Смотри [внешний [вложенный] текст](../docs/page_(v2).html) и всё."),
+    "Смотри внешний [вложенный] текст и всё.",
+  );
+  assert.equal(stripLinks("Смотри [относительная](./docs/readme) тут."), "Смотри относительная тут.");
+  assert.equal(stripLinks("[ref]: ./docs/page\nТекст [label][ref] и всё."), "Текст label и всё.");
+  assert.equal(stripLinks('<a href="https://example.com">метка</a> и <img src="x.png">'), "метка и");
+  assert.equal(hasLinkMarkup("Смотри [тут](https://example.com)"), true);
+  assert.equal(hasLinkMarkup("Обычный текст без ссылок."), false);
 });
 
 test("parseJokeReply accepts only strict joke/thought JSON and tolerates a Markdown fence", () => {
@@ -159,6 +170,18 @@ test("isGroundedJoke accepts verbatim candidate text ignoring punctuation and re
     "Он открыл ссылку и проспал будильник.",
   );
   assert.equal(selectJokeReply(reply("joke", "Он открыл [ссылку](https://spam.example/x) и проспал будильник."), linked), "");
+  const nested = [{ title: "Анекдот", text: "Он открыл [ссылку [вложенную]](../page_(v2).html) и проспал будильник." }];
+  assert.equal(
+    groundedJokeExcerpt("Он открыл ссылку [вложенную] и проспал будильник.", nested),
+    "Он открыл ссылку [вложенную] и проспал будильник.",
+  );
+  // The wise-thought fallback is link-free too.
+  assert.equal(selectJokeReply(reply("thought", "Мысль [тут](https://spam.example) — Автор"), []), "Мысль тут — Автор");
+  assert.equal(selectJokeReply(reply("thought", "Мысль https://spam.example — Автор"), []), "Мысль — Автор");
+  assert.equal(
+    selectJokeReply(reply("thought", "Мысль [внешний [вложенный] текст](../page) — Автор"), []),
+    "Мысль внешний [вложенный] текст — Автор",
+  );
 });
 
 test("joke handle strips inline links from candidate text and pasted excerpts", async () => {
@@ -273,6 +296,7 @@ test("joke handle accepts only JSON jokes grounded in candidates or a JSON wise 
     [reply("joke", "**Проспал будильник и опоздал на работу.**"), "Проспал будильник и опоздал на работу."],
     [`\`\`\`json\n${reply("joke", "Проспал будильник и опоздал на работу.")}\n\`\`\``, "Проспал будильник и опоздал на работу."],
     [reply("thought", "Терпение и труд всё перетрут. — Пословица"), "Терпение и труд всё перетрут. — Пословица"],
+    [reply("thought", "Мысль [ссылка](https://spam.example) — Автор"), "Мысль ссылка — Автор"],
   ];
   for (const [modelReply, expected] of outcomes) {
     const fake = {
