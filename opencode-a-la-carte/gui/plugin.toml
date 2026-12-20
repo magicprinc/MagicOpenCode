@@ -1,0 +1,12 @@
+#:schema ../plugin.schema.json
+id = "opencode-a-la-carte"
+name = "opencode-a-la-carte"
+version = "1.0.0"
+contract = "1.22"
+description = "Add the actions you want to OpenCode's menus"
+entry = "init.js"
+app = "app.js"
+capabilities = ["process"]
+authors = ["Andrej Fink"]
+homepage = "https://github.com/magicprinc/MagicOpenCode/tree/main/opencode-a-la-carte#readme"
+license = "MIT"
