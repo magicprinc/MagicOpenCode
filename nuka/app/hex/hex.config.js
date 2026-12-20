@@ -2,13 +2,17 @@
 // lives here; execFile starts the helper with JSON on stdin (no shell, no text
 // in process arguments). Only foreground desktop dictations are eligible, and
 // any failure keeps Hex's local text as the safe fallback.
+//
+// This file is also the launcher template: HELPER points at the current clone
+// of this repository so code lives in one place. scripts/deploy-hex.mjs rewrites
+// NODE and HELPER when installing a portable copy into ~/.config/hex/nuka.
 import { defineHexConfig } from "@hex/commands";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const NODE = "C:\\Program Files\\nodejs\\node.exe";
-const HELPER = "C:\\Users\\magic\\.config\\hex\\nuka\\bridge.mjs";
+const HELPER = "C:\\opt\\node\\MagicOpenCode\\nuka\\app\\nuka\\bridge.mjs";
 const MAX_INPUT_CHARS = 20000;
 
 export default defineHexConfig({

@@ -8,6 +8,7 @@ export default [{
       console: "readonly", process: "readonly", Buffer: "readonly", URL: "readonly", URLSearchParams: "readonly",
       AbortSignal: "readonly", fetch: "readonly", Headers: "readonly", Response: "readonly",
       TextDecoder: "readonly", TextEncoder: "readonly", setTimeout: "readonly", clearTimeout: "readonly",
+      structuredClone: "readonly",
     },
   },
   linterOptions: { reportUnusedDisableDirectives: "error" },

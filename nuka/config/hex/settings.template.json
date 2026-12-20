@@ -1,0 +1,508 @@
+{
+  "dictation_processing.default_mode": {
+    "applications": [],
+    "browser_hosts": [],
+    "name": "Global",
+    "post_processing": {
+      "deadline_seconds": 30,
+      "enabled": false,
+      "model": "deepseek/deepseek-flash",
+      "prompt": "Rewrite the transcript into clear, natural text while preserving the speaker's intended meaning.",
+      "variant": null
+    },
+    "replacements": [
+      {
+        "matched_phrase": "BD",
+        "output": "БД"
+      },
+      {
+        "matched_phrase": "бд",
+        "output": "БД"
+      },
+      {
+        "matched_phrase": "дб",
+        "output": "DB"
+      },
+      {
+        "matched_phrase": "db",
+        "output": "DB"
+      },
+      {
+        "matched_phrase": "spring",
+        "output": "Spring"
+      },
+      {
+        "matched_phrase": "спринг",
+        "output": "Spring"
+      },
+      {
+        "matched_phrase": "JitHug",
+        "output": "GitHub"
+      },
+      {
+        "matched_phrase": "Жит",
+        "output": "git"
+      },
+      {
+        "matched_phrase": "GTIF",
+        "output": "git diff"
+      },
+      {
+        "matched_phrase": "JTIF",
+        "output": "git diff"
+      },
+      {
+        "matched_phrase": "JITDIF",
+        "output": "git diff"
+      },
+      {
+        "matched_phrase": "Гредел",
+        "output": "Gradle"
+      },
+      {
+        "matched_phrase": "Мавин",
+        "output": "Maven"
+      },
+      {
+        "matched_phrase": "комить",
+        "output": "коммить"
+      },
+      {
+        "matched_phrase": "JitClone",
+        "output": "git clone"
+      },
+      {
+        "matched_phrase": "знак равно",
+        "output": "="
+      },
+      {
+        "matched_phrase": "знак не равно",
+        "output": "≠"
+      },
+      {
+        "matched_phrase": "не равно",
+        "output": "≠"
+      },
+      {
+        "matched_phrase": "знак больше или равно",
+        "output": ">="
+      },
+      {
+        "matched_phrase": "больше или равно",
+        "output": ">="
+      },
+      {
+        "matched_phrase": "знак меньше или равно",
+        "output": "<="
+      },
+      {
+        "matched_phrase": "меньше или равно",
+        "output": "<="
+      },
+      {
+        "matched_phrase": "остаток от деления",
+        "output": "%"
+      },
+      {
+        "matched_phrase": "остаток отделения",
+        "output": "%"
+      },
+      {
+        "matched_phrase": "знак больше",
+        "output": ">"
+      },
+      {
+        "matched_phrase": "знак меньше",
+        "output": "<"
+      },
+      {
+        "matched_phrase": "знак вопроса",
+        "output": "? "
+      },
+      {
+        "matched_phrase": "вопросительный знак",
+        "output": "? "
+      },
+      {
+        "matched_phrase": "восклицательный знак",
+        "output": "! "
+      },
+      {
+        "matched_phrase": "открыть одинарную кавычку",
+        "output": " '"
+      },
+      {
+        "matched_phrase": "закрыть одинарную кавычку",
+        "output": "'"
+      },
+      {
+        "matched_phrase": "одинарная кавычка",
+        "output": "'"
+      },
+      {
+        "matched_phrase": "одинарные кавычки",
+        "output": "'"
+      },
+      {
+        "matched_phrase": "кавычка",
+        "output": "\""
+      },
+      {
+        "matched_phrase": "кавычки",
+        "output": "\""
+      },
+      {
+        "matched_phrase": "следовательно",
+        "output": "⇒"
+      },
+      {
+        "matched_phrase": "процент",
+        "output": "%"
+      },
+      {
+        "matched_phrase": "собака",
+        "output": "@"
+      },
+      {
+        "matched_phrase": "шарп",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "символ точка",
+        "output": ". "
+      },
+      {
+        "matched_phrase": "знак минус",
+        "output": "-"
+      },
+      {
+        "matched_phrase": "знак плюс",
+        "output": "+"
+      },
+      {
+        "matched_phrase": "открыть круглую скобку",
+        "output": "("
+      },
+      {
+        "matched_phrase": "круглая скобка открыть",
+        "output": "("
+      },
+      {
+        "matched_phrase": "открывающая круглая скобка",
+        "output": "("
+      },
+      {
+        "matched_phrase": "закрыть круглую скобку",
+        "output": ")"
+      },
+      {
+        "matched_phrase": "круглая скобка закрыть",
+        "output": ")"
+      },
+      {
+        "matched_phrase": "закрывающая круглая скобка",
+        "output": ")"
+      },
+      {
+        "matched_phrase": "открыть квадратную скобку",
+        "output": "["
+      },
+      {
+        "matched_phrase": "квадратная скобка открыть",
+        "output": "["
+      },
+      {
+        "matched_phrase": "открывающая квадратная скобка",
+        "output": "["
+      },
+      {
+        "matched_phrase": "закрыть квадратную скобку",
+        "output": "]"
+      },
+      {
+        "matched_phrase": "квадратная скобка закрыть",
+        "output": "]"
+      },
+      {
+        "matched_phrase": "закрывающая квадратная скобка",
+        "output": "]"
+      },
+      {
+        "matched_phrase": "открыть фигурную скобку",
+        "output": "{"
+      },
+      {
+        "matched_phrase": "фигурная скобка открыть",
+        "output": "{"
+      },
+      {
+        "matched_phrase": "открывающая фигурная скобка",
+        "output": "{"
+      },
+      {
+        "matched_phrase": "закрыть фигурную скобку",
+        "output": "}"
+      },
+      {
+        "matched_phrase": "фигурная скобка закрыть",
+        "output": "}"
+      },
+      {
+        "matched_phrase": "закрывающая фигурная скобка",
+        "output": "}"
+      },
+      {
+        "matched_phrase": "java скобка открыть",
+        "output": "{"
+      },
+      {
+        "matched_phrase": "джава скобка открыть",
+        "output": "{"
+      },
+      {
+        "matched_phrase": "java скобка закрыть",
+        "output": "}"
+      },
+      {
+        "matched_phrase": "джава скобка закрыть",
+        "output": "}"
+      },
+      {
+        "matched_phrase": "ХТТП",
+        "output": "http://"
+      },
+      {
+        "matched_phrase": "ХТТПС",
+        "output": "https://"
+      },
+      {
+        "matched_phrase": "символ точка.",
+        "output": "."
+      },
+      {
+        "matched_phrase": "символ точка,",
+        "output": "."
+      },
+      {
+        "matched_phrase": "символ точка!",
+        "output": "."
+      },
+      {
+        "matched_phrase": "символ точка?",
+        "output": "."
+      },
+      {
+        "matched_phrase": "знак минус.",
+        "output": "-"
+      },
+      {
+        "matched_phrase": "знак минус,",
+        "output": "-"
+      },
+      {
+        "matched_phrase": "знак минус!",
+        "output": "-"
+      },
+      {
+        "matched_phrase": "знак минус?",
+        "output": "-"
+      },
+      {
+        "matched_phrase": "знак плюс.",
+        "output": "+"
+      },
+      {
+        "matched_phrase": "знак плюс,",
+        "output": "+"
+      },
+      {
+        "matched_phrase": "знак плюс!",
+        "output": "+"
+      },
+      {
+        "matched_phrase": "знак плюс?",
+        "output": "+"
+      },
+      {
+        "matched_phrase": "шарп.",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "шарп,",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "шарп!",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "шарп?",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "sharp",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "sharp.",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "sharp,",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "sharp!",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "sharp?",
+        "output": "#"
+      },
+      {
+        "matched_phrase": "слэшь",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэшь.",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэшь,",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэшь!",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэшь?",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэш",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэш.",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэш,",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэш!",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "слэш?",
+        "output": "/"
+      },
+      {
+        "matched_phrase": "знак вопроса.",
+        "output": "?"
+      },
+      {
+        "matched_phrase": "знак вопроса,",
+        "output": "?"
+      },
+      {
+        "matched_phrase": "знак вопроса!",
+        "output": "?"
+      },
+      {
+        "matched_phrase": "знак вопроса?",
+        "output": "?"
+      },
+      {
+        "matched_phrase": "вопросительный знак.",
+        "output": "?"
+      },
+      {
+        "matched_phrase": "вопросительный знак,",
+        "output": "?"
+      },
+      {
+        "matched_phrase": "вопросительный знак!",
+        "output": "?"
+      },
+      {
+        "matched_phrase": "вопросительный знак?",
+        "output": "?"
+      },
+      {
+        "matched_phrase": "восклицательный знак.",
+        "output": "!"
+      },
+      {
+        "matched_phrase": "восклицательный знак,",
+        "output": "!"
+      },
+      {
+        "matched_phrase": "восклицательный знак!",
+        "output": "!"
+      },
+      {
+        "matched_phrase": "восклицательный знак?",
+        "output": "!"
+      },
+      {
+        "matched_phrase": "саммари",
+        "output": "summary"
+      },
+      {
+        "matched_phrase": "суммари",
+        "output": "summary"
+      },
+      {
+        "matched_phrase": "коммит",
+        "output": "commit"
+      },
+      {
+        "matched_phrase": "ревью",
+        "output": "review"
+      },
+      {
+        "matched_phrase": "линкиден",
+        "output": "LinkedIn"
+      },
+      {
+        "matched_phrase": "юникот",
+        "output": "Unicode"
+      },
+      {
+        "matched_phrase": "юникод",
+        "output": "Unicode"
+      }
+    ],
+    "transformations": [
+      "nuka-voice"
+    ]
+  },
+  "labs.voice_prompt": false,
+  "labs.dictation_style": true,
+  "labs.dictation_style_choice": "verbatim",
+  "labs.spoken_formatting": true,
+  "labs.spoken_symbols": true,
+  "dictation_hotkey": {
+    "keys": [
+      {
+        "modifier": "shift",
+        "side": "right"
+      }
+    ]
+  },
+  "raw_dictation_hotkey": {
+    "keys": [
+      {
+        "modifier": "control",
+        "side": "any"
+      },
+      {
+        "code": 0,
+        "label": "Num 1"
+      }
+    ]
+  }
+}

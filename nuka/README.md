@@ -8,7 +8,7 @@ Hold a key, speak naturally, and get clean text or useful actions back in the fo
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26.15-339933?logo=node.js&logoColor=white">
   <img alt="OpenCode 2.6.5" src="https://img.shields.io/badge/OpenCode-2.6.5-111111">
   <img alt="Hex dev 2311" src="https://img.shields.io/badge/Hex-dev--2311-5B5BD6">
-  <img alt="Tests 66 passing" src="https://img.shields.io/badge/tests-66%20passing-2EA043">
+  <img alt="Tests 70 passing" src="https://img.shields.io/badge/tests-70%20passing-2EA043">
 </p>
 
 ## Highlights
@@ -105,7 +105,7 @@ flowchart LR
     N --> O
 ```
 
-- **Hex** runs the QuickJS launcher in `app/hex.config.js`, which starts Node with JSON on stdin (fixed executable and arguments, no shell, no dictated text in process arguments).
+- **Hex** runs the QuickJS launcher in `app/hex/hex.config.js`, which starts Node with JSON on stdin (fixed executable and arguments, no shell, no dictated text in process arguments).
 - **OpenCode** is never launched or restarted by Nuka. `opencode.mjs` discovers the already-running loopback service once per helper and shares one end-to-end deadline across discovery, optional `POST /api/websearch` calls, and a single `POST /api/experimental/generate/text`. No agent session or shell/file tool is created.
 - **Web-grounded commands.** `отвечай` sends one search query and passes up to 5 bounded sources as JSON data to Sol High; if search fails or finds nothing, the model answers from its own knowledge. `анекдот` runs two searches in parallel (a `site:anekdot.ru` query and a broad «анекдот …» query), filters results to a curated allowlist of popular Russian joke sites, strips link markup (Markdown inline/image/reference links with nested labels or relative destinations, HTML anchors/images, URL and email autolinks, bare URLs and email addresses) from candidate text and from both joke and thought replies, interleaves and bounds candidates, and asks Sol High for `{"kind":"joke"|"thought","text":"…"}`. A `joke` reply is accepted only when it matches candidate text verbatim (ignoring punctuation and case) with a meaningful length; the returned text is the matched source excerpt, never the model's Markdown wrapper or a link. Otherwise the command fails closed. A `thought` reply is accepted as the fallback after link stripping and a final link-markup guard.
 - **Budgets:** the Node helper gets 27 s, its parent `execFile` 29 s, and the Hex transform 30 s. Each web search is capped at 6 s and reserves up to 10 s of the remaining shared deadline for generation, so one stalled search cannot starve the other candidate or the fallback answer.
@@ -135,27 +135,46 @@ flowchart LR
 
 ```text
 app/
-  hex.config.js            Hex QuickJS launcher (copy to ~/.config/hex/hex.config.js)
+  hex/
+    hex.config.js            Hex QuickJS launcher template
   nuka/
-    bridge.mjs             stdin JSON → command → stdout JSON
-    route.mjs              Prefix/action parser and inline-vs-clipboard source
-    prompts.mjs            Prompts and exact model/variant references
-    opencode.mjs           Service discovery, one generation, optional websearch
-    joke.mjs               Joke-site allowlist, queries, candidate filtering
-    research.mjs           Answer query and source selection for web-grounded answers
-    argument.mjs           PowerShell clipboard reader and URL classification
-    web.mjs                SSRF-safe fetch, DNS pinning, redirects, body limits
-    convert.mjs            Inert HTML cleanup and Markdown conversion
-    html-worker.mjs        Deadline-cancellable conversion worker
-    inbox.mjs              Task JSON validation, kernel lease, unique anchor, INBOX append
-    deps.mjs               Absolute ESM paths for globally installed pnpm libraries
+    bridge.mjs               stdin JSON → command → stdout JSON entrypoint
+    routing/
+      route.mjs              Prefix/action parser and inline-vs-clipboard source
+      prompts.mjs            Prompts and exact model/variant references
+    opencode/
+      opencode.mjs           Service discovery, one generation, optional websearch
+      deps.mjs               Absolute ESM paths for globally installed pnpm libraries
+    inputs/
+      argument.mjs           PowerShell clipboard reader and URL classification
+      web.mjs                SSRF-safe fetch, DNS pinning, redirects, body limits
+      convert.mjs            Inert HTML cleanup and Markdown conversion
+      html-worker.mjs        Deadline-cancellable conversion worker
+    commands/
+      joke.mjs               Joke-site allowlist, queries, candidate filtering
+      research.mjs           Answer query and source selection for web-grounded answers
+    inbox/
+      inbox.mjs              Task JSON validation, kernel lease, unique anchor, INBOX append
+config/
+  README.md                  Safe configuration assets overview
+  hex/
+    README.md                Hex settings explanation
+    settings.template.json   116 replacements, nuka-voice, hotkeys, style flags (no secrets)
+  opencode/
+    README.md                How to merge without losing personal OpenCode config
+    opencode.template.json   DeepSeek reasoning variants + websearch selection
+scripts/
+  README.md                  Deployment and restore instructions
+  deploy-hex.mjs             Copy launcher/helper to Hex config, rewrite paths, verify hashes
+  restore-hex-settings.mjs   Back up settings, apply template, verify readback
 tests/
-  bridge.test.mjs          Commands, routing, buffer, failures, Unicode/emoji, task lease, transport
-  argument-web.test.mjs    Clipboard, URL rules, SSRF, redirects, limits, worker, IP pinning
-  joke.test.mjs            Joke queries, site allowlist, candidate bounds, search/fallback flow
-  research.test.mjs        Answer query, source bounds, search/fallback and buffer flows
-eslint.config.mjs          Dependency-free ESLint rules
-package.json               Test/lint/check scripts
+  bridge.test.mjs            Commands, routing, buffer, failures, Unicode/emoji, task lease, transport
+  argument-web.test.mjs      Clipboard, URL rules, SSRF, redirects, limits, worker, IP pinning
+  joke.test.mjs              Joke queries, site allowlist, candidate bounds, search/fallback flow
+  research.test.mjs          Answer query, source bounds, search/fallback and buffer flows
+  config.test.mjs            Settings/OpenCode templates, secret-key checks, deploy/restore dry-runs
+eslint.config.mjs            Dependency-free ESLint rules
+package.json                 Test/lint/check scripts
 ```
 
 ## Requirements
@@ -165,7 +184,7 @@ package.json               Test/lint/check scripts
 - **Node.js** 26.15.1 and **PowerShell 7** at `C:\Program Files\PowerShell\pwsh.exe`.
 - Global pnpm packages: `turndown@7.2.5`, `linkedom@0.18.15`, `ipaddr.js@2.5.0`, `@opencode/client@2.6.5`, `@opencode/cli@2.6.5`.
 
-Nuka has **no local `node_modules`**. `deps.mjs` and `opencode.mjs` contain absolute paths to pnpm's isolated global-store directories; update them if those packages are reinstalled or updated.
+Nuka has **no local `node_modules`**. `app/nuka/opencode/deps.mjs` and `app/nuka/opencode/opencode.mjs` contain absolute paths to pnpm's isolated global-store directories; update them if those packages are reinstalled or updated.
 
 For DeepSeek, the local OpenCode config should expose all four reasoning variants:
 
@@ -196,13 +215,36 @@ For DeepSeek, the local OpenCode config should expose all four reasoning variant
    ```powershell
    pnpm add -g --save-exact --ignore-scripts turndown@7.2.5 linkedom@0.18.15 ipaddr.js@2.5.0
    ```
-2. Copy `app/hex.config.js` to `%USERPROFILE%\.config\hex\hex.config.js` and every `app\nuka\*.mjs` file to `%USERPROFILE%\.config\hex\nuka\`. Adjust `NODE` / `HELPER` in `hex.config.js` if your username or Node path differs.
-3. In Hex, enable the `nuka-voice` transformation for Global (`dictation_processing.default_mode.transformations = ["nuka-voice"]`) and disable the built-in `labs.voice_prompt` so it does not intercept `Ну-ка`.
-4. Click **Allow** in Hex → Output the first time a new config hash asks for permission to run programs.
-5. Keep the raw hotkey, for example `raw_dictation_hotkey = "control+num1"` and normal dictation on `right-shift`.
-6. Verify: `hex commands check` → `1 transformation`.
+2. Deploy the launcher and helper modules. Copy or let the script copy the Hex QuickJS launcher (`app/hex/hex.config.js`) and the `app/nuka/` helper tree into `%USERPROFILE%\.config\hex\`:
 
-The default task file is `C:\DOC_APR\ya\PLAN\INBOX.md`; change `INBOX_PATH` in `app/nuka/inbox.mjs` for another vault.
+   ```powershell
+   node scripts/deploy-hex.mjs --dry-run   # preview paths and file count
+   node scripts/deploy-hex.mjs             # backup launcher, copy, rewrite NODE/HELPER, verify SHA-256
+   ```
+
+   The script rewrites `NODE` and `HELPER` for your machine. If you prefer to keep code only in this clone, point `HELPER` in `%USERPROFILE%\.config\hex\hex.config.js` at `app\nuka\bridge.mjs` inside the clone instead of copying the helper tree (this is what the checked-in launcher template does).
+
+3. Restore Hex settings:
+
+   ```powershell
+   node scripts/restore-hex-settings.mjs --dry-run   # validate the 116-rule template only
+   node scripts/restore-hex-settings.mjs             # backup settings.json, apply, verify readback
+   ```
+
+   The template in `config/hex/settings.template.json` enables `nuka-voice` for Global, disables `labs.voice_prompt`, keeps `Verbatim` + spoken formatting/symbols, sets Right Shift and Ctrl+NumPad 1, and restores the global replacements. It does not contain API keys or overwrite unrelated settings. See [config/hex/README.md](config/hex/README.md).
+
+4. Merge OpenCode settings: merge `providers.deepseek` and `websearch` from [config/opencode/opencode.template.json](config/opencode/opencode.template.json) into `%USERPROFILE%\.config\opencode\opencode.json` (back it up first; keep your personal agents, plugins, permissions, MCP servers and credentials). Configure the OpenAI/Sol provider and a web-search provider key in OpenCode — credentials are never stored in this repository. See [config/opencode/README.md](config/opencode/README.md).
+
+5. Finish in Hex:
+   1. Click **Allow** in Hex → Output the first time a new config hash asks for permission to run programs.
+   2. Select the locally installed model (`GigaAM-Dev Q8_0`) in Hex.
+   3. Verify: `hex commands check` → `1 transformation`.
+
+The default task file is `C:\DOC_APR\ya\PLAN\INBOX.md`; change `INBOX_PATH` in `app/nuka/inbox/inbox.mjs` for another vault.
+
+### Restoring from Git on a clean machine
+
+Everything needed to restore Nuka is either installed separately (Hex, OpenCode, Node.js, PowerShell 7, global pnpm packages), kept in this repository (`app/`, `config/`, `scripts/`), or supplied by you as local credentials/data. API keys, OAuth tokens, OpenCode MCP `Authorization` headers, Hex's generated `local-api.json` and the `INBOX.md` contents are intentionally not in Git.
 
 ## Development
 
@@ -217,12 +259,12 @@ node --check app/nuka/bridge.mjs
 Or directly:
 
 ```powershell
-node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs
-biome lint app tests
-eslint app tests
+node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs tests/config.test.mjs
+biome lint app tests scripts
+eslint app tests scripts
 ```
 
-Current verification: **66/66 tests passing**, Biome and ESLint clean, syntax checks pass, and strict TypeScript checks pass for pure routing/prompt/joke/research modules.
+Current verification: **70/70 tests passing**, Biome and ESLint clean, syntax checks pass, and strict TypeScript checks pass for pure routing/prompt/joke/research modules.
 
 ## Current scope and limitations
 
