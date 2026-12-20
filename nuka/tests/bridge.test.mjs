@@ -750,10 +750,11 @@ test("transport search posts one websearch request and reuses discovery for joke
     assert.equal(output.text, "Проснулся, проспал, побежал.");
     assert.equal(discoveries, 1);
     assert.equal(searchQueries.length, 2);
-    assert.deepEqual(searchQueries.map(body => body.query), [
-      "site:anekdot.ru анекдот опоздал на работу",
-      "анекдот опоздал на работу",
-    ]);
+    // The two searches run in parallel, so their arrival order at the mock server is not deterministic.
+    const queries = searchQueries.map(body => body.query);
+    assert.equal(queries.length, 2);
+    assert.ok(queries.includes("site:anekdot.ru анекдот опоздал на работу"), JSON.stringify(queries));
+    assert.ok(queries.includes("анекдот опоздал на работу"), JSON.stringify(queries));
     assert.equal(generateBodies.length, 1);
     assert.deepEqual(generateBodies[0].model, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" });
     const payload = JSON.parse(generateBodies[0].prompt.slice(ACTIONS.joke.system.length + 1));
