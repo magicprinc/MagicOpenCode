@@ -32,13 +32,29 @@ Nuka turns Hex dictation into a calm, reliable daily driver. Hold **Right Shift*
 
 MagicOpenCode is my workshop for tools that make working with OpenCode faster, safer and more enjoyable. Each project lives in its own folder and ships with its own README: what it does, how to install it, how to use it, and how it is tested.
 
-| Project | What it does | Documentation |
-|---|---|---|
-| **Nuka** | Voice assistant for Hex + OpenCode | [nuka/README.md](nuka/README.md) |
-| **BrowserKit** | Headless Chrome/Camoucat capture, layout audit and stealth tools for agents | [browser/README.md](browser/README.md) |
-| **Sidebar Settings** | Restores a persistent Settings entry in the OpenCode Desktop left sidebar | [plugin_settings/README.md](plugin_settings/README.md) |
-| **Timeline Minimap** | Compact colored chat outline with hover previews and click/keyboard jumps (OpenCode 2.6.6) | [plugin_MiniMap/README.md](plugin_MiniMap/README.md) |
-| **Hack Width** | Local binary workaround to widen the OpenCode Desktop chat column | [hack_width/README.md](hack_width/README.md) |
+| Project | What it does                 | Documentation                                                  |
+| ------- | ---------------------------- | -------------------------------------------------------------- |
+| **Nuka* | Voice assistant for Hex +    | [nuka/README.md](nuka/README.md)                               |
+| *       | OpenCode                     |                                                                |
+| **Brows | Headless Chrome/Camoucat     | [browser/README.md](browser/README.md)                         |
+| erKit** | capture, layout audit and    |                                                                |
+|         | stealth tools for agents     |                                                                |
+| **Sideb | Restores a persistent        | [plugin_settings/README.md](plugin_settings/README.md)         |
+| ar      | Settings entry in the        |                                                                |
+| Setting | OpenCode Desktop left        |                                                                |
+| s**     | sidebar                      |                                                                |
+| **openc | Adds missing actions to      | [opencode-a-la-carte/README.md](opencode-a-la-carte/README.md) |
+| ode-a-l | OpenCode Desktop's native    |                                                                |
+| a-carte | menu bar (Settings, search,  |                                                                |
+| **      | palette, Automations,        |                                                                |
+|         | tuning, Home, Quick Open)    |                                                                |
+| **Timel | Compact colored chat outline | [plugin_MiniMap/README.md](plugin_MiniMap/README.md)           |
+| ine     | with hover previews and      |                                                                |
+| Minimap | click/keyboard jumps         |                                                                |
+| **      | (OpenCode 2.6.6)             |                                                                |
+| **Hack  | Local binary workaround to   | [hack_width/README.md](hack_width/README.md)                   |
+| Width** | widen the OpenCode Desktop   |                                                                |
+|         | chat column                  |                                                                |
 
 ---
 
