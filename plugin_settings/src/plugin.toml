@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "sidebar-settings"
+name = "Sidebar Settings"
+version = "1.0.0"
+contract = "1.0"
+description = "Adds a Settings entry back to the main sidebar navigation"
+entry = "init.js"

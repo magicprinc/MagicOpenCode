@@ -35,6 +35,7 @@ MagicOpenCode is my workshop for tools that make working with OpenCode faster, s
 | Project | What it does | Documentation |
 |---|---|---|
 | **Nuka** | Voice assistant for Hex + OpenCode | [nuka/README.md](nuka/README.md) |
+| **Sidebar Settings** | Restores a persistent Settings entry in the OpenCode Desktop left sidebar | [plugin_settings/README.md](plugin_settings/README.md) |
 
 ---
 
