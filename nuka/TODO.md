@@ -151,6 +151,8 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 - [ ] Check whether OpenCode's provider retry/overload behavior affects timeout handling; keep fallback messages stable.
 - [ ] Revisit user-visible failure behavior after a bad model reply (currently commands fail closed with the standard message); decide whether a single bounded retry is worthwhile for some actions.
 - [ ] Add a small live smoke checklist (synthetic phrases) to run manually after any prompt/model change, including one URL/буфер case and one offline case.
+- [ ] Run the initial live eval baseline (`node eval/run-live-eval.mjs`) and record p50/p95 latency, failure categories and notable output issues in `eval/README.md` or a results note.
+- [ ] When adding a new command or untrusted input source, extend `eval/injection-cases.mjs` and `tests/prompt-injection.test.mjs`.
 
 ## 14. Code-over-agent automation backlog
 
@@ -169,11 +171,13 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 - [ ] Fetch the top 1–2 supplied source pages locally with the existing SSRF-safe loader when `отвечай` snippets are too short, within the shared deadline.
 - [ ] Replace/compare raw joke topic queries with deterministic keyword extraction (stop-word removal, entities) before considering an LLM query-rewriter; measure retrieval on the eval set.
 - [ ] Consider a Windows environment integration test or manual smoke checklist for opening Hex, granting permission after config hash changes, and verifying `nuka-voice` logs show `exec code=0`.
+- [ ] Make `INBOX_PATH` configurable without editing source (environment variable or launcher parameter) and document the per-machine path resolution.
+- [ ] Detect missing provider/model availability or credentials early and return a safe, specific error without exposing provider details.
 
 ## Release / housekeeping
 
 - [x] Publish the reviewed Nuka story/wishlist as a GitHub issue in `anomalyco/hex`: https://github.com/anomalyco/hex/issues/4230 (reviewed by Sol 6.2 and GPT-6.3 Astra High; published after owner approval).
-- [ ] Decide whether the seven older non-Nuka backups (`settings.json.bak-20261129-*`, `bak-codeswitch-*`, `bak-labs-verbatim-*`, `opencode.json.bak-20261207-*`, `bak-20261212-*`, `bak-20261218-*`, `bak-menu-extras-*`) are still needed; they contain older settings/MCP/plugin states not present in current configs.
+- [x] Delete old Hex/OpenCode backup files after verification (Nuka-created backups, the pre-prefix settings backup, and seven older non-Nuka backups were removed; current configs, templates and Git remain).
 
 ## Rejected / not planned
 
