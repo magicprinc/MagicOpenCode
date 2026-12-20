@@ -6,7 +6,7 @@ Hold a key, speak naturally, and get clean text or useful actions back in the fo
 
 <p>
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26.15-339933?logo=node.js&logoColor=white">
-  <img alt="OpenCode 2.6.5" src="https://img.shields.io/badge/OpenCode-2.6.5-111111">
+  <img alt="OpenCode 2.6.6" src="https://img.shields.io/badge/OpenCode-2.6.6-111111">
   <img alt="Hex dev 2311" src="https://img.shields.io/badge/Hex-dev--2311-5B5BD6">
   <img alt="Tests 81 passing" src="https://img.shields.io/badge/tests-81%20passing-2EA043">
 </p>
@@ -159,7 +159,7 @@ config/
   README.md                  Safe configuration assets overview
   hex/
     README.md                Hex settings explanation
-    settings.template.json   119 replacements, nuka-voice, hotkeys, style flags (no secrets)
+    settings.template.json   121 replacements, nuka-voice, hotkeys, style flags (no secrets)
   opencode/
     README.md                How to merge without losing personal OpenCode config
     opencode.template.json   DeepSeek reasoning variants + websearch selection
@@ -187,9 +187,9 @@ package.json                 Test/lint/check scripts
 ## Requirements
 
 - Windows with **Hex** (developed on `0.0.0-dev-2311`) using local `GigaAM-Dev Q8_0`, `Verbatim`, Spoken Symbols/Formatting and local API processing enabled.
-- A running **OpenCode** service (`2.6.5` verified).
+- A running **OpenCode** service (`2.6.6` verified).
 - **Node.js** 26.15.1 and **PowerShell 7** at `C:\Program Files\PowerShell\pwsh.exe`.
-- Global pnpm packages: `turndown@7.2.5`, `linkedom@0.18.15`, `ipaddr.js@2.5.0`, `@opencode/client@2.6.5`, `@opencode/cli@2.6.5`.
+- Global pnpm packages: `turndown@7.2.5`, `linkedom@0.18.15`, `ipaddr.js@2.5.0`, `@opencode/client@2.6.6`, `@opencode/cli@2.6.6`.
 
 Nuka has **no local `node_modules`**. `app/nuka/opencode/deps.mjs` and `app/nuka/opencode/opencode.mjs` contain absolute paths to pnpm's isolated global-store directories; update them if those packages are reinstalled or updated.
 
@@ -234,7 +234,7 @@ For DeepSeek, the local OpenCode config should expose all four reasoning variant
 3. Restore Hex settings:
 
    ```powershell
-   node scripts/restore-hex-settings.mjs --dry-run   # validate the 119-rule template only
+   node scripts/restore-hex-settings.mjs --dry-run   # validate the 121-rule template only
    node scripts/restore-hex-settings.mjs             # backup settings.json, apply, verify readback
    ```
 

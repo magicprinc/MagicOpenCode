@@ -1,8 +1,8 @@
 // OpenCode is installed globally with pnpm; its isolated store path is
 // machine-specific and must be updated if the package is reinstalled. This
 // transport only talks to an already running loopback service.
-import { Service } from "file:///C:/Users/magic/AppData/Local/pnpm/global/v11/2b8c-18f2c98cf8eb6b30-1/node_modules/@opencode/client/dist/promise/service.js";
-import { OpenCode } from "file:///C:/Users/magic/AppData/Local/pnpm/global/v11/2b8c-18f2c98cf8eb6b30-1/node_modules/@opencode/client/dist/promise/index.js";
+import { Service } from "file:///C:/Users/magic/AppData/Local/pnpm/global/v11/836c-18f2e762e8763818-1/node_modules/@opencode/client/dist/promise/service.js";
+import { OpenCode } from "file:///C:/Users/magic/AppData/Local/pnpm/global/v11/836c-18f2e762e8763818-1/node_modules/@opencode/client/dist/promise/index.js";
 
 /** One whole-helper budget for discovery plus generation; the parent timeout is later. */
 export const MODEL_TIMEOUT_MS = 27000;

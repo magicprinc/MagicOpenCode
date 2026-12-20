@@ -7,7 +7,7 @@ This folder keeps the **sanitized configuration** that is not part of an install
 ```text
 config/
   hex/
-    settings.template.json   Safe subset of Hex settings: 119 global replacements,
+    settings.template.json   Safe subset of Hex settings: 121 global replacements,
                              nuka-voice transformation, hotkeys and style flags
     README.md                What every setting does and how to restore it
   opencode/

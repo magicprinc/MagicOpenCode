@@ -486,6 +486,14 @@
       {
         "matched_phrase": "Nuca",
         "output": "Ну-ка"
+      },
+      {
+        "matched_phrase": "Ишью",
+        "output": "issue"
+      },
+      {
+        "matched_phrase": "опен код",
+        "output": "OpenCode"
       }
     ],
     "transformations": [
