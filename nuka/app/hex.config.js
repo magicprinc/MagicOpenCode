@@ -1,0 +1,41 @@
+// Hex runs this file in embedded QuickJS, not Node. Only the small launcher
+// lives here; execFile starts the helper with JSON on stdin (no shell, no text
+// in process arguments). Only foreground desktop dictations are eligible, and
+// any failure keeps Hex's local text as the safe fallback.
+import { defineHexConfig } from "@hex/commands";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const NODE = "C:\\Program Files\\nodejs\\node.exe";
+const HELPER = "C:\\Users\\magic\\.config\\hex\\nuka\\bridge.mjs";
+const MAX_INPUT_CHARS = 20000;
+
+export default defineHexConfig({
+  transformations: {
+    "nuka-voice": {
+      name: "Ну-ка: голосовой помощник",
+      description: "Чистит обычную диктовку и выполняет команды «Ну-ка» через работающий OpenCode",
+      timeout: 30000,
+      transform: async (text, context) => {
+        if (context?.source !== "dictation" || typeof context.application !== "string" || !context.application.trim() || text.length > MAX_INPUT_CHARS) {
+          return text;
+        }
+        try {
+          const { stdout } = await run(NODE, [HELPER], {
+            input: JSON.stringify({
+              text,
+              context: { source: context.source, application: context.application },
+            }),
+            timeout: 29000,
+            maxBuffer: 65536,
+          });
+          const result = JSON.parse(stdout);
+          return typeof result?.text === "string" ? result.text : text;
+        } catch {
+          return text;
+        }
+      },
+    },
+  },
+});

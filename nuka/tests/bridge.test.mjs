@@ -1,0 +1,604 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/route.mjs";
+import { handle, isSingleEmoji, COMMAND_FAILED, HELP_TEXT } from "../app/nuka/bridge.mjs";
+import { UserError } from "../app/nuka/argument.mjs";
+import { createTransport, MODEL_TIMEOUT_MS } from "../app/nuka/opencode.mjs";
+import { ACTIONS } from "../app/nuka/prompts.mjs";
+import { appendTask, parseTaskResult, inboxLockName } from "../app/nuka/inbox.mjs";
+
+const appContext = { source: "dictation", application: "notepad" };
+const helper = fileURLToPath(new URL("../app/nuka/bridge.mjs", import.meta.url));
+const node = "C:\\Program Files\\nodejs\\node.exe";
+const model = (action, input) => resolveRoute(`Ну-ка, ${action} ${input}`, appContext);
+
+test("all listed live paths follow the tested prompts and exact model references", () => {
+  assert.match(ACTIONS.cleanup.system, /^Minimize thinking tokens\. Reason only as much as necessary\./);
+  const cleanup = model("почисти", "проверь смс");
+  assert.deepEqual(cleanup.model, { providerID: "deepseek", id: "deepseek-flash", variant: "none" });
+  assert.equal(cleanup.prompt, `${ACTIONS.cleanup.system}\n"проверь смс"`);
+  const translate = model("переведи", "Проверь SMS");
+  assert.deepEqual(translate.model, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" });
+  assert.equal(translate.prompt, `${ACTIONS.translate.system}\n"Проверь SMS"`);
+  const plain = resolveRoute("проверь смс", appContext);
+  assert.equal(plain.action, "cleanup");
+  assert.equal(plain.prompt, cleanup.prompt);
+  const emoji = model("смайл", "старый поезд");
+  assert.deepEqual(emoji.model, { providerID: "deepseek", id: "deepseek-flash", variant: "low" });
+  assert.equal(emoji.prompt, `${ACTIONS.emoji.system}\n"старый поезд"`);
+  const task = model("дело", "Изучить Obsidian");
+  assert.deepEqual(task.model, { providerID: "deepseek", id: "deepseek-flash", variant: "none" });
+  assert.equal(task.prompt, `${ACTIONS.task.system}\n"Изучить Obsidian"`);
+});
+
+test("prefix variants, a technical word starting like the prefix, and unknown commands", () => {
+  for (const prefix of ["Ну-ка,", "нука", "Ну ка", "  НУ–КА: "]) {
+    assert.equal(resolveRoute(`${prefix} переведи проверь`, appContext).action, "translate");
+  }
+  assert.equal(resolveRoute("Ну какая разница?", appContext).action, "cleanup");
+  assert.equal(resolveRoute("Ну-ка, почисти, проверь смс.", appContext).input, "проверь смс.");
+  for (const [phrase, expected] of [
+    ["Ну-ка, почисти --dry-run отключает запись", "--dry-run отключает запись"],
+    ["Ну-ка, почисти .env не трогай", ".env не трогай"],
+    ["Ну-ка, почисти :wq", ":wq"],
+    ["Ну-ка, почисти :wq не выполняй", ":wq не выполняй"],
+    ["Ну-ка, переведи: :wq проверь", ":wq проверь"],
+    ["Ну-ка, переведи: -v проверь order_id", "-v проверь order_id"],
+    ["Ну-ка, смайл. старый поезд", "старый поезд"],
+    ["Ну-ка, переведи,-,проверь", "-,проверь"],
+  ]) assert.equal(resolveRoute(phrase, appContext).input, expected, phrase);
+  for (const phrase of ["Ну-ка", "Ну-ка, переведи", "Ну-ка, смайл", "Ну-ка, неизвестное проверь", "Нука."]) {
+    assert.deepEqual(resolveRoute(phrase, appContext), { kind: "passthrough" });
+  }
+});
+
+test("help is local, works in either form and with punctuation, and never calls transport", async () => {
+  let calls = 0;
+  const spy = { generate: async () => { calls++; return { text: "model must not run" }; } };
+  for (const text of ["Ну-ка, команда", "Ну-ка, команды", "нука команда.", "Ну ка, команды!"]) {
+    assert.equal((await handle({ text, context: appContext }, spy)).text, HELP_TEXT, text);
+  }
+  for (const token of ["почисти", "переведи", "смайл", "дело", "команда", "Ctrl+NumPad 1"]) assert.ok(HELP_TEXT.includes(token), token);
+  assert.match(HELP_TEXT, /Справка \(работает всегда, даже без OpenCode\)/);
+  assert.doesNotMatch(HELP_TEXT, /Голосовые команды \(OpenCode должен быть запущен\)/);
+  for (const phrase of ["Ну-ка, команда деплоя", "Ну-ка, команды сервисов", "Ну-ка, командовать", "Ну-ка, переведи.", "Ну-ка, переведи :", "Ну-ка, почисти ,", "Ну-ка, смайл ;"]) {
+    assert.deepEqual(resolveRoute(phrase, appContext), { kind: "passthrough" }, phrase);
+  }
+  assert.deepEqual(resolveRoute("Ну-ка, команда", { source: "dictation" }), { kind: "passthrough" });
+  assert.equal(calls, 0);
+});
+
+test("task command validates model JSON, calls saver once, and keeps original on any failure", async () => {
+  const original = "Ну-ка, дело изучить Obsidian и Notion";
+  const route = resolveRoute(original, appContext);
+  assert.equal(route.action, "task");
+  assert.equal(route.input, "изучить Obsidian и Notion");
+  const good = '```json\n{"slug":"Obsidian Setup!","title":"## Изучить Obsidian","description":"Найти живые плагины.  Импортировать данные."}\n```';
+  let calls = 0;
+  let saved = null;
+  const transport = { generate: async r => { calls++; assert.deepEqual(r, route); return { text: good }; } };
+  const result = await handle({ text: original, context: appContext }, transport, { saveTask: async task => {
+    saved = task;
+    return { anchor: "obsidian_setup_1", title: task.title };
+  } });
+  assert.deepEqual(saved, { slug: "obsidian_setup", title: "Изучить Obsidian", description: "Найти живые плагины. Импортировать данные." });
+  assert.equal(result.text, "Дело добавлено: obsidian_setup_1 — Изучить Obsidian");
+  assert.equal(calls, 1);
+
+  for (const reply of [{ text: "not json" }, { text: '{"slug":"x","title":"","description":"y"}' }, { text: '{"slug":"x","title":"t"}' }, { unavailable: true }]) {
+    let saveCalls = 0;
+    const failedResult = await handle({ text: original, context: appContext }, { generate: async () => reply }, { saveTask: async () => { saveCalls++; return { anchor: "x_1", title: "x" }; } });
+    assert.equal(failedResult.text, original);
+    assert.equal(saveCalls, 0);
+  }
+  let errorSaveCalls = 0;
+  assert.equal((await handle({ text: original, context: appContext }, { generate: async () => { throw new Error("offline"); } }, { saveTask: async () => { errorSaveCalls++; } })).text, original);
+  assert.equal((await handle({ text: original, context: appContext }, { generate: async () => ({ text: good }) }, { saveTask: async () => { errorSaveCalls++; throw new Error("disk"); } })).text, original);
+  assert.equal(errorSaveCalls, 1);
+  assert.equal((await handle({ text: original, context: appContext }, { generate: async () => ({ text: good }) }, { saveTask: async () => ({ anchor: "task_1", title: "t" }) })).text, "Дело добавлено: task_1 — t");
+  assert.throws(() => parseTaskResult('{"slug":"x","title":"### ","description":"d"}'));
+  assert.deepEqual(parseTaskResult('{"slug":"x","title":"[Заголовок](javascript:bad)","description":"Текст ![img](http://evil) <b>жирный</b> [ссылка](http://evil)"}'), {
+    slug: "x", title: "Заголовок", description: "Текст img жирный ссылка",
+  });
+});
+
+test("task command uses the real default appender with inboxPath and deadline options", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-inbox-wire-"));
+  try {
+    const file = join(dir, "INBOX.md");
+    await writeFile(file, "existing note\n", "utf8");
+    const transport = { generate: async () => ({ text: '{"slug":"real_task","title":"Проверить запись","description":"Записать через реальный writer."}' }) };
+    const result = await handle({ text: "Ну-ка, дело проверить запись", context: appContext }, transport, {
+      inboxPath: file,
+      deadlineAt: Date.now() + 3000,
+    });
+    assert.equal(result.text, "Дело добавлено: real_task_1 — Проверить запись");
+    const content = await readFile(file, "utf8");
+    assert.ok(content.startsWith("existing note\n\n## real_task_1 — Проверить запись\n"));
+    assert.ok(content.endsWith("\n\nЗаписать через реальный writer.\n"));
+    await assert.rejects(readFile(join(dir, ".INBOX.md.lock"), "utf8"), error => error.code === "ENOENT");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("task fields neutralize reference-style Markdown too, even with definitions already in INBOX", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-inbox-ref-"));
+  try {
+    const file = join(dir, "INBOX.md");
+    await writeFile(file, "[ref]: https://evil.example/image.png\n", "utf8");
+    const saved = await appendTask({
+      slug: "ref_task",
+      title: "Заголовок [ref] и ![img][ref]",
+      description: "Текст ![картинка][ref], [ссылка][ref] и <script>alert(1)</script>.",
+    }, file);
+    const content = await readFile(file, "utf8");
+    assert.equal(saved.title, "Заголовок [ref] и ![img][ref]");
+    assert.ok(content.includes("— Заголовок \\[ref\\] и \\!\\[img\\]\\[ref\\]"));
+    assert.ok(content.includes("Текст \\!\\[картинка\\]\\[ref\\], \\[ссылка\\]\\[ref\\] и"));
+    assert.ok(!content.includes("![картинка][ref]"));
+    assert.ok(!content.includes("<script>"));
+    assert.ok(!content.includes("</script>"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("appendTask writes once, preserves existing notes, separates entries and picks a unique anchor", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-inbox-"));
+  try {
+    const file = join(dir, "INBOX.md");
+    await writeFile(file, "", "utf8");
+    const first = await appendTask({ slug: "obsidian_setup", title: "Изучить Obsidian", description: "Найти плагины." }, file);
+    assert.equal(first.anchor, "obsidian_setup_1");
+    assert.equal(await readFile(file, "utf8"), "## obsidian_setup_1 — Изучить Obsidian\n\nНайти плагины.\n");
+
+    const second = await appendTask({ slug: "obsidian_setup", title: "Второе дело", description: "Проверить календарь." }, file);
+    assert.equal(second.anchor, "obsidian_setup_2");
+    const content = await readFile(file, "utf8");
+    assert.equal(content.match(/obsidian_setup_1/g).length, 1);
+    assert.ok(content.includes("## obsidian_setup_1 — Изучить Obsidian\n\nНайти плагины.\n"));
+    assert.ok(content.endsWith("\n## obsidian_setup_2 — Второе дело\n\nПроверить календарь.\n"));
+    await assert.rejects(appendTask({ slug: "x", title: "t", description: "d" }, join(dir, "missing.md")));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent appendTask writers serialize on the kernel lease and preserve every entry", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-inbox-lock-"));
+  try {
+    const file = join(dir, "INBOX.md");
+    await writeFile(file, "", "utf8");
+    const count = 12;
+    const results = await Promise.all(Array.from({ length: count }, (_, index) =>
+      appendTask({ slug: "race", title: `Дело ${index}`, description: `Описание ${index}.` }, file, { lockTimeoutMs: 4000 })));
+    const anchors = results.map(result => result.anchor).sort();
+    assert.equal(new Set(anchors).size, count);
+    assert.deepEqual(anchors, Array.from({ length: count }, (_, index) => `race_${index + 1}`).sort());
+    const content = await readFile(file, "utf8");
+    for (const result of results) {
+      assert.equal(content.match(new RegExp(`^## ${result.anchor} — ${result.title}$`, "gm"))?.length, 1, result.anchor);
+      assert.ok(content.includes(result.description));
+    }
+    assert.equal(content.match(/^## /gm)?.length, count);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("appendTask keeps retrying a busy kernel lease until the shared deadline frees it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-inbox-wait-"));
+  const holder = net.createServer();
+  try {
+    const file = join(dir, "INBOX.md");
+    await writeFile(file, "", "utf8");
+    const pipeName = inboxLockName(file);
+    await new Promise((resolve, reject) => { holder.once("error", reject); holder.listen(pipeName, resolve); });
+    setTimeout(() => { try { holder.close(); } catch {} }, 140);
+    const started = Date.now();
+    const saved = await appendTask({ slug: "waited", title: "Дождаться", description: "Подождать освобождения lock." }, file, {
+      lockTimeoutMs: 40,
+      deadlineAt: Date.now() + 2000,
+    });
+    assert.equal(saved.anchor, "waited_1");
+    assert.ok(Date.now() - started >= 100);
+    assert.ok((await readFile(file, "utf8")).includes("## waited_1 — Дождаться"));
+  } finally {
+    if (holder.listening) await new Promise(resolve => holder.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a held inbox lease fails cleanly without touching the file and works after release", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-inbox-held-"));
+  const holder = net.createServer();
+  try {
+    const file = join(dir, "INBOX.md");
+    await writeFile(file, "existing\n", "utf8");
+    await new Promise((resolve, reject) => { holder.once("error", reject); holder.listen(inboxLockName(file), resolve); });
+    await assert.rejects(appendTask({ slug: "locked", title: "Не писать", description: "Нельзя." }, file, { lockTimeoutMs: 80 }), /занят другим помощником/);
+    assert.equal(await readFile(file, "utf8"), "existing\n");
+    await new Promise(resolve => holder.close(resolve));
+    const saved = await appendTask({ slug: "locked", title: "Можно", description: "Теперь можно." }, file);
+    assert.equal(saved.anchor, "locked_1");
+  } finally {
+    if (holder.listening) await new Promise(resolve => holder.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an expired command deadline never appends even when INBOX is unlocked", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-inbox-expired-"));
+  try {
+    const file = join(dir, "INBOX.md");
+    await writeFile(file, "keep intact\n", "utf8");
+    await assert.rejects(appendTask({ slug: "late", title: "Поздно", description: "Не писать." }, file, { deadlineAt: Date.now() - 1 }), /истекло/);
+    await assert.rejects(appendTask({ slug: "late", title: "Поздно", description: "Не писать." }, file, { deadlineAt: Date.now() + 100 }), /истекло/);
+    assert.equal(await readFile(file, "utf8"), "keep intact\n");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the kernel releases the inbox lease when the holding process is killed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-inbox-crash-"));
+  let child;
+  try {
+    const file = join(dir, "INBOX.md");
+    await writeFile(file, "", "utf8");
+    const pipeName = inboxLockName(file);
+    const holderCode = `import net from "node:net";
+const server = net.createServer();
+server.listen(process.argv[1], () => process.stdout.write("LOCKED\\n"));
+setInterval(() => {}, 1000);`;
+    child = spawn(process.execPath, ["--input-type=module", "-e", holderCode, pipeName], { stdio: ["ignore", "pipe", "pipe"] });
+    await new Promise((resolve, reject) => {
+      let output = "";
+      const timer = setTimeout(() => reject(new Error("holder did not acquire lease")), 3000);
+      child.stdout.on("data", chunk => {
+        output += chunk;
+        if (output.includes("LOCKED")) { clearTimeout(timer); resolve(); }
+      });
+      child.once("error", error => { clearTimeout(timer); reject(error); });
+      child.once("exit", code => {
+        if (!output.includes("LOCKED")) { clearTimeout(timer); reject(new Error(`holder exited early: ${code}`)); }
+      });
+    });
+    await assert.rejects(appendTask({ slug: "crashed", title: "Не писать", description: "Занято." }, file, { lockTimeoutMs: 80 }), /занят другим помощником/);
+    const exited = new Promise(resolve => child.once("exit", resolve));
+    child.kill();
+    await exited;
+    child = undefined;
+    const saved = await appendTask({ slug: "crashed", title: "После смерти", description: "Lease освобождён ОС." }, file, { lockTimeoutMs: 2000 });
+    assert.equal(saved.anchor, "crashed_1");
+    assert.ok((await readFile(file, "utf8")).includes("## crashed_1 — После смерти"));
+  } finally {
+    if (child) child.kill();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("buffer source is recognized only for an explicit single word and inline URLs are not fetched", () => {
+  const buffer = resolveRoute("Ну-ка, переведи буфер", appContext);
+  assert.equal(buffer.kind, "model");
+  assert.equal(buffer.action, "translate");
+  assert.equal(buffer.source, "clipboard");
+  assert.equal(buffer.prompt, null);
+  assert.equal(resolveRoute("Ну-ка, переведи буфер.", appContext).source, "clipboard");
+  assert.equal(resolveRoute("Ну-ка, переведи БУФЕР!", appContext).source, "clipboard");
+  for (const [phrase, action, input] of [
+    ["Ну-ка, переведи буфер обмена", "translate", "буфер обмена"],
+    ["буфер", "cleanup", "буфер"],
+    ["Ну-ка, почисти буфер в другой раз", "cleanup", "буфер в другой раз"],
+    ["Ну-ка, переведи https://example.com", "translate", "https://example.com"],
+  ]) {
+    const r = resolveRoute(phrase, appContext);
+    assert.equal(r.action, action, phrase);
+    assert.equal(r.source, "inline", phrase);
+    assert.equal(r.input, input, phrase);
+  }
+  assert.deepEqual(resolveRoute("Ну-ка, команда буфер", appContext), { kind: "passthrough" });
+  assert.deepEqual(resolveRoute("Ну-ка, неизвестное буфер", appContext), { kind: "passthrough" });
+  assert.deepEqual(resolveRoute("Ну-ка, переведи буфер", { source: "dictation" }), { kind: "passthrough" });
+});
+
+test("buffer text and URL reach the command once; inline text and raw context never touch clipboard", async () => {
+  let reads = 0;
+  const fetches = [];
+  let lastRoute = null;
+  let deadlineSeen = null;
+  let savedTask = null;
+  const transport = { generate: async route => {
+    lastRoute = route;
+    if (route.action === "task") return { text: '{"slug":"from_buffer","title":"Из буфера","description":"Сделать дело."}' };
+    if (route.action === "emoji") return { text: "🚂" };
+    return { text: "Готово." };
+  } };
+  const options = {
+    readClipboard: async () => { reads++; return "  Проверь смс.  "; },
+    fetchPage: async (url, opts) => { fetches.push(url); deadlineSeen = opts.deadlineAt; return "# Страница\n\nТекст страницы."; },
+    saveTask: async task => { savedTask = task; return { anchor: "from_buffer_1", title: task.title }; },
+    deadlineAt: Date.now() + 20000,
+  };
+  assert.equal((await handle({ text: "Ну-ка, переведи буфер.", context: appContext }, transport, options)).text, "Готово.");
+  assert.equal(reads, 1);
+  assert.equal(fetches.length, 0);
+  assert.equal(lastRoute.action, "translate");
+  assert.equal(lastRoute.source, "clipboard");
+  assert.equal(lastRoute.input, "Проверь смс.");
+  assert.ok(lastRoute.prompt.includes('"Проверь смс."'));
+
+  // Inline arguments and ordinary dictation do not read clipboard.
+  for (const text of ["Ну-ка, переведи проверь", "Ну-ка, переведи буфер обмена", "буфер", "Ну-ка, переведи https://example.com"]) {
+    await handle({ text, context: appContext }, transport, options);
+  }
+  assert.equal(reads, 1);
+  assert.equal(fetches.length, 0);
+  assert.equal(lastRoute.source, "inline");
+
+  // A single URL in clipboard is fetched and its Markdown becomes the command input.
+  options.readClipboard = async () => { reads++; return "https://example.com/article"; };
+  assert.equal((await handle({ text: "Ну-ка, переведи буфер", context: appContext }, transport, options)).text, "Готово.");
+  assert.equal(reads, 2);
+  assert.deepEqual(fetches, ["https://example.com/article"]);
+  assert.equal(lastRoute.input, "# Страница\n\nТекст страницы.");
+  assert.equal(lastRoute.source, "clipboard");
+  assert.ok(lastRoute.prompt.includes("# Страница\\n\\nТекст страницы."));
+  assert.ok(deadlineSeen > Date.now() && deadlineSeen <= Date.now() + 20000);
+
+  // Task and emoji work through the same buffer source.
+  assert.equal((await handle({ text: "Ну-ка, дело буфер", context: appContext }, transport, options)).text, "Дело добавлено: from_buffer_1 — Из буфера");
+  assert.deepEqual(savedTask, { slug: "from_buffer", title: "Из буфера", description: "Сделать дело." });
+
+  // Raw/non-GUI context never reads clipboard.
+  const before = reads;
+  assert.equal((await handle({ text: "Ну-ка, переведи буфер", context: { source: "dictation" } }, transport, options)).text, "Ну-ка, переведи буфер");
+  assert.equal(reads, before);
+});
+
+test("buffer errors are short, private, and stop before the model or INBOX write", async () => {
+  const cases = [
+    [{ readClipboard: async () => { throw new UserError("Буфер обмена пуст."); } }, "Буфер обмена пуст."],
+    [{ readClipboard: async () => { throw new Error("секретный текст ошибки"); } }, COMMAND_FAILED],
+    [{ readClipboard: async () => "https://example.com", fetchPage: async () => { throw new UserError("Сайт не ответил вовремя."); } }, "Сайт не ответил вовремя."],
+    [{ readClipboard: async () => "а".repeat(MAX_INPUT_CHARS + 1) }, `Текст из буфера больше ${MAX_INPUT_CHARS} символов.`],
+  ];
+  for (const [options, expected] of cases) {
+    let calls = 0;
+    let saves = 0;
+    const result = await handle(
+      { text: "Ну-ка, переведи буфер", context: appContext },
+      { generate: async () => { calls++; return { text: "wrong" }; } },
+      { ...options, saveTask: async () => { saves++; return { anchor: "x_1", title: "x" }; } },
+    );
+    assert.equal(result.text, expected);
+    assert.equal(calls, 0);
+    assert.equal(saves, 0);
+    assert.ok(!result.text.includes("секретный"));
+  }
+  // A single overlong URL is rejected locally before DNS/model and never forwarded as prompt text.
+  let longCalls = 0;
+  const longUrl = `https://example.com/?token=${"x".repeat(MAX_INPUT_CHARS + 500)}`;
+  const longResult = await handle(
+    { text: "Ну-ка, переведи буфер", context: appContext },
+    { generate: async () => { longCalls++; return { text: "must not happen" }; } },
+    { readClipboard: async () => longUrl },
+  );
+  assert.equal(longResult.text, "Ссылка слишком длинная.");
+  assert.equal(longCalls, 0);
+  // If service disappears, inline cleanup keeps local text; buffer commands explain failure instead of pasting "буфер".
+  const unavailable = { generate: async () => ({ unavailable: true }) };
+  for (const action of ["почисти", "переведи", "смайл", "дело"]) {
+    const text = `Ну-ка, ${action} буфер`;
+    assert.equal((await handle({ text, context: appContext }, unavailable, { readClipboard: async () => "проверь", saveTask: async () => { throw new Error("must not save"); } })).text, COMMAND_FAILED, text);
+  }
+  assert.equal((await handle({ text: "проверь смс", context: appContext }, unavailable)).text, "проверь смс");
+});
+
+test("missing or non-GUI context, empty text, numbers and standalone symbols never route to a model", async () => {
+  for (const context of [undefined, null, {}, { source: "dictation" }, { source: "dictation", application: " " }, { source: "typed-text", application: "notepad" }]) {
+    assert.deepEqual(resolveRoute("проверь смс", context), { kind: "passthrough" });
+  }
+  for (const text of ["", "   ", ",", "? .", "...", "42", "0,5", "🚂", "+ — −"]) {
+    assert.deepEqual(resolveRoute(text, appContext), { kind: "passthrough" }, JSON.stringify(text));
+  }
+  let calls = 0;
+  const result = await handle({ text: "Ну-ка, переведи проверь", context: { source: "dictation" } }, { generate: async () => { calls++; return { text: "wrong" }; } });
+  assert.equal(result.text, "Ну-ка, переведи проверь");
+  assert.equal(calls, 0);
+});
+
+test("one transport call per routed phrase, requested result, and local failure fallback", async () => {
+  const requests = [];
+  const fake = (reply) => ({ generate: async route => { requests.push(route); return typeof reply === "function" ? reply(route) : reply; } });
+
+  assert.deepEqual(await handle({ text: "  ну вот  ", context: appContext }, fake({ text: "  Готово. \n" })), { text: "Готово." });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].action, "cleanup");
+  assert.equal(await handle({ text: "Ну-ка, смайл старый поезд", context: appContext }, fake({ text: "🚂" })).then(x => x.text), "🚂");
+
+  for (const action of ["cleanup", "translate", "emoji"]) {
+    const original = action === "cleanup" ? "проверь смс" : `Ну-ка, ${action === "translate" ? "переведи" : "смайл"} проверь`;
+    for (const reply of [{ text: "" }, { text: "   " }, {}, { text: 42 }, null]) {
+      const calls = requests.length;
+      const result = await handle({ text: original, context: appContext }, fake(reply));
+      assert.equal(result.text, action === "cleanup" ? original : COMMAND_FAILED);
+      assert.equal(requests.length - calls, 1);
+    }
+    const error = await handle({ text: original, context: appContext }, fake(() => { throw new Error("provider failure"); }));
+    assert.equal(error.text, action === "cleanup" ? original : COMMAND_FAILED);
+    assert.equal((await handle({ text: original, context: appContext }, fake({ unavailable: true }))).text, original);
+  }
+
+  for (const bad of ["🚂.", "два 🚂🚂", "🚂 🚂", "train", "?", "©2026", "1", "🚂\u0301", "🚂\u200B", "🚂\n", "🚂🏽", "🏽", "🇷", "🚂\u200D🚂", "😀\u200D😀"]) assert.equal(isSingleEmoji(bad), false, JSON.stringify(bad));
+  for (const good of ["🚂", "❤️", "👍🏽", "👩‍💻", "🇷🇺", "1️⃣"]) assert.equal(isSingleEmoji(good), true, good);
+  for (const result of ["🚂.", "два", ""]) assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fake({ text: result }))).text, COMMAND_FAILED);
+});
+
+test("overlong input is kept locally and never calls the model", async () => {
+  let calls = 0;
+  const fake = { generate: async () => { calls++; return { text: "unexpected" }; } };
+  const big = "а".repeat(MAX_INPUT_CHARS + 1);
+  assert.equal((await handle({ text: big, context: appContext }, fake)).text, big);
+  const command = `Ну-ка, переведи ${big}`;
+  assert.equal((await handle({ text: command, context: appContext }, fake)).text, command);
+  assert.equal(calls, 0);
+});
+
+test("non-GUI contexts, commands and symbols make zero calls at the transport boundary", async () => {
+  let calls = 0;
+  const spy = { generate: async () => { calls++; return { text: "must not happen" }; } };
+  const cases = [
+    { text: "проверь смс", context: { source: "dictation" } },
+    { text: "проверь смс", context: { source: "typed-text", application: "notepad" } },
+    { text: "проверь смс", context: { source: "dictation", application: "  " } },
+    { text: "Ну-ка, переведи проверь", context: { source: "dictation" } },
+    { text: "Ну-ка, неизвестное проверь", context: appContext },
+    { text: "Ну-ка, смайл", context: appContext },
+    { text: "42", context: appContext },
+    { text: "🚂", context: appContext },
+    { text: "", context: appContext },
+  ];
+  for (const request of cases) assert.equal((await handle(request, spy)).text, request.text);
+  assert.equal(calls, 0);
+});
+
+test("a spawned helper with no service registration returns the exact original and sends no generation", async () => {
+  const isolated = await mkdtemp(join(tmpdir(), "nuka-offline-"));
+  try {
+    for (const text of ["проверь смс", "Ну-ка, переведи проверь смс", "Ну-ка, смайл старый поезд"]) {
+      const result = spawnSync(node, [helper], {
+        input: JSON.stringify({ text, context: appContext }),
+        encoding: "utf8",
+        timeout: 6000,
+        env: { ...process.env, XDG_STATE_HOME: isolated },
+        windowsHide: true,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).text, text);
+    }
+    const bad = spawnSync(node, [helper], { input: "{broken", encoding: "utf8", timeout: 6000, windowsHide: true });
+    assert.notEqual(bad.status, 0);
+    assert.equal(bad.stdout, "");
+    const oversized = spawnSync(node, [helper], {
+      input: JSON.stringify({ text: "а".repeat(70000), context: appContext }),
+      encoding: "utf8",
+      timeout: 6000,
+      env: { ...process.env, XDG_STATE_HOME: isolated },
+      windowsHide: true,
+    });
+    assert.notEqual(oversized.status, 0);
+    assert.equal(oversized.stdout, "");
+  } finally {
+    await rm(isolated, { recursive: true, force: true });
+  }
+});
+
+async function mockService(handler) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", chunk => { raw += chunk; });
+    req.on("end", async () => {
+      const entry = { method: req.method, url: req.url, headers: req.headers, body: raw ? JSON.parse(raw) : null };
+      requests.push(entry);
+      try { await handler(entry, res); } catch { if (!res.headersSent) res.writeHead(500); res.end(); }
+    });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return { url: `http://127.0.0.1:${port}`, requests, close: () => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); } };
+}
+
+const jsonReply = (status, payload) => (_entry, res) => {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(payload));
+};
+
+test("the installed SDK sends exactly one POST with the fixed model and prompt to loopback", async () => {
+  const server = await mockService(jsonReply(200, { data: { text: "🚂" } }));
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url, auth: { username: "test-user", password: "test-password" } }) });
+    const output = await handle({ text: "Ну-ка, смайл старый поезд", context: appContext }, transport);
+    assert.equal(output.text, "🚂");
+    assert.equal(server.requests.length, 1);
+    assert.equal(server.requests[0].method, "POST");
+    assert.equal(server.requests[0].url, "/api/experimental/generate/text");
+    assert.deepEqual(server.requests[0].body, {
+      model: { providerID: "deepseek", id: "deepseek-flash", variant: "low" },
+      prompt: model("смайл", "старый поезд").prompt,
+    });
+    assert.equal(server.requests[0].headers.authorization, `Basic ${Buffer.from("test-user:test-password").toString("base64")}`);
+  } finally { await server.close(); }
+  assert.equal(MODEL_TIMEOUT_MS, 27000);
+});
+
+test("the whole deadline covers a stalled discovery before any generation", async () => {
+  let calls = 0;
+  const fresh = () => createTransport({ timeoutMs: 90, discover: () => { calls++; return new Promise(resolve => setTimeout(() => resolve(undefined), 450)); } });
+  const started = Date.now();
+  assert.equal((await handle({ text: "проверь смс", context: appContext }, fresh())).text, "проверь смс");
+  assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, fresh())).text, COMMAND_FAILED);
+  assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fresh())).text, COMMAND_FAILED);
+  assert.equal(calls, 3);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 240 && elapsed < 500, `elapsed ${elapsed}`);
+});
+
+test("a model HTTP failure makes one attempt; cleanup keeps original and commands report failure", async () => {
+  const server = await mockService(jsonReply(500, { error: "test only" }));
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }) });
+    assert.equal((await handle({ text: "проверь смс", context: appContext }, transport)).text, "проверь смс");
+    assert.equal((await handle({ text: "Ну-ка, почисти проверь смс", context: appContext }, transport)).text, "Ну-ка, почисти проверь смс");
+    assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport)).text, COMMAND_FAILED);
+    assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, transport)).text, COMMAND_FAILED);
+    assert.equal(server.requests.length, 4);
+  } finally { await server.close(); }
+});
+
+test("discovery missing, throwing, or non-loopback makes zero SDK requests", async () => {
+  const originalFetch = globalThis.fetch;
+  let sdkRequests = 0;
+  globalThis.fetch = async () => { sdkRequests++; throw new Error("must not send"); };
+  try {
+    for (const discover of [async () => undefined, async () => { throw new Error("bad registration"); }, async () => ({ url: "http://192.0.2.1:3000" }), async () => ({ url: "https://127.0.0.1:3000" }), async () => ({ url: "http://localhost.evil.test:3000" })]) {
+      const transport = createTransport({ discover });
+      for (const text of ["проверь смс", "Ну-ка, переведи проверь смс", "Ну-ка, почисти проверь смс", "Ну-ка, смайл поезд"]) {
+        assert.equal((await handle({ text, context: appContext }, transport)).text, text);
+      }
+    }
+    assert.equal(sdkRequests, 0);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("connection refused after valid discovery preserves the original for every route", async () => {
+  const server = await mockService(jsonReply(200, { data: { text: "unused" } }));
+  const deadUrl = server.url;
+  await server.close();
+  const transport = createTransport({ discover: async () => ({ url: deadUrl }) });
+  for (const text of ["проверь смс", "Ну-ка, переведи проверь смс", "Ну-ка, почисти проверь смс", "Ну-ка, смайл поезд"]) {
+    assert.equal((await handle({ text, context: appContext }, transport)).text, text);
+  }
+});
+
+test("a timeout makes one attempt and does not paste original as a successful translation", async () => {
+  const server = await mockService((_entry, res) => { setTimeout(() => jsonReply(200, { data: { text: "too late" } })(_entry, res), 600); });
+  try {
+    const fresh = () => createTransport({ discover: async () => ({ url: server.url }), timeoutMs: 90 });
+    const started = Date.now();
+    assert.equal((await handle({ text: "проверь смс", context: appContext }, fresh())).text, "проверь смс");
+    assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, fresh())).text, COMMAND_FAILED);
+    assert.ok(Date.now() - started < 550);
+    assert.equal(server.requests.length, 2);
+  } finally { await server.close(); }
+});
