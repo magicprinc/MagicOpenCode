@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/routing/route.mjs";
-import { handle, isSingleEmoji, isSingleSymbol, COMMAND_FAILED, HELP_TEXT } from "../app/nuka/bridge.mjs";
+import { handle, isSingleEmoji, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
 import { UserError } from "../app/nuka/inputs/argument.mjs";
 import { createTransport, computeCallBudget, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
 import { ACTIONS, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/routing/prompts.mjs";
@@ -168,11 +168,11 @@ test("task command validates model JSON, calls saver once, and keeps original on
   for (const reply of [{ text: "not json" }, { text: '{"slug":"x","title":"","description":"y"}' }, { text: '{"slug":"x","title":"t"}' }, { unavailable: true }]) {
     let saveCalls = 0;
     const failedResult = await handle({ text: original, context: appContext }, { generate: async () => reply }, { saveTask: async () => { saveCalls++; return { anchor: "x_1", title: "x" }; } });
-    assert.equal(failedResult.text, original);
+    assert.equal(failedResult.text, reply.unavailable ? original : COMMAND_INVALID_REPLY);
     assert.equal(saveCalls, 0);
   }
   let errorSaveCalls = 0;
-  assert.equal((await handle({ text: original, context: appContext }, { generate: async () => { throw new Error("offline"); } }, { saveTask: async () => { errorSaveCalls++; } })).text, original);
+  assert.equal((await handle({ text: original, context: appContext }, { generate: async () => { throw new Error("offline"); } }, { saveTask: async () => { errorSaveCalls++; } })).text, COMMAND_FAILED);
   assert.equal((await handle({ text: original, context: appContext }, { generate: async () => ({ text: good }) }, { saveTask: async () => { errorSaveCalls++; throw new Error("disk"); } })).text, original);
   assert.equal(errorSaveCalls, 1);
   assert.equal((await handle({ text: original, context: appContext }, { generate: async () => ({ text: good }) }, { saveTask: async () => ({ anchor: "task_1", title: "t" }) })).text, "Дело добавлено: task_1 — t");
@@ -471,7 +471,7 @@ test("buffer errors are short, private, and stop before the model or INBOX write
   const unavailable = { generate: async () => ({ unavailable: true }) };
   for (const action of ["почисти", "переведи", "смайл", "дело", "кратко", "отформатируй", "Unicode", "перефразируй", "что от меня хотят?"]) {
     const text = `Ну-ка, ${action} буфер`;
-    assert.equal((await handle({ text, context: appContext }, unavailable, { readClipboard: async () => "проверь", saveTask: async () => { throw new Error("must not save"); } })).text, COMMAND_FAILED, text);
+    assert.equal((await handle({ text, context: appContext }, unavailable, { readClipboard: async () => "проверь", saveTask: async () => { throw new Error("must not save"); } })).text, COMMAND_UNAVAILABLE, text);
   }
   assert.equal((await handle({ text: "проверь смс", context: appContext }, unavailable)).text, "проверь смс");
 });
@@ -503,7 +503,7 @@ test("one transport call per routed phrase, requested result, and local failure 
     for (const reply of [{ text: "" }, { text: "   " }, {}, { text: 42 }, null]) {
       const calls = requests.length;
       const result = await handle({ text: original, context: appContext }, fake(reply));
-      assert.equal(result.text, action === "cleanup" ? original : COMMAND_FAILED);
+      assert.equal(result.text, action === "cleanup" ? original : COMMAND_INVALID_REPLY);
       assert.equal(requests.length - calls, 1);
     }
     const error = await handle({ text: original, context: appContext }, fake(() => { throw new Error("provider failure"); }));
@@ -513,7 +513,7 @@ test("one transport call per routed phrase, requested result, and local failure 
 
   for (const bad of ["🚂.", "два 🚂🚂", "🚂 🚂", "train", "?", "©2026", "1", "🚂\u0301", "🚂\u200B", "🚂\n", "🚂🏽", "🏽", "🇷", "🚂\u200D🚂", "😀\u200D😀"]) assert.equal(isSingleEmoji(bad), false, JSON.stringify(bad));
   for (const good of ["🚂", "❤️", "👍🏽", "👩‍💻", "🇷🇺", "1️⃣"]) assert.equal(isSingleEmoji(good), true, good);
-  for (const result of ["🚂.", "два", ""]) assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fake({ text: result }))).text, COMMAND_FAILED);
+  for (const result of ["🚂.", "два", ""]) assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fake({ text: result }))).text, COMMAND_INVALID_REPLY);
 });
 
 test("rephrase, summary, format, unicode and action items call the model once and validate unicode output", async () => {
@@ -539,7 +539,7 @@ test("rephrase, summary, format, unicode and action items call the model once an
   }
   for (const bad of ["×.", "× ×", "dw", "a", "1", "", "аб", "\u200B", " \u200B ", "\u0301", "\u00AD", "\u3164", " \u3164 "]) {
     const result = await handle({ text: "Ну-ка, Unicode знак умножения", context: appContext }, { generate: async () => ({ text: bad }) });
-    assert.equal(result.text, COMMAND_FAILED, JSON.stringify(bad));
+    assert.equal(result.text, COMMAND_INVALID_REPLY, JSON.stringify(bad));
   }
   assert.equal((await handle({ text: "Ну-ка, Unicode знак умножения", context: appContext }, { generate: async () => ({ text: "  ×\n" }) })).text, "×");
   for (const good of ["×", "→", "♥", "❤️", "©", "№", "π", "€", "∞", "👍🏽"]) assert.equal(isSingleSymbol(good), true, good);
@@ -548,6 +548,19 @@ test("rephrase, summary, format, unicode and action items call the model once an
   for (const text of ["Ну-ка, перефразируй проверь", "Ну-ка, кратко проверь", "Ну-ка, отформатируй проверь", "Ну-ка, Unicode стрелка", "Ну-ка, что от меня хотят? проверь"]) {
     assert.equal((await handle({ text, context: appContext }, { generate: async () => ({ unavailable: true }) })).text, text, text);
   }
+});
+
+test("action-items prompts carry deterministic local date, weekday, time and timezone", async () => {
+  const now = Date.parse("2026-12-20T09:30:00Z");
+  const expected = { date: "2026-12-20", weekday: "воскресенье", time: "09:30", timeZone: "UTC" };
+  let prompt = "";
+  const fake = { generate: async route => { prompt = route.prompt; return { text: "• Сделать отчёт к пятнице." }; } };
+  const result = await handle({ text: "Ну-ка, что от меня хотят? сделать отчёт к пятнице", context: appContext }, fake, { now, timeZone: "UTC" });
+  assert.equal(result.text, "• Сделать отчёт к пятнице.");
+  const payload = JSON.parse(prompt.slice(ACTIONS.action_items.system.length + 1));
+  assert.deepEqual(payload, { text: "сделать отчёт к пятнице", currentTime: expected });
+  assert.match(ACTIONS.action_items.system, /currentTime/);
+  assert.match(ACTIONS.answer.system, /currentTime/);
 });
 
 test("overlong input is kept locally and never calls the model", async () => {
@@ -666,8 +679,8 @@ test("the whole deadline covers a stalled discovery before any generation", asyn
   const fresh = () => createTransport({ timeoutMs: 90, discover: () => { calls++; return new Promise(resolve => setTimeout(() => resolve(undefined), 450)); } });
   const started = Date.now();
   assert.equal((await handle({ text: "проверь смс", context: appContext }, fresh())).text, "проверь смс");
-  assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, fresh())).text, COMMAND_FAILED);
-  assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fresh())).text, COMMAND_FAILED);
+  assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, fresh())).text, COMMAND_TIMEOUT);
+  assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fresh())).text, COMMAND_TIMEOUT);
   assert.equal(calls, 3);
   const elapsed = Date.now() - started;
   assert.ok(elapsed >= 240 && elapsed < 500, `elapsed ${elapsed}`);
@@ -679,8 +692,8 @@ test("a model HTTP failure makes one attempt; cleanup keeps original and command
     const transport = createTransport({ discover: async () => ({ url: server.url }) });
     assert.equal((await handle({ text: "проверь смс", context: appContext }, transport)).text, "проверь смс");
     assert.equal((await handle({ text: "Ну-ка, почисти проверь смс", context: appContext }, transport)).text, "Ну-ка, почисти проверь смс");
-    assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport)).text, COMMAND_FAILED);
-    assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, transport)).text, COMMAND_FAILED);
+    assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport)).text, COMMAND_MODEL_FAILED);
+    assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, transport)).text, COMMAND_MODEL_FAILED);
     assert.equal(server.requests.length, 4);
   } finally { await server.close(); }
 });
@@ -716,7 +729,7 @@ test("a timeout makes one attempt and does not paste original as a successful tr
     const fresh = () => createTransport({ discover: async () => ({ url: server.url }), timeoutMs: 90 });
     const started = Date.now();
     assert.equal((await handle({ text: "проверь смс", context: appContext }, fresh())).text, "проверь смс");
-    assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, fresh())).text, COMMAND_FAILED);
+    assert.equal((await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, fresh())).text, COMMAND_TIMEOUT);
     assert.ok(Date.now() - started < 550);
     assert.equal(server.requests.length, 2);
   } finally { await server.close(); }

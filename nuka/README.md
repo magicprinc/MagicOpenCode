@@ -8,7 +8,7 @@ Hold a key, speak naturally, and get clean text or useful actions back in the fo
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26.15-339933?logo=node.js&logoColor=white">
   <img alt="OpenCode 2.6.5" src="https://img.shields.io/badge/OpenCode-2.6.5-111111">
   <img alt="Hex dev 2311" src="https://img.shields.io/badge/Hex-dev--2311-5B5BD6">
-  <img alt="Tests 70 passing" src="https://img.shields.io/badge/tests-70%20passing-2EA043">
+  <img alt="Tests 74 passing" src="https://img.shields.io/badge/tests-74%20passing-2EA043">
 </p>
 
 ## Highlights
@@ -107,7 +107,7 @@ flowchart LR
 
 - **Hex** runs the QuickJS launcher in `app/hex/hex.config.js`, which starts Node with JSON on stdin (fixed executable and arguments, no shell, no dictated text in process arguments).
 - **OpenCode** is never launched or restarted by Nuka. `opencode.mjs` discovers the already-running loopback service once per helper and shares one end-to-end deadline across discovery, optional `POST /api/websearch` calls, and a single `POST /api/experimental/generate/text`. No agent session or shell/file tool is created.
-- **Web-grounded commands.** `отвечай` sends one search query and passes up to 5 bounded sources as JSON data to Sol High; if search fails or finds nothing, the model answers from its own knowledge. `анекдот` runs two searches in parallel (a `site:anekdot.ru` query and a broad «анекдот …» query), filters results to a curated allowlist of popular Russian joke sites, strips link markup (Markdown inline/image/reference links with nested labels or relative destinations, HTML anchors/images, URL and email autolinks, bare URLs and email addresses) from candidate text and from both joke and thought replies, interleaves and bounds candidates, and asks Sol High for `{"kind":"joke"|"thought","text":"…"}`. A `joke` reply is accepted only when it matches candidate text verbatim (ignoring punctuation and case) with a meaningful length; the returned text is the matched source excerpt, never the model's Markdown wrapper or a link. Otherwise the command fails closed. A `thought` reply is accepted as the fallback after link stripping and a final link-markup guard.
+- **Web-grounded commands.** `отвечай` normalizes the dictated question into a search query in local code, sends up to 5 bounded sources and the local date/weekday/time/timezone as JSON data to Sol High, and filters citations afterwards so only supplied source URLs remain; if search fails or finds nothing, the model answers from its own knowledge. `анекдот` runs two searches in parallel (a `site:anekdot.ru` query and a broad «анекдот …» query), filters results to a curated allowlist of popular Russian joke sites, deduplicates mirror pages by canonical source ID, strips link markup (Markdown inline/image/reference links with nested labels or relative destinations, HTML anchors/images, URL and email autolinks, bare URLs and email addresses) from candidate text and from both joke and thought replies, interleaves and bounds candidates, and asks Sol High for `{"kind":"joke"|"thought","text":"…"}`. A `joke` reply is accepted only when it matches candidate text verbatim (ignoring punctuation and case) with a meaningful length; the returned text is the matched source excerpt, never the model's Markdown wrapper or a link. Otherwise the command fails closed. A `thought` reply is accepted as the fallback after link stripping and a final link-markup guard. `что от меня хотят?` also receives the local date/weekday/time/timezone for relative deadlines.
 - **Budgets:** the Node helper gets 27 s, its parent `execFile` 29 s, and the Hex transform 30 s. Each web search is capped at 6 s and reserves up to 10 s of the remaining shared deadline for generation, so one stalled search cannot starve the other candidate or the fallback answer.
 - **Lazy URL dependencies:** Turndown, LinkeDOM and ipaddr.js are imported only on the URL branch, so ordinary dictation pays no startup cost for them.
 
@@ -124,7 +124,7 @@ flowchart LR
 | Conversion | Inert Linkedom DOM cleanup + Turndown in a worker that is terminated when the deadline expires; final Markdown capped at 20,000 characters. |
 | Prompt boundary | Page, clipboard, web-search snippets and candidate jokes are JSON-encoded data; re-routing page text is impossible; task fields are stripped of HTML/links and Markdown-escaped before append. |
 | Web search | Only `отвечай` and `анекдот` call OpenCode's configured search provider; queries and result counts are bounded, snippets are capped (≤1,500 chars ×10 for jokes, ≤1,200 chars ×5 for answers), joke candidates must belong to the curated Russian joke-site allowlist, link markup is stripped (labels kept) from candidates and both joke/thought replies before a fail-closed link guard, citation URLs are kept intact up to 2,048 chars and longer ones are omitted, and each search is capped at 6 s with a generation reserve. |
-| Output | Model output is validated (single emoji; single visible non-whitespace grapheme for Unicode, rejecting zero-width, default-ignorable and combining-only characters; task JSON; strict JSON grounded in candidate text for jokes, returning the plain verbatim source excerpt without model Markdown or links; non-empty text); provider error bodies are never pasted. |
+| Output | Model output is validated (single emoji; single visible non-whitespace grapheme for Unicode, rejecting zero-width, default-ignorable and combining-only characters; task JSON; strict JSON grounded in candidate text for jokes, returning the plain verbatim source excerpt without model Markdown or links; non-empty text); answer citations are limited to supplied source URLs; provider error bodies are never shown — failures are classified as timeout, unavailable service, model error or invalid reply. |
 | Inbox | Kernel-managed exclusive named-pipe/abstract-socket lease held by the writer and released on process death, append-only write, unique anchor selection inside the critical section. |
 
 ### LinkedIn/HR style
@@ -264,7 +264,7 @@ biome lint app tests scripts
 eslint app tests scripts
 ```
 
-Current verification: **70/70 tests passing**, Biome and ESLint clean, syntax checks pass, and strict TypeScript checks pass for pure routing/prompt/joke/research modules.
+Current verification: **74/74 tests passing**, Biome and ESLint clean, syntax checks pass, and strict TypeScript checks pass for pure routing/prompt/joke/research/search-query/temporal modules.
 
 ## Current scope and limitations
 

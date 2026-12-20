@@ -1,5 +1,8 @@
-// Pure helpers for the «Ну-ка, анекдот» command: build web-search queries and
-// keep only search results from well-known Russian-language joke sites.
+// Pure helpers for the «Ну-ка, анекдот» command: build web-search queries,
+// keep only results from well-known Russian-language joke sites, deduplicate
+// mirror URLs and validate the model's strict JSON reply.
+import { normalizeSearchText } from "./search-query.mjs";
+
 export const JOKE_SITES = Object.freeze([
   "anekdot.ru",
   "anekdoty.ru",
@@ -133,10 +136,30 @@ export function stripLinks(value) {
  * @returns {string[]}
  */
 export function jokeQueries(situation) {
-  if (typeof situation !== "string") return [];
-  const topic = situation.replace(/\s+/gu, " ").trim().slice(0, MAX_JOKE_TOPIC_CHARS);
+  const topic = normalizeSearchText(situation, MAX_JOKE_TOPIC_CHARS);
   if (!topic) return [];
   return [`site:anekdot.ru анекдот ${topic}`, `анекдот ${topic}`];
+}
+
+/**
+ * Canonical key for duplicate joke pages (for example www/v1/v2/v3 mirrors
+ * of the same anekdot.ru item). Returns "" for non-joke-site URLs.
+ * @param {unknown} rawUrl
+ * @returns {string}
+ */
+export function canonicalJokeUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(String(rawUrl));
+  } catch {
+    return "";
+  }
+  if (!isJokeSite(url.href)) return "";
+  const host = url.hostname.toLowerCase().replace(/^(?:www|v\d+)\./u, "");
+  const path = url.pathname.replace(/\/+$/u, "").toLowerCase();
+  const item = /^\/id\/(-?\d+)$/u.exec(path);
+  if (host === "anekdot.ru" && item) return `anekdot.ru/id/${item[1]}`;
+  return `${host}${path}`;
 }
 
 /**
@@ -174,11 +197,13 @@ export function selectJokeCandidates(responses, { limit = MAX_JOKE_CANDIDATES, m
       if (candidates.length >= limit) break;
       const item = queue[index];
       const rawUrl = typeof item?.url === "string" ? item.url : "";
-      if (!rawUrl || seen.has(rawUrl) || !isJokeSite(rawUrl)) continue;
+      if (!rawUrl || !isJokeSite(rawUrl)) continue;
+      const canonical = canonicalJokeUrl(rawUrl) || rawUrl;
+      if (seen.has(canonical)) continue;
       const text = typeof item?.content === "string" ? stripLinks(item.content.replace(/\r\n?/gu, "\n")) : "";
       if (!text) continue;
       const title = typeof item?.title === "string" ? item.title.replace(/\s+/gu, " ").trim() : "";
-      seen.add(rawUrl);
+      seen.add(canonical);
       candidates.push({ title: title.slice(0, 200), text: text.slice(0, maxChars) });
     }
   }

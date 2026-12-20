@@ -107,6 +107,7 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 ## 10. Answer (`ANSWER_SYSTEM`, Sol High + websearch)
 
 - [ ] Pass the current date and timezone into the prompt data so questions about "сегодня", versions, deadlines and fresh news are answered with the right temporal anchor (currently the model infers it or relies on search).
+  - Done: `routing/temporal.mjs` + `buildAnswerPrompt` now supply deterministic `currentTime` (date, weekday, time, timezone).
 - [ ] Define when search results are trustworthy and fresh; require conflict reporting when sources disagree.
 - [ ] Tighten citation rules: 1–3 links at the end, only URLs actually present in sources, no invented URLs, no Markdown links in the middle of the answer unless requested.
 - [ ] Test natural-language search query generation from messy dictated questions (strip filler words, keep entities/version numbers) instead of sending raw question text.
@@ -117,6 +118,7 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 ## 11. Action items (`ACTION_ITEMS_SYSTEM`, Sol High)
 
 - [ ] Pass current date/timezone and weekday into prompt data so "к пятнице", "завтра" and "до конца месяца" can be resolved or explicitly marked relative.
+  - Done: `buildActionItemsPrompt` now receives deterministic `currentTime` from local code.
 - [ ] Add structured output hints: action, owner (me vs others), deadline, open question; keep short bullets for quick reading.
 - [ ] Add examples for group chats and email threads where only part of the message is addressed to the user.
 - [ ] Require short source quotes or evidence for deadlines so invented tasks are easier to spot.
@@ -152,13 +154,13 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 
 ## 14. Code-over-agent automation backlog
 
-- [ ] Classify transport failures in local code (OpenCode unavailable, deadline exceeded, provider error, invalid/ungrounded reply) and return short, distinct user messages instead of one generic failure.
-- [ ] Compute current date, weekday and timezone in Node and pass them into `answer` and `action_items` prompt data.
-- [ ] Normalize search queries deterministically in code: drop command words/filler words, collapse whitespace and punctuation, cap length; measure retrieval quality against raw dictated text before considering an LLM query-rewriter.
-- [ ] Deduplicate joke search results by canonical source ID/host alias (for example `v1/v2/v3.anekdot.ru/id/<id>`) in code, keeping the best snippet.
-- [ ] Validate answer citations against supplied source URLs in code; strip or flag any URL the model returns outside that set.
+- [x] Classify transport failures in local code (OpenCode unavailable, deadline exceeded, provider error, invalid/ungrounded reply) and return short, distinct user messages instead of one generic failure.
+- [x] Compute current date, weekday and timezone in Node and pass them into `answer` and `action_items` prompt data.
+- [x] Normalize search queries deterministically in code: drop command words/filler words, collapse whitespace and punctuation, cap length; measure retrieval quality against raw dictated text before considering an LLM query-rewriter. (Implemented in `commands/search-query.mjs`; retrieval A/B measurement remains.)
+- [x] Deduplicate joke search results by canonical source ID/host alias (for example `v1/v2/v3.anekdot.ru/id/<id>`) in code, keeping the best snippet.
+- [x] Validate answer citations against supplied source URLs in code; strip or flag any URL the model returns outside that set.
 - [ ] Put deterministic output post-processing in code: trim, strip accidental code fences, normalize whitespace and verify required shapes before considering any model retry.
-- [ ] Keep command trigger normalization (prefix variants, `юникод`/`Unicode`, LinkedIn speech variants) in code, not in prompts.
+- [x] Keep command trigger normalization (prefix variants, `юникод`/`Unicode`, LinkedIn speech variants) in code, not in prompts.
 - [ ] Record local latency/failure categories without storing user text, so optimization decisions rely on measurements.
 - [ ] For every proposed new LLM step, document why a deterministic rule, template, parser or existing library is insufficient.
 

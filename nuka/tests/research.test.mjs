@@ -1,18 +1,40 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { handle, COMMAND_FAILED } from "../app/nuka/bridge.mjs";
+import { handle, COMMAND_FAILED, COMMAND_UNAVAILABLE, COMMAND_INVALID_REPLY } from "../app/nuka/bridge.mjs";
 import { ACTIONS } from "../app/nuka/routing/prompts.mjs";
-import { answerQuery, isHttpUrl, selectAnswerSources, MAX_CITATION_URL_CHARS } from "../app/nuka/commands/research.mjs";
+import { currentTimeContext } from "../app/nuka/routing/temporal.mjs";
+import { answerQuery, isHttpUrl, selectAnswerSources, filterAnswerCitations, MAX_CITATION_URL_CHARS } from "../app/nuka/commands/research.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
 const searchResult = (url, title, content) => ({ url, title, content, time: {} });
 const payloadOf = prompt => JSON.parse(prompt.slice(ACTIONS.answer.system.length + 1));
+const fixedNow = Date.parse("2026-12-20T09:30:00Z");
+const fixedTime = { date: "2026-12-20", weekday: "воскресенье", time: "09:30", timeZone: "UTC" };
+const timeOptions = { now: fixedNow, timeZone: "UTC" };
 
-test("answerQuery compacts whitespace and caps the query length", () => {
+test("answerQuery compacts whitespace, strips leading fillers and caps the query length", () => {
   assert.equal(answerQuery("  Кто   такой\nАлан Тьюринг?  "), "Кто такой Алан Тьюринг?");
+  assert.equal(answerQuery("Ну вот скажи, пожалуйста, какая сейчас версия Node.js LTS?"), "какая сейчас версия Node.js LTS?");
   assert.equal(answerQuery("а".repeat(500)), "а".repeat(300));
   assert.equal(answerQuery(" \n\t "), "");
+});
+
+test("currentTimeContext formats date, Russian weekday, time and timezone deterministically", () => {
+  assert.deepEqual(currentTimeContext(new Date(fixedNow), { timeZone: "UTC" }), fixedTime);
+});
+
+test("filterAnswerCitations keeps supplied source links and strips invented links and bare URLs", () => {
+  const sources = [
+    { url: "https://nodejs.org/en/download" },
+    { url: "https://github.com/nodejs/release" },
+  ];
+  const input = "Версия [Скачать](https://nodejs.org/en/download) и [график](https://github.com/nodejs/release). Выдумка: https://evil.example/x и [лишнее](https://evil.example/y).";
+  const output = filterAnswerCitations(input, sources);
+  assert.equal(output, "Версия [Скачать](https://nodejs.org/en/download) и [график](https://github.com/nodejs/release). Выдумка: и лишнее.");
+  assert.equal(filterAnswerCitations("См. https://nodejs.org/en/download.", sources), "См. https://nodejs.org/en/download.");
+  assert.equal(filterAnswerCitations("https://evil.example/only", sources), "");
+  assert.equal(filterAnswerCitations("", sources), "");
 });
 
 test("isHttpUrl accepts only credential-free HTTP(S) URLs", () => {
@@ -89,7 +111,7 @@ test("answer handle searches once, passes bounded sources to the Sol prompt and 
     },
   };
   const question = "  Кто   такой Алан Тьюринг? ";
-  const output = await handle({ text: `Ну-ка, отвечай ${question}`, context: appContext }, fake);
+  const output = await handle({ text: `Ну-ка, отвечай ${question}`, context: appContext }, fake, timeOptions);
   assert.equal(output.text, "Ответ по существу.");
   assert.deepEqual(searched, ["Кто такой Алан Тьюринг?"]);
   assert.equal(generated.length, 1);
@@ -98,6 +120,7 @@ test("answer handle searches once, passes bounded sources to the Sol prompt and 
   assert.ok(generated[0].prompt.startsWith(`${ACTIONS.answer.system}\n`));
   assert.deepEqual(payloadOf(generated[0].prompt), {
     question: "Кто   такой Алан Тьюринг?",
+    currentTime: fixedTime,
     sources: [
       { title: "Источник A", url: "https://example.com/a", text: "Факт A." },
       { title: "Источник C", url: "https://example.com/c", text: "Факт C." },
@@ -118,10 +141,10 @@ test("answer handle falls back to model knowledge when search is missing, empty,
       ...(search ? { search } : {}),
       generate: async route => { prompts.push(route.prompt); return { text: " Ответ по знаниям. " }; },
     };
-    const output = await handle({ text: "Ну-ка, отвечай что такое DNS", context: appContext }, fake);
+    const output = await handle({ text: "Ну-ка, отвечай что такое DNS", context: appContext }, fake, timeOptions);
     assert.equal(output.text, "Ответ по знаниям.");
     assert.equal(prompts.length, 1);
-    assert.deepEqual(payloadOf(prompts[0]), { question: "что такое DNS", sources: [] });
+    assert.deepEqual(payloadOf(prompts[0]), { question: "что такое DNS", sources: [], currentTime: fixedTime });
   }
 });
 
@@ -133,15 +156,16 @@ test("answer handle preserves inline text when OpenCode is unavailable and repor
   const original = "Ну-ка, отвечай что такое DNS";
   assert.equal((await handle({ text: original, context: appContext }, unavailable)).text, original);
   const options = { readClipboard: async () => "что такое DNS" };
-  assert.equal((await handle({ text: "Ну-ка, отвечай буфер", context: appContext }, unavailable, options)).text, COMMAND_FAILED);
+  assert.equal((await handle({ text: "Ну-ка, отвечай буфер", context: appContext }, unavailable, options)).text, COMMAND_UNAVAILABLE);
 
-  for (const generate of [
-    async () => { throw new Error("provider failure"); },
-    async () => ({ text: "   " }),
-    async () => ({ text: 42 }),
-  ]) {
+  const brokenReplies = [
+    [async () => { throw new Error("provider failure"); }, COMMAND_FAILED],
+    [async () => ({ text: "   " }), COMMAND_INVALID_REPLY],
+    [async () => ({ text: 42 }), COMMAND_INVALID_REPLY],
+  ];
+  for (const [generate, expected] of brokenReplies) {
     const fake = { search: async () => ({ results: [] }), generate };
-    assert.equal((await handle({ text: original, context: appContext }, fake)).text, COMMAND_FAILED);
+    assert.equal((await handle({ text: original, context: appContext }, fake)).text, expected);
   }
 });
 
@@ -160,6 +184,7 @@ test("answer handle supports clipboard text and URL input and never reads clipbo
     readClipboard: async () => { reads++; return clipboard; },
     fetchPage: async (url, opts) => { fetched.push({ url, deadlineAt: opts.deadlineAt }); return "# Статья\n\nDNS сопоставляет имена и адреса."; },
     deadlineAt: clampDeadline,
+    ...timeOptions,
   };
 
   await handle({ text: "Ну-ка, отвечай что такое DNS", context: appContext }, fake, options);
@@ -179,4 +204,5 @@ test("answer handle supports clipboard text and URL input and never reads clipbo
   assert.equal(fetched[0].deadlineAt, clampDeadline);
   assert.equal(searched.at(-1), "# Статья DNS сопоставляет имена и адреса.");
   assert.equal(payloadOf(prompts.at(-1)).question, "# Статья\n\nDNS сопоставляет имена и адреса.");
+  assert.deepEqual(payloadOf(prompts.at(-1)).currentTime, fixedTime);
 });

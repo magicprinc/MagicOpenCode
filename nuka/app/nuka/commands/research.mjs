@@ -1,5 +1,7 @@
-// Pure helpers for the web-grounded «Ну-ка, отвечай» command: one search query
-// and a bounded, deduplicated list of sources for the model.
+// Pure helpers for the web-grounded «Ну-ка, отвечай» command: one search query,
+// a bounded deduplicated source list, and citation verification after generation.
+import { normalizeSearchText } from "./search-query.mjs";
+
 export const MAX_ANSWER_QUERY_CHARS = 300;
 export const MAX_ANSWER_SOURCES = 5;
 export const MAX_ANSWER_SOURCE_CHARS = 1200;
@@ -10,7 +12,7 @@ export const MAX_CITATION_URL_CHARS = 2048;
  * @returns {string}
  */
 export function answerQuery(question) {
-  return String(question).replace(/\s+/gu, " ").trim().slice(0, MAX_ANSWER_QUERY_CHARS);
+  return normalizeSearchText(question, MAX_ANSWER_QUERY_CHARS);
 }
 
 /**
@@ -51,4 +53,29 @@ export function selectAnswerSources(responses, { limit = MAX_ANSWER_SOURCES, max
     }
   }
   return sources;
+}
+
+/**
+ * Keep only citations that point at URLs actually supplied by search. Markdown
+ * links with unknown targets become their visible label; unknown bare URLs are
+ * removed, so the model cannot paste invented sources.
+ * @param {string} text
+ * @param {ReadonlyArray<{ url?: unknown }>} sources
+ * @returns {string}
+ */
+export function filterAnswerCitations(text, sources) {
+  const allowed = new Set(
+    (sources ?? [])
+      .map(source => typeof source?.url === "string" ? source.url.trim() : "")
+      .filter(Boolean),
+  );
+  let result = typeof text === "string" ? text : "";
+  result = result.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/giu, (match, label, url) => allowed.has(url) ? match : label);
+  result = result.replace(/https?:\/\/[^\s<>()]+/giu, token => {
+    const trimmed = token.replace(/[.,;:!?]+$/u, "");
+    if (!allowed.has(trimmed)) return "";
+    const suffix = token.slice(trimmed.length);
+    return `${trimmed}${suffix}`;
+  });
+  return result.replace(/[ \t]{2,}/gu, " ").replace(/ +\n/gu, "\n").trim();
 }

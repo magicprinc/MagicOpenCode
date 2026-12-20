@@ -24,7 +24,28 @@ export function computeCallBudget(leftMs, { capMs = Number.POSITIVE_INFINITY, re
   return Math.floor(Math.min(left, capMs, Math.max(0, left - reserve)));
 }
 
-class BudgetExceeded extends Error {}
+/** Error codes exposed to the bridge for clear, safe user-facing messages. */
+export const TRANSPORT_ERROR_CODES = Object.freeze({ TIMEOUT: "timeout", PROVIDER: "provider" });
+
+/** Classified transport failure; raw provider bodies are kept only as hidden causes. */
+export class TransportError extends Error {
+  /**
+   * @param {"timeout" | "provider"} code
+   * @param {string} message
+   * @param {unknown} [cause]
+   */
+  constructor(code, message, cause) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "TransportError";
+    this.code = code;
+  }
+}
+
+class BudgetExceeded extends TransportError {
+  constructor() {
+    super(TRANSPORT_ERROR_CODES.TIMEOUT, "OpenCode deadline exceeded");
+  }
+}
 
 /** Race an async step against the single end-to-end deadline. */
 function withBudget(promise, ms) {
@@ -95,11 +116,12 @@ export function createTransport({
     try {
       return await run(client, signal);
     } catch (error) {
-      if (signal.aborted) throw new BudgetExceeded();
+      if (signal.aborted) throw new TransportError(TRANSPORT_ERROR_CODES.TIMEOUT, "OpenCode request timed out", error);
       if (error?.name === "ClientError" && error?.reason === "Transport") {
         return { unavailable: true };
       }
-      throw error;
+      if (error instanceof TransportError) throw error;
+      throw new TransportError(TRANSPORT_ERROR_CODES.PROVIDER, "OpenCode generation failed", error);
     }
   }
 

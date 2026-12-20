@@ -4,9 +4,10 @@ import { resolveRoute, buildPrompt, MAX_INPUT_CHARS } from "./routing/route.mjs"
 import { createTransport, MODEL_TIMEOUT_MS } from "./opencode/opencode.mjs";
 import { appendTask, parseTaskResult, INBOX_PATH } from "./inbox/inbox.mjs";
 import { readClipboardText, extractSingleHttpUrl, UserError } from "./inputs/argument.mjs";
-import { buildJokePrompt, buildAnswerPrompt } from "./routing/prompts.mjs";
+import { buildJokePrompt, buildAnswerPrompt, buildActionItemsPrompt } from "./routing/prompts.mjs";
+import { currentTimeContext } from "./routing/temporal.mjs";
 import { jokeQueries, selectJokeCandidates, selectJokeReply } from "./commands/joke.mjs";
-import { answerQuery, selectAnswerSources } from "./commands/research.mjs";
+import { answerQuery, selectAnswerSources, filterAnswerCitations } from "./commands/research.mjs";
 
 // Main helper pipeline for one dictation: route → resolve clipboard/URL →
 // one model call (or local append) → validated text for Hex to paste.
@@ -17,6 +18,10 @@ async function fetchWebPage(url, options) {
 }
 
 export const COMMAND_FAILED = "Не удалось выполнить команду через OpenCode.";
+export const COMMAND_TIMEOUT = "OpenCode не ответил вовремя.";
+export const COMMAND_UNAVAILABLE = "OpenCode не запущен или недоступен.";
+export const COMMAND_MODEL_FAILED = "Модель не смогла выполнить команду.";
+export const COMMAND_INVALID_REPLY = "Модель вернула некорректный ответ.";
 // Help is generated locally so it keeps working when OpenCode is not running.
 export const HELP_TEXT = [
   "Команды (нужен запущенный OpenCode):",
@@ -86,9 +91,21 @@ export function isSingleSymbol(value) {
   return [...SYMBOL_SEGMENTER.segment(value)].length === 1;
 }
 
-function failed(route, original) {
-  if (route.source === "clipboard") return { text: COMMAND_FAILED };
-  return { text: route.action === "cleanup" ? original : COMMAND_FAILED };
+function failed(route, original, message = COMMAND_FAILED) {
+  if (route.source === "clipboard") return { text: message };
+  return { text: route.action === "cleanup" ? original : message };
+}
+
+function failedByError(route, original, error) {
+  if (error?.code === "timeout") return failed(route, original, COMMAND_TIMEOUT);
+  if (error?.code === "provider") return failed(route, original, COMMAND_MODEL_FAILED);
+  return failed(route, original, COMMAND_FAILED);
+}
+
+function unavailable(route, original) {
+  // Preserve the complete inline transcript when OpenCode is offline; buffer
+  // commands cannot fall back to "буфер" text and report a clear failure.
+  return { text: route.source === "clipboard" ? COMMAND_UNAVAILABLE : original };
 }
 
 async function runSearches(transport, queries) {
@@ -106,14 +123,12 @@ async function handleWebCommand(route, original, transport, queries, selectSourc
   let response;
   try {
     response = await transport.generate({ ...route, prompt: buildPromptFor(route.input, sources) });
-  } catch {
-    return failed(route, original);
+  } catch (error) {
+    return failedByError(route, original, error);
   }
-  // Keep the complete local transcript when the service is offline; clipboard
-  // commands cannot fall back to "буфер" text and report a short failure instead.
-  if (response?.unavailable) return { text: route.source === "clipboard" ? COMMAND_FAILED : original };
+  if (response?.unavailable) return unavailable(route, original);
   const result = selectReply(response?.text, sources).trim();
-  return result ? { text: result } : failed(route, original);
+  return result ? { text: result } : failed(route, original, COMMAND_INVALID_REPLY);
 }
 
 async function handleTask(route, original, transport, saveTask, deadlineAt) {
@@ -121,15 +136,15 @@ async function handleTask(route, original, transport, saveTask, deadlineAt) {
   let response;
   try {
     response = await transport.generate(route);
-  } catch {
-    return { text: fallback };
+  } catch (error) {
+    return failedByError(route, original, error);
   }
-  if (response?.unavailable) return { text: fallback };
+  if (response?.unavailable) return unavailable(route, original);
   let task;
   try {
     task = parseTaskResult(response?.text);
   } catch {
-    return { text: fallback };
+    return failed(route, original, COMMAND_INVALID_REPLY);
   }
   try {
     // Confirmation is returned only after the append succeeded, so its anchor is
@@ -153,10 +168,13 @@ export async function handle(request, transport, {
   readClipboard = readClipboardText,
   fetchPage = fetchWebPage,
   deadlineAt = Date.now() + MODEL_TIMEOUT_MS,
+  now = Date.now(),
+  timeZone,
 } = {}) {
   // The default saver keeps inboxPath in the second argument and passes the
   // command deadline as appendTask's third argument.
   const save = saveTask ?? ((task, options) => appendTask(task, inboxPath, options));
+  const currentTime = currentTimeContext(new Date(now), timeZone ? { timeZone } : {});
   const { text, context } = request;
   if (typeof text === "string" && text.length > MAX_INPUT_CHARS) return { text };
   let route = resolveRoute(text, context);
@@ -178,27 +196,36 @@ export async function handle(request, transport, {
     }
   }
   if (route.action === "task") return handleTask(route, text, transport, save, deadlineAt);
+  if (route.action === "action_items") route = { ...route, prompt: buildActionItemsPrompt(route.input, currentTime) };
   if (route.action === "joke") {
     return handleWebCommand(route, text, transport, jokeQueries(route.input), selectJokeCandidates, buildJokePrompt, selectJokeReply);
   }
   if (route.action === "answer") {
     const query = answerQuery(route.input);
-    return handleWebCommand(route, text, transport, query ? [query] : [], selectAnswerSources, buildAnswerPrompt);
+    return handleWebCommand(
+      route,
+      text,
+      transport,
+      query ? [query] : [],
+      selectAnswerSources,
+      (input, sources) => buildAnswerPrompt(input, sources, currentTime),
+      (raw, sources) => filterAnswerCitations(typeof raw === "string" ? raw : "", sources),
+    );
   }
 
   let response;
   try {
     response = await transport.generate(route);
-  } catch {
-    return failed(route, text);
+  } catch (error) {
+    return failedByError(route, text, error);
   }
-  if (response?.unavailable) return { text: route.source === "clipboard" ? COMMAND_FAILED : text };
+  if (response?.unavailable) return unavailable(route, text);
 
   const result = typeof response?.text === "string" ? response.text.trim() : "";
   if (!result
     || (route.action === "emoji" && !isSingleEmoji(result))
     || (route.action === "unicode" && !isSingleSymbol(result))) {
-    return failed(route, text);
+    return failed(route, text, COMMAND_INVALID_REPLY);
   }
   return { text: result };
 }

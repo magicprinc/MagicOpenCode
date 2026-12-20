@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { handle, COMMAND_FAILED } from "../app/nuka/bridge.mjs";
+import { handle, COMMAND_FAILED, COMMAND_UNAVAILABLE, COMMAND_INVALID_REPLY } from "../app/nuka/bridge.mjs";
 import { ACTIONS } from "../app/nuka/routing/prompts.mjs";
 import {
   jokeQueries,
   isJokeSite,
+  canonicalJokeUrl,
   selectJokeCandidates,
   parseJokeReply,
   isGroundedJoke,
@@ -31,6 +32,29 @@ test("jokeQueries builds a site-restricted and a broad query from a compacted to
   assert.equal(long[1], `анекдот ${"а".repeat(240)}`);
   assert.deepEqual(jokeQueries("   \n\t "), []);
   assert.deepEqual(jokeQueries(undefined), []);
+  assert.deepEqual(jokeQueries("Ну вот короче я опоздал на работу"), [
+    "site:anekdot.ru анекдот я опоздал на работу",
+    "анекдот я опоздал на работу",
+  ]);
+});
+
+test("canonicalJokeUrl deduplicates mirror hosts of the same joke page", () => {
+  assert.equal(canonicalJokeUrl("https://www.anekdot.ru/id/1409236/"), "anekdot.ru/id/1409236");
+  assert.equal(canonicalJokeUrl("https://v3.anekdot.ru/id/1409236"), "anekdot.ru/id/1409236");
+  assert.equal(canonicalJokeUrl("https://anekdoty.ru/page/2/"), "anekdoty.ru/page/2");
+  assert.equal(canonicalJokeUrl("https://pikabu.ru/story/1"), "");
+  assert.equal(canonicalJokeUrl("not a url"), "");
+  const candidates = selectJokeCandidates([{
+    results: [
+      searchResult("https://www.anekdot.ru/id/1409236/", "Основной", "Основной текст."),
+      searchResult("https://v3.anekdot.ru/id/1409236/", "Зеркало", "Текст зеркала."),
+      searchResult("https://anekdoty.ru/page/", "Другой", "Другой текст."),
+    ],
+  }]);
+  assert.deepEqual(candidates, [
+    { title: "Основной", text: "Основной текст." },
+    { title: "Другой", text: "Другой текст." },
+  ]);
 });
 
 test("isJokeSite accepts only popular Russian joke sites and rejects lookalikes", () => {
@@ -300,10 +324,10 @@ test("joke handle accepts only JSON jokes grounded in candidates or a JSON wise 
     results: [searchResult("https://www.anekdot.ru/id/1/", "Анекдот", "Проспал будильник и опоздал на работу.")],
   };
   const outcomes = [
-    [reply("joke", "Выдуманная шутка про кота и собаку."), COMMAND_FAILED],
-    ["Проспал будильник и опоздал на работу.", COMMAND_FAILED],
-    ["   ", COMMAND_FAILED],
-    [reply("other", "Проспал будильник и опоздал на работу."), COMMAND_FAILED],
+    [reply("joke", "Выдуманная шутка про кота и собаку."), COMMAND_INVALID_REPLY],
+    ["Проспал будильник и опоздал на работу.", COMMAND_INVALID_REPLY],
+    ["   ", COMMAND_INVALID_REPLY],
+    [reply("other", "Проспал будильник и опоздал на работу."), COMMAND_INVALID_REPLY],
     [reply("joke", "**Проспал будильник и опоздал на работу.**"), "Проспал будильник и опоздал на работу."],
     [`\`\`\`json\n${reply("joke", "Проспал будильник и опоздал на работу.")}\n\`\`\``, "Проспал будильник и опоздал на работу."],
     [reply("thought", "Терпение и труд всё перетрут. — Пословица"), "Терпение и труд всё перетрут. — Пословица"],
@@ -329,17 +353,18 @@ test("joke handle keeps inline text when OpenCode is unavailable and reports fai
   const original = "Ну-ка, анекдот опоздал на работу";
   assert.equal((await handle({ text: original, context: appContext }, unavailable)).text, original);
   const clipboardOptions = { readClipboard: async () => "опоздал на работу" };
-  assert.equal((await handle({ text: "Ну-ка, анекдот буфер", context: appContext }, unavailable, clipboardOptions)).text, COMMAND_FAILED);
+  assert.equal((await handle({ text: "Ну-ка, анекдот буфер", context: appContext }, unavailable, clipboardOptions)).text, COMMAND_UNAVAILABLE);
 
-  for (const generate of [
-    async () => { throw new Error("provider failure"); },
-    async () => ({ text: "   " }),
-    async () => ({ text: 42 }),
-    async () => ({ text: "Просто текст без JSON." }),
-    async () => ({ text: reply("other", "Текст") }),
-  ]) {
+  const brokenReplies = [
+    [async () => { throw new Error("provider failure"); }, COMMAND_FAILED],
+    [async () => ({ text: "   " }), COMMAND_INVALID_REPLY],
+    [async () => ({ text: 42 }), COMMAND_INVALID_REPLY],
+    [async () => ({ text: "Просто текст без JSON." }), COMMAND_INVALID_REPLY],
+    [async () => ({ text: reply("other", "Текст") }), COMMAND_INVALID_REPLY],
+  ];
+  for (const [generate, expected] of brokenReplies) {
     const fake = { search: async () => ({ results: [] }), generate };
-    assert.equal((await handle({ text: original, context: appContext }, fake)).text, COMMAND_FAILED);
+    assert.equal((await handle({ text: original, context: appContext }, fake)).text, expected);
   }
 
   // Missing search capability still lets the model return a wise thought.
