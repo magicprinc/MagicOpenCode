@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { resolveRoute, buildPrompt, MAX_INPUT_CHARS } from "./routing/route.mjs";
+import { normalizeCleanupText } from "./routing/cleanup.mjs";
 import { createTransport, MODEL_TIMEOUT_MS } from "./opencode/opencode.mjs";
 import { appendTask, parseTaskResult, INBOX_PATH } from "./inbox/inbox.mjs";
 import { readClipboardText, extractSingleHttpUrl, UserError } from "./inputs/argument.mjs";
@@ -226,6 +227,9 @@ export async function handle(request, transport, {
     || (route.action === "emoji" && !isSingleEmoji(result))
     || (route.action === "unicode" && !isSingleSymbol(result))) {
     return failed(route, text, COMMAND_INVALID_REPLY);
+  }
+  if (route.action === "cleanup" && route.source === "inline") {
+    return { text: normalizeCleanupText(route.input, result) };
   }
   return { text: result };
 }

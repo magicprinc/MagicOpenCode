@@ -15,6 +15,7 @@ Hold a key, speak naturally, and get clean text or useful actions back in the fo
 
 - **Local speech recognition.** Audio stays on this machine. Text reaches a cloud model when you dictate in normal mode (Right Shift cleanup), run a model-backed command, or explicitly use `буфер` with text or a fetched page. For `отвечай` and `анекдот`, a search query derived from your text also goes to the web-search provider configured in OpenCode. Use the raw hotkey when text must stay completely local.
 - **Fast cleanup.** DeepSeek Flash runs with thinking disabled (`#none`) and an anti-deliberation prompt for short, predictable rewrites.
+- **Inline corrections stay inline.** A single dictated word, or a 2–3 word fragment without explicit source punctuation, is returned without sentence capitalization or trailing punctuation, so fixing one word inside a sentence does not paste «Слово.» into the middle of it. Explicit questions/exclamations (`?`/`!`), longer dictation and clipboard cleanup keep normal formatting; Latin terms and acronyms such as GitHub, Kafka and SMS keep their casing.
 - **Clipboard and URLs for any command.** Say `буфер` after any command to use clipboard text; if the clipboard is one HTTP(S) URL, Nuka safely fetches the page and converts it to Markdown first.
 - **Grounded answer and anecdote commands.** `отвечай` enriches one Sol High call with bounded web-search sources; `анекдот` searches well-known Russian joke sites and asks Sol High for strict JSON: either a verbatim joke excerpt from the supplied candidates or a wise thought. An invented joke is rejected locally instead of pasted, and inline source links are stripped before candidates reach the model and again from the returned excerpt.
 - **Inbox tasks with stable anchors.** `Ну-ка, дело …` formats a task, appends it to `INBOX.md` under a unique label like `md_cleanup_1`, and returns that label as proof and reference.
@@ -43,6 +44,16 @@ Hold **Right Shift**, speak, release. Hex pastes the result into the field that 
 | `Ctrl+NumPad 1` (configurable raw hotkey) | Raw local transcript: no cleanup, no replacements, no OpenCode | none |
 
 `Ну-ка, почисти …` and `Ну-ка, объясни …` still work as silent aliases (cleanup and `по-русски` respectively) but are intentionally not listed in the built-in help; plain «что от меня хотят?» without the `Ну-ка` prefix is ordinary dictation. Recognized LinkedIn speech variants are `Линкидын`, `Линкедин`, `Линкидин` and `линкдин`; `по-русски` also accepts `по русски` and `порусски`.
+
+### Inline corrections and short fragments
+
+Right Shift dictation is also used to fix one or a few words inside an already typed sentence. Cleanup post-processing in `app/nuka/routing/cleanup.mjs` keeps those short inline inputs from becoming standalone sentences:
+
+- **One word** — terminal punctuation is removed and a Cyrillic first letter is lowercased; Latin terms/acronyms (`GitHub`, `Kafka`, `SMS`) keep their model casing.
+- **2–3 words** without sentence punctuation in the source — same as above unless the model returned an explicit question or exclamation (`?`/`!`); for example, `проверь смс` → `проверь SMS`, while `как дела` may stay `Как дела?`.
+- **Explicit source punctuation, 4+ words, or clipboard cleanup** — normal sentence formatting is preserved.
+
+The cleanup prompt also instructs the model to treat short fragments as inline insertions, while this local step makes the no-capital/no-period rule deterministic for common corrections.
 
 ### Using the clipboard
 
@@ -140,6 +151,7 @@ app/
     bridge.mjs               stdin JSON → command → stdout JSON entrypoint
     routing/
       route.mjs              Prefix/action parser and inline-vs-clipboard source
+      cleanup.mjs            Short inline cleanup post-processing (casing, trailing punctuation)
       prompts.mjs            Prompts and exact model/variant references
     opencode/
       opencode.mjs           Service discovery, one generation, optional websearch

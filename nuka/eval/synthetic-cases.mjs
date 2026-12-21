@@ -12,6 +12,20 @@ export const SYNTHETIC_CASES = Object.freeze([
     maxLength: 160,
   },
   {
+    id: "cleanup-single-word",
+    action: "cleanup",
+    text: "проверь",
+    exact: "проверь",
+  },
+  {
+    id: "cleanup-short-fragment",
+    action: "cleanup",
+    text: "вот такая штука",
+    mustMatch: ["штука"],
+    mustNotMatch: ["^[А-ЯЁA-Z]", "[.!?…]$"],
+    maxLength: 80,
+  },
+  {
     id: "translate-tech",
     action: "translate",
     text: "Ну-ка, переведи проверь SMS после ребаланса",

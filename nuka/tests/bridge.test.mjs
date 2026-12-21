@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/routing/route.mjs";
+import { normalizeCleanupText } from "../app/nuka/routing/cleanup.mjs";
 import { handle, isSingleEmoji, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
 import { UserError } from "../app/nuka/inputs/argument.mjs";
 import { createTransport, computeCallBudget, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
@@ -22,6 +23,8 @@ const model = (action, input) => resolveRoute(`Ну-ка, ${action} ${input}`, a
 
 test("all listed live paths follow the tested prompts and exact model references", () => {
   assert.match(ACTIONS.cleanup.system, /^Minimize thinking tokens\. Reason only as much as necessary\./);
+  assert.match(ACTIONS.cleanup.system, /одно слово или короткий фрагмент из 2–3 слов/);
+  assert.match(ACTIONS.cleanup.system, /без конечного знака препинания/);
   const cleanup = model("почисти", "проверь смс");
   assert.deepEqual(cleanup.model, { providerID: "deepseek", id: "deepseek-flash", variant: "none" });
   assert.equal(cleanup.prompt, `${ACTIONS.cleanup.system}\n"проверь смс"`);
@@ -558,11 +561,49 @@ test("missing or non-GUI context, empty text, numbers and standalone symbols nev
   assert.equal(calls, 0);
 });
 
+test("single-word inline cleanup removes sentence casing and trailing punctuation, preserving Latin terms", async () => {
+  const cases = [
+    ["проверь", "Проверь.", "проверь"],
+    ["проверь", "Проверь! ", "проверь"],
+    ["да", "Да.", "да"],
+    ["нет", "Нет…", "нет"],
+    ["ошибка", "Ошибка,", "ошибка"],
+    ["kafka", "Kafka.", "Kafka"],
+    ["смс", "SMS.", "SMS"],
+    ["github", "GitHub.", "GitHub"],
+  ];
+  for (const [input, reply, expected] of cases) {
+    const seen = [];
+    const transport = { generate: async route => { seen.push(route); return { text: reply }; } };
+    assert.equal((await handle({ text: input, context: appContext }, transport)).text, expected, input);
+    assert.equal(seen.length, 1, input);
+  }
+  assert.equal(normalizeCleanupText("проверь", "Проверь."), "проверь");
+  assert.equal(normalizeCleanupText("проверь", "   "), "");
+  // 2–3 word dictation behaves like an inline correction unless it is an explicit
+  // question/exclamation or the source itself carried sentence punctuation.
+  assert.equal(normalizeCleanupText("проверь смс", "Проверь SMS."), "проверь SMS");
+  assert.equal(normalizeCleanupText("вот такая штука", "Вот такая штука"), "вот такая штука");
+  assert.equal(normalizeCleanupText("по идее да", "По идее да."), "по идее да");
+  assert.equal(normalizeCleanupText("всё готово", "Всё готово."), "всё готово");
+  assert.equal(normalizeCleanupText("как дела", "Как дела?"), "Как дела?");
+  assert.equal(normalizeCleanupText("вот это да", "Вот это да!"), "Вот это да!");
+  assert.equal(normalizeCleanupText("Проверь смс.", "Проверь SMS."), "Проверь SMS.");
+  assert.equal(normalizeCleanupText("это не баг а фича", "Это не баг, а фича."), "Это не баг, а фича.");
+  // Clipboard cleanup is not an inline correction; keep the model's text as is.
+  const clipboard = await handle(
+    { text: "Ну-ка, почисти буфер", context: appContext },
+    { generate: async () => ({ text: "Готово." }) },
+    { readClipboard: async () => "проверь" },
+  );
+  assert.equal(clipboard.text, "Готово.");
+});
+
 test("one transport call per routed phrase, requested result, and local failure fallback", async () => {
   const requests = [];
   const fake = (reply) => ({ generate: async route => { requests.push(route); return typeof reply === "function" ? reply(route) : reply; } });
 
-  assert.deepEqual(await handle({ text: "  ну вот  ", context: appContext }, fake({ text: "  Готово. \n" })), { text: "Готово." });
+  assert.deepEqual(await handle({ text: "  ну вот проверь смс и джейсон  ", context: appContext }, fake({ text: "  Готово. \n" })), { text: "Готово." });
   assert.equal(requests.length, 1);
   assert.equal(requests[0].action, "cleanup");
   assert.equal(await handle({ text: "Ну-ка, смайл старый поезд", context: appContext }, fake({ text: "🚂" })).then(x => x.text), "🚂");
