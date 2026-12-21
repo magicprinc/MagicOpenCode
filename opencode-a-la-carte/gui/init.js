@@ -31,22 +31,19 @@
 const plugin = require("@opencode/plugin");
 const { readUtilityConfig, utilityArguments, utilityKey, UTILITY_LAUNCH_SCRIPT } = require("./shared");
 
-// Shared contract name, display name used in toasts, and shortcut shown when a fallback cannot run.
+// Shared contract name and display name used in toasts.
 const CONTRACT_ID = "opencode-a-la-carte";
 const PRODUCT = "opencode-a-la-carte";
-const TUNING_SHORTCUT = "Ctrl+Alt+Shift+K";
 // Display-only sidebar badge for the session currently routed in this window.
 const CURRENT_SESSION_BADGE = "💡";
 // The native browser's contract only accepts http(s) URLs; open a small, predictable page.
 const BROWSER_URL = "https://google.com";
-// Fallback shortcut helper for the tuning panel when dev.knobs is not allowlisted on 2.6.x.
-// The short delay lets the native menu close, then activates OpenCode and sends Ctrl+Alt+Shift+K.
-const TUNING_PANEL_WINDOWS_SCRIPT =
-    "Start-Sleep -Milliseconds 180; $s = New-Object -ComObject WScript.Shell; " +
-    "$p = Get-Process opencode-desktop -ErrorAction SilentlyContinue | " +
-    "Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; " +
-    "if ($p) { try { [void]$s.AppActivate($p.Id); Start-Sleep -Milliseconds 150 } catch {} }; " +
-    "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^%+k')";
+// Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
+const EXPERIMENTAL_OPTIONS_PROMPT =
+    "Show all OpenCode experimental options in English as a table: option name, what it does, " +
+    "possible values/default, and how to change it. Explain how they relate to the Experimental " +
+    "Tuning Panel. Suggest what I can change and how. If opening the panel is needed, tell me " +
+    "how or ask me to open it; do not change anything without asking.";
 
 // In-memory name shared by all windows. It is never saved to disk.
 const CLAIM_KEY = "windowClaims";
@@ -66,6 +63,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Servers = ctx.GetService("Servers");
     const System = ctx.GetService("System");
     const Store = ctx.GetService("Store");
+    const Composer = ctx.GetService("Composer");
     // Shared value published by the app half, plus a Changed notification.
     const menu = Contracts.Use(CONTRACT_ID);
 
@@ -511,40 +509,25 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    // Open the native Experimental Tuning Panel (Knobs). Prefer the real command if a future
-    // OpenCode allowlists it. On 2.6.6 it is denied to ordinary plugins, so fall back to the
-    // panel's own global shortcut through a hidden helper (the same working behavior as the
-    // earlier local plugin). The helper contains no user data and exits after sending the keys.
+    // Open the native Experimental Tuning Panel (Knobs) when OpenCode allowlists dev.knobs.
+    // On 2.6.6 that command is denied to ordinary plugins, so instead put an English prompt in
+    // the active composer for the agent to explain the experimental options; no keys are sent.
     function openTuningPanel() {
         try {
             if (Commands.Run("dev.knobs")) return;
         } catch {
-            // Not allowlisted on 2.6.x; use the shortcut fallback below.
+            // Not allowlisted on 2.6.x; use the composer prompt below.
         }
-        if (App.Platform === "windows") {
-            runPowerShell("Experimental Tuning Panel", TUNING_PANEL_WINDOWS_SCRIPT, undefined, 5);
-            return;
+        try {
+            if (!Composer.Active()) return;
+            const current = Composer.Text();
+            const existing = typeof current === "string" ? current : "";
+            const next = existing.trim() === "" ? EXPERIMENTAL_OPTIONS_PROMPT : `${existing}\n\n${EXPERIMENTAL_OPTIONS_PROMPT}`;
+            Composer.SetText(next);
+            Composer.Focus();
+        } catch (error) {
+            Toast.Error(PRODUCT, `Experimental Tuning Panel: ${errorText(error)}`);
         }
-        if (App.Platform === "macos") {
-            runProgram(
-                "Experimental Tuning Panel",
-                {
-                    program: "osascript",
-                    args: [
-                        "-e",
-                        "delay 0.18",
-                        "-e",
-                        'tell application "System Events" to keystroke "k" using {command down, option down, shift down}',
-                    ],
-                },
-                5,
-            );
-            return;
-        }
-        Toast.Info(
-            PRODUCT,
-            `OpenCode does not allow this menu item to open the panel directly. Use View → Developer Tools or press ${TUNING_SHORTCUT}.`,
-        );
     }
 
     // Session-specific built-in commands (Open File and Review Changes). Explain a missing

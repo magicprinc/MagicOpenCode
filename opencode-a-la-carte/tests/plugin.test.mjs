@@ -260,6 +260,8 @@ function createEnvironment(options = {}) {
             terminalNew: [],
             browserOpen: [],
             browserContractOpen: [],
+            composerSetText: [],
+            composerFocus: 0,
             runAsync: [],
             sessionMenu: [],
             requests: [],
@@ -284,6 +286,8 @@ function createEnvironment(options = {}) {
             browserOpenImpl: winOptions.browserOpenImpl ?? (() => Promise.resolve(copy(state.browserResult))),
             browserContractActive: winOptions.browserContractActive ?? true,
             browserContractError: winOptions.browserContractError ?? null,
+            composerActive: winOptions.composerActive ?? true,
+            composerText: winOptions.composerText ?? "",
             commandHandler: winOptions.commandHandler ?? (() => true),
             runResult: winOptions.runResult ?? { ok: true, code: 0, stdout: "", stderr: "", timedOut: false },
             runError: winOptions.runError ?? null,
@@ -428,6 +432,20 @@ function createEnvironment(options = {}) {
                 OpenAsync(spec) {
                     calls.browserOpen.push(copy(spec));
                     return state.browserOpenImpl(spec);
+                },
+            },
+            Composer: {
+                Active: () => state.composerActive,
+                Text: () => state.composerText,
+                SetText(text) {
+                    state.composerText = String(text);
+                    calls.composerSetText.push(state.composerText);
+                },
+                InsertText(text) {
+                    state.composerText += String(text);
+                },
+                Focus() {
+                    calls.composerFocus += 1;
                 },
             },
         };
@@ -1059,11 +1077,12 @@ test("Browser success, rejection, unavailable service and non-Windows refusal ar
     assert.match(mac.calls.toasts[0].message, /\+ → Browser/);
 });
 
-test("Experimental Tuning Panel uses dev.knobs when allowed and otherwise sends the native shortcut", async () => {
+test("Experimental Tuning Panel uses dev.knobs when allowed and otherwise puts an English prompt in the composer", () => {
     const env = createEnvironment();
     const allowed = env.addWindow({ commandHandler: () => true });
     env.clickMenubar("experimental-knobs", allowed);
     assert.deepEqual(allowed.calls.commands, ["dev.knobs"]);
+    assert.deepEqual(allowed.calls.composerSetText, []);
     assert.equal(allowed.calls.runAsync.length, 0);
     assert.deepEqual(allowed.calls.toasts, []);
 
@@ -1073,42 +1092,33 @@ test("Experimental Tuning Panel uses dev.knobs when allowed and otherwise sends 
         commandHandler: (id) => id !== "dev.knobs",
     });
     env.clickMenubar("experimental-knobs", refused);
-    await settle();
     assert.deepEqual(refused.calls.commands, ["dev.knobs"]);
-    assert.equal(refused.calls.runAsync.length, 1);
-    assert.equal(refused.calls.runAsync[0].program, "pwsh");
-    assert.deepEqual(refused.calls.runAsync[0].args.slice(0, 5), [
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-    ]);
-    assert.match(refused.calls.runAsync[0].args[5], /SendKeys/);
-    assert.match(refused.calls.runAsync[0].args[5], /\^%\+k/);
-    assert.equal(refused.calls.runAsync[0].timeout, 5);
+    assert.equal(refused.calls.composerSetText.length, 1);
+    assert.match(refused.calls.composerSetText[0], /^Show all OpenCode experimental options in English as a table/);
+    assert.match(refused.calls.composerSetText[0], /Experimental Tuning Panel/);
+    assert.match(refused.calls.composerSetText[0], /do not change anything without asking/);
+    assert.equal(refused.calls.composerFocus, 1);
+    assert.equal(refused.calls.runAsync.length, 0);
     assert.deepEqual(refused.calls.toasts, []);
 
-    const mac = env.addWindow({
-        route: ROUTE_B,
-        platform: "macos",
+    const existing = env.addWindow({
         commandHandler: (id) => id !== "dev.knobs",
+        composerText: "Keep my draft",
     });
-    env.clickMenubar("experimental-knobs", mac);
-    await settle();
-    assert.equal(mac.calls.runAsync.length, 1);
-    assert.equal(mac.calls.runAsync[0].program, "osascript");
-    assert.match(mac.calls.runAsync[0].args.join(" "), /keystroke "k"/);
+    env.clickMenubar("experimental-knobs", existing);
+    assert.equal(existing.calls.composerSetText.length, 1);
+    assert.match(existing.calls.composerSetText[0], /^Keep my draft\n\nShow all OpenCode experimental options/);
+    assert.equal(existing.calls.composerFocus, 1);
 
-    const failed = env.addWindow({
+    const noComposer = env.addWindow({
         commandHandler: (id) => id !== "dev.knobs",
-        runResult: { ok: false, code: 1, stdout: "", stderr: "no desktop session", timedOut: false },
+        composerActive: false,
     });
-    env.clickMenubar("experimental-knobs", failed);
-    await settle();
-    assert.equal(failed.calls.toasts.length, 1);
-    assert.equal(failed.calls.toasts[0].kind, "error");
-    assert.match(failed.calls.toasts[0].message, /no desktop session/);
+    env.clickMenubar("experimental-knobs", noComposer);
+    assert.deepEqual(noComposer.calls.composerSetText, []);
+    assert.equal(noComposer.calls.composerFocus, 0);
+    assert.equal(noComposer.calls.runAsync.length, 0);
+    assert.deepEqual(noComposer.calls.toasts, []);
 });
 
 test("utility helper failures become one error toast and do not escape the menu handler", async () => {
