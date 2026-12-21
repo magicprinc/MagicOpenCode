@@ -288,6 +288,7 @@ function createEnvironment(options = {}) {
             browserContractError: winOptions.browserContractError ?? null,
             composerActive: winOptions.composerActive ?? true,
             composerText: winOptions.composerText ?? "",
+            now: winOptions.now ?? new Date(2026, 11, 21, 18, 1, 5).getTime(),
             commandHandler: winOptions.commandHandler ?? (() => true),
             runResult: winOptions.runResult ?? { ok: true, code: 0, stdout: "", stderr: "", timedOut: false },
             runError: winOptions.runError ?? null,
@@ -405,6 +406,7 @@ function createEnvironment(options = {}) {
                 Reveal(path) {
                     calls.revealed.push(path);
                 },
+                Now: () => state.now,
                 RandomId: () => token,
             },
             Store: env.memoryStore,
@@ -864,22 +866,24 @@ test("an inactive contract or a reset provider with no click does not execute an
 // Current-session sidebar badge
 // ---------------------------------------------------------------------------------------
 
-test("the current routed session gets a 💡 badge and route changes move it", () => {
+test("the active session shows 💡 with activation time and a visited session changes to ◾ with leave time", () => {
     const env = createEnvironment();
     const win = env.addWindow();
-    assert.deepEqual(win.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡" } }]);
+    assert.deepEqual(win.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:01:05" } }]);
 
+    win.state.now = new Date(2026, 11, 21, 18, 5, 27).getTime();
     win.setRoute(ROUTE_B);
     assert.deepEqual(win.calls.owners, [
-        { sessionId: "ses_a", spec: { badge: "💡" } },
-        { sessionId: "ses_a", spec: null },
-        { sessionId: "ses_b", spec: { badge: "💡" } },
+        { sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:01:05" } },
+        { sessionId: "ses_a", spec: { badge: "◾ 21 Dec 18:05:27" } },
+        { sessionId: "ses_b", spec: { badge: "💡 21 Dec 18:05:27" } },
     ]);
 
     // A repeated route notification for the same session must not reissue owner updates.
     win.setRoute({ ...ROUTE_B });
     assert.equal(win.calls.owners.length, 3);
 
+    win.state.now = new Date(2026, 11, 21, 18, 7, 9).getTime();
     win.setRoute({
         kind: "home",
         server: "local",
@@ -887,11 +891,11 @@ test("the current routed session gets a 💡 badge and route changes move it", (
         directory: "C:\\worktrees\\demo",
         settingsPage: null,
     });
-    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_b", spec: null });
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_b", spec: { badge: "◾ 21 Dec 18:07:09" } });
     assert.equal(win.calls.owners.length, 4);
 
     win.setRoute({ ...ROUTE_A });
-    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "💡" } });
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:07:09" } });
     assert.equal(win.calls.owners.length, 5);
     assert.deepEqual(win.calls.toasts, []);
 });
@@ -919,7 +923,7 @@ test("Home, Draft and Settings routes never badge an underlying session", () => 
     assert.deepEqual(settings.calls.owners, []);
 
     settings.setRoute({ ...ROUTE_A });
-    assert.deepEqual(settings.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡" } }]);
+    assert.deepEqual(settings.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:01:05" } }]);
 
     settings.setRoute({
         kind: "settings",
@@ -928,7 +932,7 @@ test("Home, Draft and Settings routes never badge an underlying session", () => 
         directory: "C:\\worktrees\\demo",
         settingsPage: "general",
     });
-    assert.deepEqual(settings.calls.owners.at(-1), { sessionId: "ses_a", spec: null });
+    assert.deepEqual(settings.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "◾ 21 Dec 18:01:05" } });
     assert.deepEqual(settings.calls.toasts, []);
 });
 
@@ -936,12 +940,12 @@ test("each window badges its own routed session independently", () => {
     const env = createEnvironment();
     const a = env.addWindow({ route: ROUTE_A });
     const b = env.addWindow({ route: ROUTE_B });
-    assert.deepEqual(a.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡" } }]);
-    assert.deepEqual(b.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡" } }]);
+    assert.deepEqual(a.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:01:05" } }]);
+    assert.deepEqual(b.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡 21 Dec 18:01:05" } }]);
 
     b.setRoute({ ...ROUTE_A });
-    assert.deepEqual(b.calls.owners.at(-2), { sessionId: "ses_b", spec: null });
-    assert.deepEqual(b.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "💡" } });
+    assert.deepEqual(b.calls.owners.at(-2), { sessionId: "ses_b", spec: { badge: "◾ 21 Dec 18:01:05" } });
+    assert.deepEqual(b.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:01:05" } });
     assert.equal(a.calls.owners.length, 1);
 });
 
@@ -954,7 +958,7 @@ test("a SetOwner failure shows one toast and a later route change retries", () =
 
     win.state.ownerError = null;
     win.setRoute(ROUTE_B);
-    assert.deepEqual(win.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡" } }]);
+    assert.deepEqual(win.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡 21 Dec 18:01:05" } }]);
 });
 
 // ---------------------------------------------------------------------------------------

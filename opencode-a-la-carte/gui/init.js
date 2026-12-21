@@ -34,8 +34,10 @@ const { readUtilityConfig, utilityArguments, utilityKey, UTILITY_LAUNCH_SCRIPT }
 // Shared contract name and display name used in toasts.
 const CONTRACT_ID = "opencode-a-la-carte";
 const PRODUCT = "opencode-a-la-carte";
-// Display-only sidebar badge for the session currently routed in this window.
-const CURRENT_SESSION_BADGE = "💡";
+// Display-only sidebar badges for the current session and sessions visited in this run.
+const ACTIVE_SESSION_MARK = "💡";
+const LEFT_SESSION_MARK = "◾";
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // The native browser's contract only accepts http(s) URLs; open a small, predictable page.
 const BROWSER_URL = "https://google.com";
 // Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
@@ -72,38 +74,54 @@ module.exports = plugin.defineWindow((ctx) => {
         return error instanceof Error ? error.message : String(error);
     }
 
+    // Format a badge time as "d MMM HH:mm:ss" in local time, for example "21 Dec 18:01:05".
+    function formatBadgeTime(ms) {
+        const date = new Date(ms);
+        const pad = (value) => String(value).padStart(2, "0");
+        return `${date.getDate()} ${MONTH_NAMES[date.getMonth()]} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    }
+
     // OpenCode has no separate enter/exit session events; each route change is one transition.
-    // Clear the previous session's display-only badge, then mark the newly routed session if the
-    // route is a session. Settings, Home, Drafts and Automations clear the badge. The badge is
-    // appended by OpenCode as "[💡]" to the sidebar row title and never changes the saved title.
-    let markedSessionId = "";
+    // The routed session gets "💡 <time became active>"; when left it changes to
+    // "◾ <time left>" and stays marked for this plugin run. Sessions never visited get no badge.
+    // The mark is display-only (OpenCode appends it after the sidebar title) and never changes
+    // the saved session title. Settings, Home, Drafts and Automations have no active session.
+    let activeSessionId = "";
+
+    function setSessionBadge(sessionId, badge) {
+        try {
+            Sessions.SetOwner(sessionId, { badge });
+            return true;
+        } catch (error) {
+            Toast.Error(PRODUCT, `Session badge: ${errorText(error)}`);
+            return false;
+        }
+    }
 
     function syncCurrentSessionBadge() {
         let nextId = "";
+        let stamp = "";
         try {
             const route = App.Route();
             if (route && route.kind === "session" && typeof route.sessionId === "string") {
                 nextId = route.sessionId;
             }
+            if (nextId === activeSessionId) return;
+            stamp = formatBadgeTime(System.Now());
         } catch (error) {
             Toast.Error(PRODUCT, `Session badge: ${errorText(error)}`);
             return;
         }
-        if (nextId === markedSessionId) return;
-        try {
-            if (markedSessionId) {
-                Sessions.SetOwner(markedSessionId, null);
-                markedSessionId = "";
-            }
-            if (nextId) {
-                Sessions.SetOwner(nextId, { badge: CURRENT_SESSION_BADGE });
-                markedSessionId = nextId;
-            }
-        } catch (error) {
-            // A failed clear keeps markedSessionId so a later transition retries it; a failed set
-            // leaves it empty so the next transition tries again rather than hiding the error.
-            Toast.Error(PRODUCT, `Session badge: ${errorText(error)}`);
+        const previousId = activeSessionId;
+        let ok = true;
+        if (previousId) {
+            ok = setSessionBadge(previousId, `${LEFT_SESSION_MARK} ${stamp}`) && ok;
         }
+        if (nextId) {
+            ok = setSessionBadge(nextId, `${ACTIVE_SESSION_MARK} ${stamp}`) && ok;
+        }
+        // Keep the previous active id when an update fails so a later route change retries it.
+        if (ok) activeSessionId = nextId;
     }
 
     App.RouteChanged.Connect(syncCurrentSessionBadge);
