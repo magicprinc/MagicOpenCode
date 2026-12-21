@@ -28,15 +28,15 @@ Hold **Right Shift**, speak, release. Hex pastes the result into the field that 
 |---|---|---|
 | `Right Shift` + dictation | Clean spelling, endings, punctuation, casing, IT terminology; write spoken numbers as digits | `deepseek/deepseek-flash#none` |
 | `Ну-ка, переведи <text>` / `перевод` / `перевести` | Natural English translation for engineers | `openai/gpt-6.2-sol#high` |
-| `Ну-ка, по-русски <text>` | Translate into Russian and explain plainly, including LinkedIn Jargon/HR buzzwords and technical terms | `openai/gpt-6.2-sol#high` |
-| `Ну-ка, перефразируй <text>` | Remove rudeness, fix grammar, dress the phrase in polite, expert-level wording | `openai/gpt-6.2-sol#high` |
-| `Ну-ка, кратко <text>` | Short, structured summary of text or a fetched page | `openai/gpt-6.2-sol#high` |
-| `Ну-ка, отформатируй <text>` | Clean and format text with paragraphs, lists, light Markdown where useful and a few fitting emojis for informal text; ready to paste into chat or documents | `deepseek/deepseek-flash#low` |
+| `Ну-ка, по-русски` / `объясни` / `объяснить <text>` | Translate into Russian and explain plainly, including LinkedIn Jargon/HR buzzwords and technical terms | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, перефразируй` / `перефразировать` / `переформулируй <text>` | Remove rudeness, fix grammar, dress the phrase in polite, expert-level wording | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, кратко` / `саммари` / `суммари <text>` | Short, structured summary of text or a fetched page | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, отформатируй` / `отформатировать` / `форматируй <text>` | Clean and format text with paragraphs, lists, light Markdown where useful and a few fitting emojis for informal text; ready to paste into chat or documents | `deepseek/deepseek-flash#low` |
 | `Ну-ка, смайл <description>` / `смайлик` / `эмоджи` / `эмодзи` | Exactly one Unicode emoji | `deepseek/deepseek-flash#low` |
 | `Ну-ка, Unicode <description>` | Exactly one Unicode symbol (`×`, `→`, `№`, …); `юникод` is accepted too | `deepseek/deepseek-flash#none` |
-| `Ну-ка, дело <description>` | Append a cleaned task to `INBOX.md` and return its unique anchor | `deepseek/deepseek-flash#none` |
+| `Ну-ка, дело` / `задача <description>` | Append a cleaned task to `INBOX.md` and return its unique anchor | `deepseek/deepseek-flash#none` |
 | `Ну-ка, LinkedIn <phrase>` | Turn a plain phrase into a credible, sendable LinkedIn/HR post with pompous corporate phrasing, English buzzwords and emojis | `openai/gpt-6.2-sol#high` |
-| `Ну-ка, отвечай <question>` | Concise answer with one best-effort web search and source links when used | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, отвечай` / `ответь` / `ответить <question>` | Concise answer with one best-effort web search and source links when used | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, что от меня хотят? <text>` | Extract required actions, deadlines and open questions from a long message | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, анекдот <situation>` | Find a fitting joke on popular Russian joke sites, or a wise thought if none fits | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, команда` / `Ну-ка, команды` | Local command help (works without OpenCode) | none |

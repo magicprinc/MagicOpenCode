@@ -116,8 +116,15 @@ test("all listed live paths follow the tested prompts and exact model references
 
 test("spoken action aliases route locally to the canonical model and prompt", () => {
   const aliases = [
+    ["cleanup", ["почисти", "почистить", "очисти"], "проверь смс"],
     ["translate", ["переведи", "перевод", "перевести"], "Проверь SMS"],
     ["emoji", ["смайл", "смайлик", "эмоджи", "эмодзи"], "старый поезд"],
+    ["explain", ["по-русски", "объясни", "объяснить"], "этот текст"],
+    ["rephrase", ["перефразируй", "перефразировать", "переформулируй"], "эта штука не работает"],
+    ["summary", ["кратко", "саммари", "суммари"], "длинный текст"],
+    ["format", ["отформатируй", "отформатировать", "форматируй"], "план релиза"],
+    ["task", ["дело", "задача"], "Изучить Obsidian"],
+    ["answer", ["отвечай", "ответь", "ответить"], "кто такой Алан Тьюринг"],
   ];
   for (const [action, phrases, input] of aliases) {
     const expected = model(phrases[0], input);
@@ -133,7 +140,18 @@ test("spoken action aliases route locally to the canonical model and prompt", ()
       assert.equal(clip.source, "clipboard", phrase);
     }
   }
-  for (const phrase of ["Ну-ка, перевод", "Ну-ка, смайлик", "Ну-ка, эмоджи"]) {
+  for (const phrase of [
+    "Ну-ка, почистить",
+    "Ну-ка, перевод",
+    "Ну-ка, смайлик",
+    "Ну-ка, эмоджи",
+    "Ну-ка, объяснить",
+    "Ну-ка, переформулируй",
+    "Ну-ка, саммари",
+    "Ну-ка, форматируй",
+    "Ну-ка, задача",
+    "Ну-ка, ответить",
+  ]) {
     assert.deepEqual(resolveRoute(phrase, appContext), { kind: "passthrough" }, phrase);
   }
 });
