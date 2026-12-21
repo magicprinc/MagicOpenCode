@@ -424,14 +424,12 @@ module.exports = plugin.defineWindow((ctx) => {
     function copyProjectPath() {
         withDirectory("Copy Project Path", resolveProjectDirectory(), (directory) => {
             System.CopyText(directory);
-            Toast.Success(PRODUCT, "Project path copied");
         });
     }
 
     function revealProjectFolder() {
         withDirectory("Reveal Project Folder", resolveProjectDirectory(), (directory) => {
             System.Reveal(directory);
-            Toast.Success(PRODUCT, "Project folder revealed");
         });
     }
 
@@ -441,7 +439,6 @@ module.exports = plugin.defineWindow((ctx) => {
             const id = typeof sessionId === "string" ? sessionId.trim() : "";
             if (!id) throw new Error("no session was selected");
             System.CopyText(id);
-            Toast.Success(PRODUCT, "Session ID copied");
         } catch (error) {
             Toast.Error(PRODUCT, `Copy Session ID: ${errorText(error)}`);
         }
@@ -451,7 +448,6 @@ module.exports = plugin.defineWindow((ctx) => {
     function revealSessionFolder(sessionId) {
         try {
             System.Reveal(clickedSessionFolder(sessionId));
-            Toast.Success(PRODUCT, "Session folder revealed");
         } catch (error) {
             Toast.Error(PRODUCT, `Reveal Session Folder: ${errorText(error)}`);
         }

@@ -30,7 +30,7 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It i
 | Go | configured utilities | — | Launches an external app in the current project folder; defaults are listed under [External utilities](#external-utilities) |
 | Go | 📂 Reveal Project Folder | — | Shows the current project folder in the system file manager |
 
-Plugin menu labels have no trailing ellipsis. OpenCode 2.6.6 has no icon field for application-menu entries, so built-in labels start with one restrained emoji. User-configured utility labels appear exactly as written.
+Plugin menu labels have no trailing ellipsis. OpenCode 2.6.6 has no icon field for application-menu entries, so built-in labels start with one restrained emoji. User-configured utility labels appear exactly as written. Successful Copy/Reveal actions are silent (no confirmation toast); errors still use error toasts.
 
 ### Current session badge
 

@@ -1261,7 +1261,7 @@ test("Go external utilities and copy/reveal resolve Home and draft folders local
     await settle();
     assert.deepEqual(home.calls.copied, ["C:\\home-selected-project"]);
     assert.deepEqual(home.calls.revealed, ["C:\\home-selected-project"]);
-    assert.ok(home.calls.toasts.every((toast) => toast.kind === "success"));
+    assert.deepEqual(home.calls.toasts, []);
 
     const remote = env.addWindow({
         route: { ...ROUTE_A, server: "ssh", directory: "C:\\remote-path" },
@@ -1486,10 +1486,11 @@ test("Copy Session ID copies exactly the clicked id and Reveal Session Folder us
     env.clickSessionRow(win, "reveal-session-folder", "ses_other");
     assert.deepEqual(win.calls.copied, ["ses_other"]);
     assert.deepEqual(win.calls.revealed, ["D:\\projects\\O'Brien"]);
-    assert.ok(win.calls.toasts.every((toast) => toast.kind === "success"));
+    assert.deepEqual(win.calls.toasts, []);
 
     env.clickSessionRow(win, "copy-session-id", "   ");
-    assert.equal(win.calls.toasts.at(-1).kind, "error");
+    assert.equal(win.calls.toasts.length, 1);
+    assert.equal(win.calls.toasts[0].kind, "error");
 });
 
 // ---------------------------------------------------------------------------------------
