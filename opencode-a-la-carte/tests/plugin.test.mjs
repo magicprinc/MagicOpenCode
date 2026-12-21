@@ -15,8 +15,8 @@
  * to verify that folder names remain data.
  *
  * HOW THE FAKE HOST WORKS
- * `load()` temporarily replaces require("@opencode/plugin"), as Node's module cache cannot load
- * the Psychoscript host module. createEnvironment() provides one shared contract and in-memory
+ * `load()` supplies the host modules and window-local timers to the real plugin entry point.
+ * createEnvironment() provides one shared contract and in-memory
  * store; addWindow() creates an independent fake window with its own services and route.
  */
 import assert from "node:assert/strict";
@@ -32,15 +32,15 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import Module, { createRequire } from "node:module";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { compileFunction } from "node:vm";
 import shared from "../gui/shared.js";
 
 const { readUtilityConfig, utilityArguments, utilityKey, UTILITY_LAUNCH_SCRIPT } = shared;
-const require = createRequire(import.meta.url);
 const CONTRACT_ID = "opencode-a-la-carte";
 
 // Copy plain data the way OpenCode's contract/store boundary does, so tests cannot mutate
@@ -84,20 +84,51 @@ const fakeUi = {
     badge: (props) => ({ type: "badge", props: props ?? {} }),
 };
 
-function load(relativePath, fakePlugin, fakeUiModule = fakeUi) {
-    const originalLoad = Module._load;
-    Module._load = function (request, parent, isMain) {
+function load(relativePath, fakePlugin, bindings = {}) {
+    const filename = fileURLToPath(new URL(relativePath, import.meta.url));
+    const localRequire = createRequire(filename);
+    const module = { exports: {} };
+    const resolveModule = (request) => {
         if (request === "@opencode/plugin") return fakePlugin;
-        if (request === "@opencode/ui") return fakeUiModule;
-        return originalLoad.call(this, request, parent, isMain);
+        if (request === "@opencode/ui") return fakeUi;
+        return localRequire(request);
     };
-    try {
-        const target = fileURLToPath(new URL(relativePath, import.meta.url));
-        delete require.cache[target];
-        return require(target);
-    } finally {
-        Module._load = originalLoad;
-    }
+    const evaluate = compileFunction(readFileSync(filename, "utf8"), ["module", "require"], {
+        filename,
+        contextExtensions: [bindings],
+    });
+    evaluate(module, resolveModule);
+    return module.exports;
+}
+
+function createWindowTimers() {
+    const pending = new Map();
+    let elapsed = 0;
+    let scheduled = 0;
+    return {
+        pending,
+        scheduled: () => scheduled,
+        setTimeout(callback, delay) {
+            scheduled += 1;
+            pending.set(scheduled, { due: elapsed + delay, callback });
+            return scheduled;
+        },
+        clearTimeout(id) {
+            pending.delete(id);
+        },
+        advance(ms) {
+            const end = elapsed + ms;
+            for (;;) {
+                const next = [...pending].filter(([, timer]) => timer.due <= end).sort((a, b) => a[1].due - b[1].due)[0];
+                if (!next) break;
+                const [id, timer] = next;
+                elapsed = timer.due;
+                pending.delete(id);
+                timer.callback();
+            }
+            elapsed = end;
+        },
+    };
 }
 
 function createMemoryStore() {
@@ -268,13 +299,14 @@ function createEnvironment(options = {}) {
     env.addWindow = (winOptions = {}) => {
         windowCounter += 1;
         const token = winOptions.token ?? `win-${windowCounter}`;
+        const timers = createWindowTimers();
         let factory;
         load("../gui/init.js", {
             defineWindow(fn) {
                 factory = fn;
                 return { half: "window" };
             },
-        });
+        }, { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout });
         const calls = {
             settings: [],
             commands: [],
@@ -288,7 +320,6 @@ function createEnvironment(options = {}) {
             registeredCommands: [],
             sessions: [],
             slots: [],
-            slotsVersion: 0,
             signals: [],
             runAsync: [],
             sessionMenu: [],
@@ -338,6 +369,9 @@ function createEnvironment(options = {}) {
         const routeChanged = createSignal();
         const sessionsChanged = createSignal();
         const routedChanged = createSignal();
+        const composerSubmitted = createSignal();
+        const serverEvents = new Map();
+        const slotMemos = new Map();
         const services = {
             Layout: {
                 OpenSettings(...args) {
@@ -424,6 +458,10 @@ function createEnvironment(options = {}) {
                 RoutedChanged: routedChanged,
             },
             Server: {
+                OnEvent(prefix) {
+                    if (!serverEvents.has(prefix)) serverEvents.set(prefix, createSignal());
+                    return serverEvents.get(prefix);
+                },
                 RequestAsync(method, path, body, requestOptions) {
                     calls.requests.push({ method, path, body, options: copy(requestOptions) });
                     if (state.projectResponse) return Promise.resolve(copy(state.projectResponse));
@@ -477,6 +515,7 @@ function createEnvironment(options = {}) {
                 },
             },
             Composer: {
+                Submitted: composerSubmitted,
                 Active: () => state.composerActive,
                 Text: () => state.composerText,
                 SetText(text) {
@@ -522,6 +561,16 @@ function createEnvironment(options = {}) {
             state,
             calls,
             token,
+            timers,
+            emitActivity(type, session = state.routed, data = {}) {
+                const event = { type, serverId: session.serverId, data: { sessionID: session.id, ...data } };
+                for (const [prefix, signal] of serverEvents) {
+                    if (type.startsWith(prefix)) signal.fire(event);
+                }
+            },
+            emitComposerSubmitted(sessionId, mode = "default") {
+                composerSubmitted.fire({ sessionId, mode });
+            },
             // Focus changes are queued just like the host's FocusChanged signal. They are
             // delivered during env.deliver(), between the contract change and deferred checks.
             setFocused(value) {
@@ -558,12 +607,15 @@ function createEnvironment(options = {}) {
             renderSlot(id) {
                 const slot = calls.slots.find((entry) => entry.id === id);
                 assert.ok(slot, `slot ${id} should be registered`);
-                calls.slotsVersion += 1;
                 return slot.render(
                     {
-                        Memo(_key, version, build) {
-                            calls.slotsVersion = version;
-                            return build();
+                        Memo(key, version, build) {
+                            const memoKey = `${id}:${key}`;
+                            const cached = slotMemos.get(memoKey);
+                            if (cached?.version === version) return cached.value;
+                            const value = build();
+                            slotMemos.set(memoKey, { version, value });
+                            return value;
                         },
                         Handler(callback) {
                             return callback;
@@ -1103,6 +1155,9 @@ test("Mark Session can clear a mark and requires an active session", async () =>
     assert.match(home.calls.toasts[0].message, /no active session/);
 });
 
+
+
+
 test("only the permanent titlebar session-status badge is registered; temporary UI Lab markers are gone", () => {
     const env = createEnvironment();
     const win = env.addWindow();
@@ -1126,14 +1181,14 @@ test("session status badge tracks working, waiting, error, idle and fallback sta
     assert.equal(statusSignal.Version(), 0);
 
     const cases = [
-        [{ status: "busy", busy: true }, "⏳ Working", "The agent is working", "accent"],
+        [{ status: "busy", busy: true }, "🤖 Working", "The agent is working", "accent"],
         [{ status: "waiting-permission", busy: true }, "⏸️ Permission", "Waiting for permission", "warning"],
         [{ status: "waiting-question", busy: true }, "❓ Question", "Waiting for your answer", "warning"],
         [{ status: "error", busy: false }, "⚠️ Error", "The last turn failed", "danger"],
         [{ status: "idle", busy: false }, "◾ Idle", "No turn is running", "neutral"],
-        [{ busy: true }, "⏳ Working", "The agent is working", "accent"],
+        [{ busy: true }, "🤖 Working", "The agent is working", "accent"],
         [{ busy: false }, "◾ Idle", "No turn is running", "neutral"],
-        [{ status: "future-state", busy: true }, "⏳ Working", "The agent is working", "accent"],
+        [{ status: "future-state", busy: true }, "🤖 Working", "The agent is working", "accent"],
     ];
     for (const [index, [session, text, help, variant]] of cases.entries()) {
         win.emitSessionChanged({ ...SESSION_A, ...session });
@@ -1169,6 +1224,565 @@ test("routed session changes show, update and hide the session-status badge", ()
         help: "No turn is running",
         variant: "neutral",
     });
+});
+
+test("observed activity phases drive the titlebar and clear on lifecycle boundaries", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    const signal = win.calls.signals[0];
+    assert.equal(badge().text, "🤖 Working");
+
+    win.emitActivity("session.reasoning.started", SESSION_A, { assistantMessageID: "m1", ordinal: 0 });
+    assert.deepEqual(badge(), {
+        key: "session-status-badge",
+        text: "🤖 Working · 🧠 Thinking",
+        help: "The agent is thinking",
+        variant: "accent",
+    });
+    assert.equal(signal.Version(), 1);
+    win.emitActivity("session.reasoning.delta", SESSION_A, { assistantMessageID: "m1", ordinal: 0 });
+    assert.equal(signal.Version(), 1);
+    win.emitActivity("session.reasoning.ended", SESSION_A, { assistantMessageID: "m1", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 2);
+
+    win.emitActivity("session.reasoning.started", SESSION_A, { assistantMessageID: "m2", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · 🧠 Thinking");
+    assert.equal(signal.Version(), 3);
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "m3", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    assert.equal(signal.Version(), 4);
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "m3" });
+    assert.equal(signal.Version(), 4);
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "m3", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · 🧠 Thinking", "ending the reply reveals the still-active reasoning part");
+    assert.equal(signal.Version(), 5);
+    win.emitActivity("session.reasoning.ended", SESSION_A, { assistantMessageID: "m1", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · 🧠 Thinking", "a late end of an old reasoning part does not clear the new part");
+    assert.equal(signal.Version(), 5);
+    win.emitActivity("session.reasoning.ended", SESSION_A, { assistantMessageID: "m2", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 6);
+
+    win.emitActivity("session.tool.input.started", SESSION_A, { id: "call-1", name: "shell" });
+    assert.equal(badge().text, "🤖 Working", "preparing tool input is activity, not an active tool call");
+    assert.equal(signal.Version(), 6);
+    win.emitActivity("session.tool.called", SESSION_A, { id: "call-1" });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool");
+    assert.equal(badge().help, "A tool call is active");
+    assert.equal(signal.Version(), 7);
+    win.emitActivity("session.tool.progress", SESSION_A, { id: "call-1" });
+    assert.equal(signal.Version(), 7);
+    win.emitActivity("session.tool.success", SESSION_A, { id: "call-1" });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 8);
+
+    win.emitActivity("session.retry.scheduled", SESSION_A, { assistantMessageID: "m4", attempt: 2 });
+    assert.equal(badge().text, "🤖 Working · 🔁 Retrying");
+    assert.equal(signal.Version(), 9);
+    win.emitActivity("session.retry.scheduled", SESSION_A, { assistantMessageID: "m4", attempt: 3 });
+    assert.equal(signal.Version(), 9);
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m4" });
+    assert.equal(badge().text, "🤖 Working", "the next step clears Retry even with the same message ID");
+    assert.equal(signal.Version(), 10);
+    win.emitActivity("session.retry.scheduled", SESSION_A, { assistantMessageID: "m5", attempt: 2 });
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "m5", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    assert.equal(signal.Version(), 12);
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "m5", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working", "a retry state must not reappear after the later reply ends");
+    assert.equal(signal.Version(), 13);
+    win.emitActivity("session.step.ended", SESSION_A, { assistantMessageID: "m5" });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 13);
+
+    win.emitActivity("session.tool.called", SESSION_A, { id: "call-a" });
+    win.emitActivity("session.tool.called", SESSION_A, { id: "call-b" });
+    win.emitActivity("session.tool.success", SESSION_A, { id: "call-a" });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool", "Tool stays visible until the overlapping call also ends");
+    assert.equal(signal.Version(), 14);
+    win.emitActivity("session.tool.failed", SESSION_A, { id: "call-b" });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 15);
+
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "m6", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    assert.equal(signal.Version(), 16);
+    win.emitActivity("session.step.failed", SESSION_A, { assistantMessageID: "m6" });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 17);
+    win.emitActivity("session.retry.scheduled", SESSION_A, { assistantMessageID: "m6", attempt: 2 });
+    assert.equal(badge().text, "🤖 Working · 🔁 Retrying");
+    assert.equal(signal.Version(), 18);
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m6" });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 19);
+
+    win.emitActivity("session.tool.called", SESSION_A, { id: "call-c" });
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "m7", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool", "an active tool wins over writing");
+    assert.equal(signal.Version(), 20);
+    win.emitActivity("session.tool.success", SESSION_A, { id: "call-c" });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    assert.equal(signal.Version(), 21);
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "m7", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 22);
+
+    assert.equal(win.timers.scheduled(), 1, "phase events and deltas never create extra timers");
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "m8", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    assert.equal(signal.Version(), 23);
+    win.emitActivity("session.execution.started", SESSION_A, { assistantMessageID: "m9" });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 24);
+    assert.equal(win.timers.scheduled(), 2);
+    win.emitActivity("session.step.streamed", SESSION_A, { assistantMessageID: "m9" });
+    win.emitActivity("session.retry.unknown", SESSION_A, { assistantMessageID: "m9" });
+    assert.equal(signal.Version(), 24);
+    assert.equal(win.calls.toasts.length, 0);
+    assert.deepEqual(win.calls.requests, []);
+    assert.deepEqual(win.calls.commands, []);
+});
+
+test("mixed ordinal text deltas reconcile into one part without clearing an identified sibling", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "mixed" });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "mixed", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "mixed", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working");
+
+    win.emitActivity("session.text.delta", SESSION_A, {});
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "anonymous-next" });
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "anonymous-next", ordinal: 0 });
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "anonymous-next", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working");
+
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "kept", ordinal: 0 });
+    win.emitActivity("session.text.delta", SESSION_A, {});
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "kept", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working", "an unidentified delta must not add a stale part");
+
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "first" });
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "first", ordinal: 0 });
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "next", ordinal: 0 });
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "first", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing", "ending the first part leaves the next part active");
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "next", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(win.timers.scheduled(), 1);
+});
+
+test("an end without an ordinal closes one part without clearing identified siblings", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "same", ordinal: 0 });
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "same", ordinal: 1 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "same" });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing", "the tail part ended, leaving the other identified sibling");
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "same", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working", "ending the remaining part clears the phase");
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "same", ordinal: 1 });
+    assert.equal(badge().text, "🤖 Working");
+
+    win.emitActivity("session.reasoning.started", SESSION_A, { assistantMessageID: "solo", ordinal: 0 });
+    win.emitActivity("session.reasoning.ended", SESSION_A, { assistantMessageID: "solo" });
+    assert.equal(badge().text, "🤖 Working", "a sole identified part still closes on an ordinal-less end");
+});
+
+test("an ordinal-less end does not close an earlier sibling after the tail part already ended", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "repeat", ordinal: 0 });
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "repeat", ordinal: 1 });
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "repeat", ordinal: 1 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing", "part 0 remains active");
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "repeat" });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing", "the tail part already ended; do not fall back to part 0");
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "repeat", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working");
+});
+
+test("observed work overrides a stale idle status until the turn ends", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "idle", busy: false } });
+    const badge = () => win.renderSlot("session-status").props;
+    assert.equal(badge().text, "◾ Idle");
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "m1", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    assert.equal(win.timers.pending.size, 1);
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing", "an idle invalidation alone does not cancel observed work");
+    win.emitActivity("session.execution.succeeded");
+    assert.equal(badge().text, "◾ Idle");
+    assert.equal(win.timers.pending.size, 0);
+
+    // A closing tail event alone never flips an authoritative Idle to Working.
+    win.emitActivity("session.tool.success", SESSION_A, { id: "late-call" });
+    assert.equal(badge().text, "◾ Idle");
+    assert.equal(win.timers.pending.size, 0);
+
+    win.emitActivity("session.execution.started");
+    assert.equal(badge().text, "🤖 Working");
+    win.emitActivity("session.idle");
+    assert.equal(badge().text, "◾ Idle");
+});
+
+test("prompt submission shows Working from stale idle, expires if unconfirmed, and clears a confirmed warning", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "idle", busy: false } });
+    const badge = () => win.renderSlot("session-status").props;
+    assert.equal(badge().text, "◾ Idle");
+    win.emitComposerSubmitted(SESSION_OTHER.id);
+    assert.equal(badge().text, "◾ Idle", "another session's submission must not affect this badge");
+    win.emitComposerSubmitted(SESSION_A.id);
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(120_000);
+    assert.equal(badge().text, "◾ Idle", "an unconfirmed submission expires back to Idle at the quiet check");
+    assert.equal(win.timers.pending.size, 0);
+    win.timers.advance(600_000);
+    assert.equal(badge().text, "◾ Idle");
+
+    win.emitActivity("session.execution.started");
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(120_000);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    assert.equal(win.timers.pending.size, 0);
+    win.emitComposerSubmitted(SESSION_A.id);
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(win.timers.pending.size, 1);
+
+    win.emitSessionChanged({ ...SESSION_A, status: "waiting-question", busy: true });
+    assert.equal(badge().text, "❓ Question");
+    win.emitComposerSubmitted(SESSION_A.id);
+    assert.equal(badge().text, "❓ Question", "waiting still wins over a prompt submission");
+    win.emitSessionChanged({ ...SESSION_A, status: "busy", busy: true });
+    assert.equal(badge().text, "🤖 Working");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge().text, "🤖 Working", "observed work survives a stale idle notification");
+    win.emitActivity("session.execution.succeeded");
+    assert.equal(badge().text, "◾ Idle");
+});
+
+test("a prompt submission while Idle preserves a confirmed live tool phase and resets its quiet interval", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "idle", busy: false } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.emitActivity("session.tool.called", SESSION_A, { id: "live-call" });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool");
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(119_999);
+    win.emitComposerSubmitted(SESSION_A.id);
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool", "submission is activity, not a downgrade to provisional Working");
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(1);
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool", "the submission resets the quiet interval before its due check");
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(120_000);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    assert.equal(win.timers.pending.size, 0);
+    win.emitActivity("session.tool.success", SESSION_A, { id: "live-call" });
+    assert.equal(badge().text, "🤖 Working");
+    win.emitActivity("session.execution.succeeded");
+    assert.equal(badge().text, "◾ Idle");
+});
+
+test("an unconfirmed prompt warning is retired when Idle returns, before or after a closing event", () => {
+    for (const eventFirst of [false, true]) {
+        const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "idle", busy: false } });
+        const badge = () => win.renderSlot("session-status").props;
+        win.emitComposerSubmitted(SESSION_A.id);
+        assert.equal(badge().text, "🤖 Working");
+        win.emitSessionChanged({ ...SESSION_A, status: "busy", busy: true });
+        assert.equal(badge().text, "🤖 Working");
+        win.timers.advance(120_000);
+        assert.equal(badge().text, "🦥 No activity · 2m+");
+        assert.equal(win.timers.pending.size, 0);
+
+        win.state.routed = { ...SESSION_A, status: "idle", busy: false };
+        if (eventFirst) {
+            win.emitActivity("session.tool.success", SESSION_A, { id: "late-call" });
+            assert.equal(badge().text, "◾ Idle", "a closing event cannot revive expired provisional work");
+            assert.equal(win.timers.pending.size, 0);
+        }
+        win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+        assert.equal(badge().text, "◾ Idle");
+        assert.equal(win.timers.pending.size, 0);
+        win.timers.advance(600_000);
+        assert.equal(badge().text, "◾ Idle");
+    }
+});
+
+test("a closing event under Busy after a provisional warning does not revive it on Idle", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "idle", busy: false } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.emitComposerSubmitted(SESSION_A.id);
+    win.emitSessionChanged({ ...SESSION_A, status: "busy", busy: true });
+    win.timers.advance(120_000);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    assert.equal(win.timers.pending.size, 0);
+    win.emitActivity("session.tool.success", SESSION_A, { id: "late-busy-call" });
+    assert.equal(badge().text, "🤖 Working");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge().text, "◾ Idle", "the expired provisional watch settles to Idle immediately");
+    assert.equal(win.timers.pending.size, 0);
+    win.timers.advance(600_000);
+    assert.equal(badge().text, "◾ Idle");
+});
+
+test("closing events do not latch Working over Idle or erase a confirmed execution", () => {
+    const busy = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const busyBadge = () => busy.renderSlot("session-status").props;
+    busy.emitActivity("session.tool.success", SESSION_A, { id: "late-call" });
+    assert.equal(busyBadge().text, "🤖 Working");
+    busy.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(busyBadge().text, "◾ Idle", "a closing event alone never latches the stale-Idle override");
+
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "idle", busy: false } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.emitActivity("session.execution.started");
+    assert.equal(badge().text, "🤖 Working");
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "m1", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    win.emitActivity("session.text.ended", SESSION_A, { assistantMessageID: "m1", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working", "the confirmed execution remains active until its terminal event");
+    assert.equal(win.timers.pending.size, 1);
+    win.emitActivity("session.execution.succeeded");
+    assert.equal(badge().text, "◾ Idle");
+    assert.equal(win.timers.pending.size, 0);
+});
+
+test("a terminal event retires a quiet warning and starts a fresh interval while the host stays busy", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.timers.advance(120_000);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    assert.equal(win.timers.pending.size, 0);
+    win.emitActivity("session.execution.succeeded");
+    assert.equal(badge().text, "🤖 Working", "the old warning must not survive a terminal event");
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(119_999);
+    assert.equal(badge().text, "🤖 Working");
+    win.timers.advance(1);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    assert.equal(win.timers.pending.size, 0);
+});
+
+test("waiting states pause the quiet timer while preserving active work on resume", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.emitActivity("session.tool.called", SESSION_A, { id: "call-a" });
+    win.emitActivity("session.tool.called", SESSION_A, { id: "call-b" });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool");
+    assert.equal(win.timers.pending.size, 1);
+
+    win.emitSessionChanged({ ...SESSION_A, status: "waiting-question", busy: true });
+    assert.equal(badge().text, "❓ Question");
+    assert.equal(win.timers.pending.size, 0);
+    win.timers.advance(600_000);
+    assert.equal(badge().text, "❓ Question");
+    win.emitActivity("session.tool.success", SESSION_A, { id: "call-a" });
+    assert.equal(badge().text, "❓ Question");
+    assert.equal(win.timers.pending.size, 0);
+
+    win.emitSessionChanged({ ...SESSION_A, status: "busy", busy: true });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool", "the still-active second call survives the wait");
+    assert.equal(win.timers.pending.size, 1);
+    win.emitActivity("session.tool.failed", SESSION_A, { id: "call-b" });
+    assert.equal(badge().text, "🤖 Working");
+
+    win.emitSessionChanged({ ...SESSION_A, status: "waiting-permission", busy: true });
+    assert.equal(badge().text, "⏸️ Permission");
+    assert.equal(win.timers.pending.size, 0);
+    win.emitActivity("session.tool.called", SESSION_A, { id: "call-during-wait" });
+    assert.equal(badge().text, "⏸️ Permission");
+    assert.equal(win.timers.pending.size, 0);
+    win.emitSessionChanged({ ...SESSION_A, status: "busy", busy: true });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool");
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(119_999);
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool");
+    win.timers.advance(1);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    assert.equal(win.timers.pending.size, 0);
+});
+
+test("a due timer does not overwrite waiting statuses changed before their notification", () => {
+    for (const [status, text] of [["waiting-question", "❓ Question"], ["waiting-permission", "⏸️ Permission"]]) {
+        const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+        win.emitActivity("session.tool.called", SESSION_A, { id: "call-1" });
+        win.timers.advance(120_000); // the first wake sees the event and arms the next interval
+        assert.equal(win.renderSlot("session-status").props.text, "🤖 Working · 🔧 Tool");
+        win.timers.advance(119_999);
+        win.state.routed = { ...SESSION_A, status, busy: true };
+        win.timers.advance(1);
+        assert.equal(win.renderSlot("session-status").props.text, text);
+        assert.equal(win.timers.pending.size, 0);
+        win.timers.advance(600_000);
+        assert.equal(win.renderSlot("session-status").props.text, text);
+        assert.equal(win.timers.pending.size, 0);
+
+        win.state.routed = { ...SESSION_A, status: "busy", busy: true };
+        win.emitSessionChanged({ ...SESSION_A, status: "busy", busy: true });
+        assert.equal(win.renderSlot("session-status").props.text, "🤖 Working · 🔧 Tool");
+        assert.equal(win.timers.pending.size, 1);
+    }
+});
+
+test("matching step end and failure clear an active phase", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.emitActivity("session.text.started", SESSION_A, { assistantMessageID: "old", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    win.emitActivity("session.step.ended", SESSION_A, { assistantMessageID: "old" });
+    assert.equal(badge().text, "🤖 Working");
+    win.emitActivity("session.tool.called", SESSION_A, { id: "call-old" });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool");
+    win.emitActivity("session.step.failed", SESSION_A, { assistantMessageID: "old" });
+    assert.equal(badge().text, "🤖 Working");
+});
+
+test("tool input preparation resets quiet time without showing Tool", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.timers.advance(120_000);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    win.state.now = new Date(2026, 11, 21, 18, 3, 5).getTime();
+    win.emitActivity("session.tool.input.started", SESSION_A, { id: "call-1", name: "shell" });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(win.timers.scheduled(), 2);
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(119_999);
+    assert.equal(badge().text, "🤖 Working");
+    win.timers.advance(1);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    assert.match(badge().help, /Last observed at 21 Dec 18:03:05/);
+    assert.equal(win.timers.pending.size, 0);
+});
+
+test("one quiet interval warns, stops the timer and recovers on tool activity without requests", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const badge = () => win.renderSlot("session-status").props;
+    const signal = win.calls.signals[0];
+    win.timers.advance(119_999);
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 0);
+
+    // Changes to the wall clock do not shorten or extend the host timer interval.
+    win.state.now -= 60 * 60 * 1000;
+    win.timers.advance(1);
+    assert.equal(badge().text, "🦥 No activity · 2m+");
+    assert.match(badge().help, /Monitoring since 21 Dec 18:01:05/);
+    assert.equal(signal.Version(), 1);
+    assert.equal(win.timers.pending.size, 0);
+
+    win.timers.advance(600_000);
+    assert.equal(win.timers.scheduled(), 1);
+    assert.equal(signal.Version(), 1);
+    win.emitActivity("session.tool.progress", SESSION_A, { id: "call-1" });
+    assert.equal(badge().text, "🤖 Working · 🔧 Tool");
+    assert.equal(signal.Version(), 2);
+    assert.equal(win.timers.pending.size, 1);
+    win.emitActivity("session.tool.success", SESSION_A, { id: "call-1" });
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(signal.Version(), 3);
+    assert.deepEqual(win.calls.requests, []);
+    assert.deepEqual(win.calls.commands, []);
+    assert.deepEqual(win.calls.composerSetText, []);
+});
+
+test("text near the deadline postpones silence without a timer or redraw per token", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    const workingBadge = win.renderSlot("session-status");
+    const signal = win.calls.signals[0];
+    const [firstCheck] = win.timers.pending.values();
+    win.timers.advance(119_999);
+    win.state.now = new Date(2026, 11, 21, 18, 3, 5).getTime();
+    for (let index = 0; index < 20; index += 1) win.emitActivity("session.text.delta");
+    assert.equal(win.timers.scheduled(), 1);
+    assert.equal(signal.Version(), 1, "the first delta changes Working to Writing; later deltas do not redraw");
+    const writingBadge = win.renderSlot("session-status");
+    assert.equal(writingBadge.props.text, "🤖 Working · ✍️ Writing");
+    assert.equal(win.renderSlot("session-status"), writingBadge);
+    assert.notEqual(writingBadge, workingBadge);
+
+    win.state.now += 60 * 60 * 1000;
+    win.timers.advance(1);
+    win.emitActivity("session.text.delta.fake");
+    win.emitActivity("session.tool.progress", SESSION_OTHER, { id: "call-other" });
+    assert.equal(win.renderSlot("session-status"), writingBadge);
+    assert.equal(win.timers.scheduled(), 2);
+    const successor = [...win.timers.pending];
+    firstCheck.callback();
+    assert.deepEqual([...win.timers.pending], successor);
+    assert.equal(win.timers.scheduled(), 2);
+    win.timers.advance(120_000);
+    const { text, help } = win.renderSlot("session-status").props;
+    assert.equal(text, "🦥 No activity · 2m+");
+    assert.match(help, /Last observed at 21 Dec 18:03:05/);
+    assert.equal(win.timers.pending.size, 0);
+});
+
+test("a same-ID server switch replaces the watch before a stale callback or old-server event", () => {
+    const local = { ...SESSION_A, status: "busy" };
+    const remote = { ...local, serverId: "remote" };
+    const win = createEnvironment().addWindow({ routed: local });
+    assert.equal(win.timers.pending.size, 1);
+    const [oldTimer] = win.timers.pending.values();
+    win.timers.advance(119_999);
+    win.state.routed = remote;
+    win.setRoute({ ...ROUTE_A, server: "remote" });
+    assert.equal(win.timers.scheduled(), 2);
+    assert.equal(win.timers.pending.size, 1);
+    const [replacement] = win.timers.pending.values();
+    assert.notEqual(replacement, oldTimer);
+    oldTimer.callback();
+    win.emitActivity("session.text.delta", local);
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(120_000);
+    assert.match(win.renderSlot("session-status").props.help, /Monitoring since/);
+});
+
+test("a fresh execution on the same busy route gets a full interval and disposal retires its timer", () => {
+    const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+    assert.equal(win.renderSlot("session-status").props.text, "🤖 Working");
+    win.timers.advance(119_999);
+    win.emitActivity("session.execution.started");
+    assert.equal(win.timers.scheduled(), 2);
+    win.timers.advance(1);
+    assert.equal(win.timers.scheduled(), 2);
+    win.timers.advance(119_998);
+    assert.equal(win.renderSlot("session-status").props.text, "🤖 Working");
+    win.timers.advance(1);
+    assert.match(win.renderSlot("session-status").props.help, /Last observed at/);
+
+    win.emitActivity("session.tool.progress");
+    const [retired] = win.timers.pending.values();
+    win.dispose();
+    retired.callback();
+    win.emitActivity("session.text.delta");
+    assert.equal(win.timers.pending.size, 0);
+});
+
+test("late activity respects waiting, error, idle and missing routes before their notifications", () => {
+    const expected = [
+        ["waiting-question", "❓ Question"],
+        ["waiting-permission", "⏸️ Permission"],
+        ["error", "⚠️ Error"],
+        ["idle", "◾ Idle"],
+        [null, null],
+    ];
+    for (const [status, text] of expected) {
+        const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
+        win.state.routed = status ? { ...SESSION_A, status } : null;
+        win.emitActivity("session.tool.success", SESSION_A);
+        assert.equal(win.renderSlot("session-status")?.props.text ?? null, text);
+        assert.equal(win.timers.pending.size, 0);
+        assert.equal(win.calls.signals[0].Version(), 1);
+    }
 });
 
 // ---------------------------------------------------------------------------------------
@@ -1383,6 +1997,7 @@ test("Open File and Review Changes run the built-in session commands and explain
     assert.ok(noSession.calls.toasts.every((toast) => /no active session/.test(toast.message)));
 });
 
+
 // ---------------------------------------------------------------------------------------
 // Project folders, session-row folders, configured utilities and path actions
 // ---------------------------------------------------------------------------------------
@@ -1434,6 +2049,8 @@ test("session-row utilities open the clicked session workspace, not the routed o
     assert.ok(win.calls.runAsync.every((call) => JSON.parse(call.env.OPENCODE_A_LA_CARTE_ARGS).includes("D:\\projects\\O'Brien")));
     assert.deepEqual(win.calls.toasts, []);
 });
+
+
 
 test("the same session id on two servers is ambiguous and never launches the local version", async () => {
     const env = createEnvironment({

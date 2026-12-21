@@ -42,17 +42,26 @@ The plugin marks each session visited in the current plugin run through OpenCode
 
 ### Session status badge
 
-The window's titlebar (`titlebar.end`) shows the routed session's live state, so a waiting or stopped agent stays visible even when its thinking blocks are collapsed. It reads the public `Sessions.Routed().status` field and updates through `Sessions.Changed` and `Sessions.RoutedChanged`; sessions without `status` fall back to `busy` → Working, otherwise Idle. The badge is display-only English + emoji, needs no extra capability, and is hidden when no session is routed (Home, Draft, Settings, Automations).
+The window's titlebar (`titlebar.end`) shows the routed session's live state, so a waiting or stopped agent stays visible even when its thinking blocks are collapsed. It reads the public `Sessions.Routed().status` field and updates through `Sessions.Changed`, `Sessions.RoutedChanged` and routed event/prompt observations; sessions without `status` fall back to `busy` → Working, otherwise Idle. The badge is display-only English + emoji, needs no extra capability, and is hidden when no session is routed (Home, Draft, Settings, Automations).
 
-| Badge | `Session.status` | Meaning |
+Desktop can briefly report `idle` while a just-submitted prompt or streamed work has not yet flipped its session flag. In that case matching current activity events or a prompt submitted from this window keep the observed phase (or `🤖 Working`) visible instead of `◾ Idle`. Waiting-for-permission/question and error statuses always win. Closing tail events alone do not turn `Idle` into Working or erase an observed execution. If a prompt submission was never confirmed by an execution event and the host still reports `Idle`, it expires back to `Idle` at the quiet check. Otherwise an execution end event or `session.idle` settles the observation back to the host status.
+
+| Badge | Typical `Session.status` | Meaning |
 |---|---|---|
-| `⏳ Working` | `busy` | A turn is running |
+| `🤖 Working` | `busy` | A turn is running, with no more specific phase observed yet |
+| `🤖 Working · 🧠 Thinking` | `busy` | A reasoning stream is active for the routed session |
+| `🤖 Working · ✍️ Writing` | `busy` | A reply text stream is active for the routed session |
+| `🤖 Working · 🔧 Tool` | `busy` | A tool call is active for the routed session |
+| `🤖 Working · 🔁 Retrying` | `busy` | The session scheduled a retry after a failed attempt |
+| `🦥 No activity · 2m+` | `busy` | No new activity was observed during a full two-minute check interval |
 | `⏸️ Permission` | `waiting-permission` | The agent is waiting for a permission decision |
 | `❓ Question` | `waiting-question` | The agent is waiting for an answer |
 | `⚠️ Error` | `error` | The session's last turn failed |
 | `◾ Idle` | `idle` | No turn is running |
 
-The state is deliberately coarse: it does not show the current thought, tool or command. The temporary Plugin UI Lab markers were removed.
+While the routed session is `busy` (or observed active over a stale `idle`), the badge follows its latest observed phase from Desktop events: an active reasoning part → `🤖 Working · 🧠 Thinking`, an active reply text part → `🤖 Working · ✍️ Writing`, an active tool call (`called` or `progress`) → `🤖 Working · 🔧 Tool`, and a scheduled retry → `🤖 Working · 🔁 Retrying`. Preparing tool input is observed as activity but does not enter `Tool` by itself. End events clear only the matching observed part or call; an ordinal-less end follows Desktop's tail-part rule and does not close a sibling after that tail has ended. A new step or execution resets the previous phase. Active tools win over writing and thinking, and any active work wins over retrying. Unknown or untracked phases stay `🤖 Working`; the plugin never parses reply text to guess a phase, and it does not display the tool's name.
+
+Waiting-question and waiting-permission pause the quiet timer but preserve observed active calls/parts for the same routed session, so returning to `busy` restores the phase (for example `🤖 Working · 🔧 Tool`) instead of losing it. The quiet badge's tooltip shows the last observed activity in local time, or when monitoring began if no event was seen. The plugin listens to Desktop events for the routed session, such as streamed output, reasoning, tool progress, step boundaries, retries, execution ends and idle, plus prompt submissions from this window. One local check runs at most every two minutes while needed, so under normal scheduling the warning appears roughly two to four minutes after the last activity. The timer stops once the warning is shown or the session waits/errors/ends; the next matching activity immediately replaces the warning with the current phase (for example `🤖 Working`, `🤖 Working · ✍️ Writing` or `🤖 Working · 🔧 Tool`). There are no server polls, prompts or model requests. A quiet model or tool may still be running. Switching sessions starts a new observation.
 
 ### Timeline message menu
 

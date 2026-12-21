@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The titlebar shows `🦥 No activity · 2m+` after a quiet check interval and restores the current activity phase on the next observed event. While busy it shows `🤖 Working`, or `🤖 Working · 🧠 Thinking`, `🤖 Working · ✍️ Writing`, `🤖 Working · 🔧 Tool` or `🤖 Working · 🔁 Retrying` when that phase is observed. Observed activity or a submitted prompt also overrides a stale `idle` status until the execution ends, waiting statuses preserve live phases, and ordinal-less part ends follow Desktop's tail rule. The timer stops while the warning is shown; there are no model requests or server polls.
+
 ## 1.0.0 — 2026-12-21
 
 - Initial public project under `MagicOpenCode/opencode-a-la-carte` (formerly local plugin `menu-extras`).

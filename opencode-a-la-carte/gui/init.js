@@ -655,42 +655,363 @@ module.exports = plugin.defineWindow((ctx) => {
     // ---------------------------------------------------------------------------------
     // Session status badge in the titlebar
     // ---------------------------------------------------------------------------------
-    // OpenCode 2.6.6 reports the routed session's detailed state through Session.status:
-    // busy, waiting-permission, waiting-question, error or idle. Show it where a running
-    // turn's collapsed thinking block cannot, especially while the agent waits for input
-    // or is stopped. The state is deliberately coarse: it does not expose the current
-    // thought, tool or command. Older sessions without `status` fall back to `busy`.
-    // The badge is display-only English + emoji and adds no capability.
+    // Session.status stays authoritative. The quiet warning only measures a lack of
+    // observed events; a command or model may still be working without emitting updates.
+    const QUIET_CHECK_MS = 120_000;
     const SESSION_STATUS_BADGES = {
-        busy: { text: "⏳ Working", help: "The agent is working", variant: "accent" },
+        busy: { text: "🤖 Working", help: "The agent is working", variant: "accent" },
         "waiting-permission": { text: "⏸️ Permission", help: "Waiting for permission", variant: "warning" },
         "waiting-question": { text: "❓ Question", help: "Waiting for your answer", variant: "warning" },
         error: { text: "⚠️ Error", help: "The last turn failed", variant: "danger" },
         idle: { text: "◾ Idle", help: "No turn is running", variant: "neutral" },
     };
+    // Shared badge objects keep repeated deltas in the same phase from changing the memo.
+    const ACTIVITY_PHASE_BADGES = {
+        thinking: { text: "🤖 Working · 🧠 Thinking", help: "The agent is thinking", variant: "accent" },
+        writing: { text: "🤖 Working · ✍️ Writing", help: "The agent is writing a reply", variant: "accent" },
+        tool: { text: "🤖 Working · 🔧 Tool", help: "A tool call is active", variant: "accent" },
+        retrying: { text: "🤖 Working · 🔁 Retrying", help: "The agent scheduled a retry", variant: "accent" },
+    };
+    const ACTIVITY_EVENT_PREFIXES = [
+        "session.execution.", "session.step.started", "session.step.ended", "session.step.failed",
+        "session.retry.scheduled", "session.idle", "session.text.", "session.reasoning.", "session.tool.",
+    ];
+    // Exact event types are reconciled against the routed session; unknown events are ignored.
+    const ACTIVITY_EVENT_TYPES = new Set([
+        "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
+        "session.step.started", "session.step.ended", "session.step.failed",
+        "session.retry.scheduled", "session.idle",
+        "session.text.started", "session.text.delta", "session.text.ended",
+        "session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended",
+        "session.tool.input.started", "session.tool.called", "session.tool.progress", "session.tool.success", "session.tool.failed",
+    ]);
+    // Closing events alone must not turn an authoritative Idle into Working when a late tail arrives.
+    const ACTIVITY_END_EVENT_TYPES = new Set([
+        "session.text.ended", "session.reasoning.ended", "session.tool.success", "session.tool.failed",
+        "session.step.ended", "session.step.failed", "session.execution.succeeded", "session.execution.failed",
+        "session.execution.interrupted", "session.idle",
+    ]);
 
     function normalizedSessionStatus(session) {
         if (typeof session.status === "string" && Object.prototype.hasOwnProperty.call(SESSION_STATUS_BADGES, session.status)) return session.status;
         return session.busy ? "busy" : "idle";
     }
 
-    function routedSessionStatus() {
-        const session = Sessions.Routed();
-        return session ? normalizedSessionStatus(session) : "";
+    function isTerminalActivityEvent(type) {
+        return type === "session.execution.succeeded" || type === "session.execution.failed" ||
+            type === "session.execution.interrupted" || type === "session.idle";
     }
 
-    // Redraw only when the visible state (including "no routed session") changes, not on
-    // every unrelated session update such as streaming token counts.
-    const sessionStatusChanged = ctx.CreateSignal();
-    let lastSessionStatus = routedSessionStatus();
-    function syncSessionStatus() {
-        const nextStatus = routedSessionStatus();
-        if (nextStatus === lastSessionStatus) return;
-        lastSessionStatus = nextStatus;
-        sessionStatusChanged.Fire();
+    function startsObservedActivity(type) {
+        return ACTIVITY_EVENT_TYPES.has(type) && !ACTIVITY_END_EVENT_TYPES.has(type);
     }
-    Sessions.Changed.Connect(syncSessionStatus);
-    Sessions.RoutedChanged.Connect(syncSessionStatus);
+
+    function newActivityPartSet() {
+        return { active: new Map(), tail: new Map() };
+    }
+
+    function newActivityPhase() {
+        return { reasoning: newActivityPartSet(), writing: newActivityPartSet(), tools: new Set(), retrying: false };
+    }
+
+    function resetActivityPhase(phase) {
+        phase.reasoning.active.clear();
+        phase.reasoning.tail.clear();
+        phase.writing.active.clear();
+        phase.writing.tail.clear();
+        phase.retrying = false;
+        phase.tools.clear();
+    }
+
+    function partIdentity(data) {
+        const message = typeof data.assistantMessageID === "string" ? data.assistantMessageID : "";
+        const ordinal = Number.isInteger(data.ordinal) ? data.ordinal : null;
+        return { message, ordinal, key: `${message}\u0000${ordinal === null ? "" : ordinal}` };
+    }
+
+    function startActivityPart(parts, data) {
+        const { message, ordinal, key } = partIdentity(data);
+        const active = parts.active;
+        if (active.has(key)) return;
+        if (ordinal === null) {
+            if (message) {
+                // A delta without an ordinal belongs to an existing part with the same message.
+                if ([...active.values()].some((part) => part.message === message)) return;
+                if (active.size === 1 && active.has("\u0000")) active.delete("\u0000");
+            } else if (active.size > 0) {
+                // An unidentified delta adds activity but cannot claim another part's phase.
+                return;
+            }
+            active.set(key, { message, ordinal });
+            return;
+        }
+        // Upgrade a tentative no-ordinal observation instead of keeping two entries for one part.
+        active.delete(`${message}\u0000`);
+        if (active.size === 1 && active.has("\u0000")) active.delete("\u0000");
+        active.set(key, { message, ordinal });
+        const previousTail = parts.tail.get(message);
+        if (previousTail === undefined || ordinal > previousTail) parts.tail.set(message, ordinal);
+    }
+
+    function endActivityPart(parts, data) {
+        const { message, ordinal, key } = partIdentity(data);
+        const active = parts.active;
+        if (ordinal !== null) {
+            if (active.delete(key)) return;
+            if (active.delete(`${message}\u0000`)) return;
+            if (active.size === 1 && active.has("\u0000")) active.delete("\u0000");
+            return;
+        }
+        if (active.delete(`${message}\u0000`)) return;
+        // Desktop resolves an omitted ordinal to the last observed tail part. Once that tail
+        // has ended, an ordinal-less end is a no-op; it never falls back to a sibling.
+        if (message) {
+            if (parts.tail.has(message)) active.delete(`${message}\u0000${parts.tail.get(message)}`);
+            return;
+        }
+        let tailMessage = null;
+        let tailOrdinal = -Infinity;
+        for (const [candidate, order] of parts.tail) {
+            if (order > tailOrdinal) {
+                tailMessage = candidate;
+                tailOrdinal = order;
+            }
+        }
+        if (tailMessage !== null) active.delete(`${tailMessage}\u0000${tailOrdinal}`);
+    }
+
+    function updateActivityPhase(phase, event) {
+        const type = event.type;
+        const data = event.data || {};
+        if (type === "session.execution.started" || type === "session.step.started" ||
+            type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted" ||
+            type === "session.step.ended" || type === "session.step.failed" || type === "session.idle") {
+            resetActivityPhase(phase);
+        } else if (type === "session.retry.scheduled") {
+            resetActivityPhase(phase);
+            phase.retrying = true;
+        } else if (type === "session.text.started" || type === "session.text.delta") {
+            phase.retrying = false;
+            startActivityPart(phase.writing, data);
+        } else if (type === "session.text.ended") {
+            endActivityPart(phase.writing, data);
+        } else if (type === "session.reasoning.started" || type === "session.reasoning.delta") {
+            phase.retrying = false;
+            startActivityPart(phase.reasoning, data);
+        } else if (type === "session.reasoning.ended") {
+            endActivityPart(phase.reasoning, data);
+        } else if (type === "session.tool.called" || type === "session.tool.progress") {
+            // Input preparation is activity, but only a called or progressing tool is active.
+            phase.tools.add(typeof data.id === "string" && data.id ? data.id : "");
+            phase.retrying = false;
+        } else if (type === "session.tool.success" || type === "session.tool.failed") {
+            if (typeof data.id === "string" && data.id) phase.tools.delete(data.id);
+            else phase.tools.clear();
+        }
+    }
+
+    function hasActivePhase(phase) {
+        return phase.tools.size > 0 || phase.writing.active.size > 0 || phase.reasoning.active.size > 0 || phase.retrying;
+    }
+
+    function activityPhaseBadge(phase) {
+        if (phase.tools.size > 0) return ACTIVITY_PHASE_BADGES.tool;
+        if (phase.writing.active.size > 0) return ACTIVITY_PHASE_BADGES.writing;
+        if (phase.reasoning.active.size > 0) return ACTIVITY_PHASE_BADGES.thinking;
+        if (phase.retrying) return ACTIVITY_PHASE_BADGES.retrying;
+        return SESSION_STATUS_BADGES.busy;
+    }
+
+    const sessionStatusChanged = ctx.CreateSignal();
+    let visibleStatus;
+    let activityWatch = null;
+    let activityDisposed = false;
+
+    function showSessionStatus(badge) {
+        const previous = visibleStatus;
+        visibleStatus = badge;
+        if (previous !== undefined && previous !== badge) sessionStatusChanged.Fire();
+    }
+
+    function clearActivityTimer(watch) {
+        if (watch.timer !== null) {
+            clearTimeout(watch.timer);
+            watch.timer = null;
+        }
+    }
+
+    function stopActivityWatch() {
+        const previous = activityWatch;
+        activityWatch = null;
+        if (previous) clearActivityTimer(previous);
+    }
+
+    function watchForSession(session, reset) {
+        if (reset || activityWatch?.id !== session.id || activityWatch.serverId !== session.serverId) {
+            stopActivityWatch();
+            activityWatch = {
+                id: session.id, serverId: session.serverId, startedAt: System.Now(),
+                lastActivityAt: null, revision: 0, timer: null, warning: null,
+                phase: newActivityPhase(), observedActive: false, confirmedActive: false, provisionalExpired: false,
+            };
+        }
+        return activityWatch;
+    }
+
+    function recordActivity(watch, event) {
+        updateActivityPhase(watch.phase, event);
+        if (isTerminalActivityEvent(event.type)) {
+            watch.observedActive = false;
+            watch.confirmedActive = false;
+            watch.provisionalExpired = false;
+            watch.warning = null;
+            clearActivityTimer(watch);
+            return;
+        }
+        if (startsObservedActivity(event.type)) {
+            watch.observedActive = true;
+            watch.confirmedActive = true;
+            watch.provisionalExpired = false;
+        }
+        watch.lastActivityAt = System.Now();
+        watch.revision += 1;
+        watch.warning = null;
+    }
+
+    function armQuietCheck(watch) {
+        const revision = watch.revision;
+        const timer = setTimeout(() => {
+            if (activityWatch !== watch || watch.timer !== timer) return;
+            try {
+                // A status or route change may already be visible before its signal arrives.
+                syncSessionStatus();
+                // Reconciliation may have paused this watch for a waiting status: the
+                // callback is now retired and must neither warn nor rearm a timer.
+                if (activityWatch !== watch || watch.timer !== timer || watch.revision !== revision) return;
+                const routedNow = Sessions.Routed();
+                if (routedNow && normalizedSessionStatus(routedNow) === "idle" && !watch.confirmedActive) {
+                    // A local submission the server never confirmed expires back to Idle at the quiet check.
+                    stopActivityWatch();
+                    showSessionStatus(SESSION_STATUS_BADGES.idle);
+                    return;
+                }
+                const time = formatBadgeTime(watch.lastActivityAt ?? watch.startedAt);
+                const detail = watch.lastActivityAt === null ? "Monitoring since" : "Last observed at";
+                if (!watch.confirmedActive) watch.provisionalExpired = true;
+                watch.warning = { text: "🦥 No activity · 2m+", help: `${detail} ${time}`, variant: "warning" };
+                showSessionStatus(watch.warning);
+            } finally {
+                if (activityWatch === watch && watch.timer === timer) {
+                    watch.timer = null;
+                    if (watch.warning === null) armQuietCheck(watch);
+                }
+            }
+        }, QUIET_CHECK_MS);
+        watch.timer = timer;
+    }
+
+    function notePromptSubmitted(submitted) {
+        if (activityDisposed) return;
+        const session = Sessions.Routed();
+        if (!session || !submitted || submitted.sessionId !== session.id) return;
+        const status = normalizedSessionStatus(session);
+        if (status === "waiting-permission" || status === "waiting-question" || status === "error") return;
+        const watch = watchForSession(session, false);
+        if (status === "idle" && !watch.confirmedActive) {
+            // A fresh submission is provisional until a server activity event confirms it;
+            // never downgrade a live confirmed phase already observed on the same watch.
+            watch.observedActive = true;
+            watch.provisionalExpired = false;
+        }
+        watch.lastActivityAt = System.Now();
+        watch.revision += 1;
+        watch.warning = null;
+        if (watch.timer === null) armQuietCheck(watch);
+        showSessionStatus(activityPhaseBadge(watch.phase));
+    }
+
+    function syncSessionStatus(event) {
+        if (activityDisposed) return;
+        const session = Sessions.Routed();
+        if (!session) {
+            stopActivityWatch();
+            showSessionStatus(null);
+            return;
+        }
+        const status = normalizedSessionStatus(session);
+        const matches = Boolean(event && event.serverId === session.serverId && event.data?.sessionID === session.id);
+        if (status === "waiting-permission" || status === "waiting-question") {
+            // Waiting pauses the quiet timer, but keeps observed phase state for this session.
+            const watch = watchForSession(session, matches && event.type === "session.execution.started");
+            clearActivityTimer(watch);
+            watch.warning = null;
+            if (matches) recordActivity(watch, event);
+            showSessionStatus(SESSION_STATUS_BADGES[status]);
+            return;
+        }
+        if (status === "error") {
+            stopActivityWatch();
+            showSessionStatus(SESSION_STATUS_BADGES.error);
+            return;
+        }
+        if (status === "idle") {
+            if (matches && isTerminalActivityEvent(event.type)) {
+                stopActivityWatch();
+                showSessionStatus(SESSION_STATUS_BADGES.idle);
+                return;
+            }
+            const sameWatch = activityWatch?.id === session.id && activityWatch.serverId === session.serverId && activityWatch.observedActive;
+            if (matches && startsObservedActivity(event.type)) {
+                // Host status can lag the first prompt/execution event. Observed work wins over
+                // stale Idle until a terminal event explicitly settles this watch.
+                const watch = watchForSession(session, event.type === "session.execution.started");
+                recordActivity(watch, event);
+                if (watch.timer === null && watch.warning === null) armQuietCheck(watch);
+                showSessionStatus(watch.warning ?? activityPhaseBadge(watch.phase));
+                return;
+            }
+            if (sameWatch) {
+                const watch = activityWatch;
+                if (!watch.confirmedActive && watch.provisionalExpired) {
+                    // Provisional work whose quiet check already fired expires when Idle returns;
+                    // closing events under Busy must not erase this expiry evidence.
+                    stopActivityWatch();
+                    showSessionStatus(SESSION_STATUS_BADGES.idle);
+                    return;
+                }
+                if (matches && ACTIVITY_EVENT_TYPES.has(event.type)) recordActivity(watch, event);
+                if (watch.timer === null && watch.warning === null) armQuietCheck(watch);
+                showSessionStatus(watch.warning ?? activityPhaseBadge(watch.phase));
+                return;
+            }
+            stopActivityWatch();
+            showSessionStatus(SESSION_STATUS_BADGES.idle);
+            return;
+        }
+
+        // Authoritative status busy.
+        const watch = watchForSession(session, matches && event.type === "session.execution.started");
+        if (matches) recordActivity(watch, event);
+        else if (hasActivePhase(watch.phase)) watch.observedActive = true;
+        if (watch.timer === null && watch.warning === null) armQuietCheck(watch);
+        showSessionStatus(watch.warning ?? activityPhaseBadge(watch.phase));
+    }
+
+    const refreshSessionStatus = () => syncSessionStatus();
+    Sessions.Changed.Connect(refreshSessionStatus);
+    Sessions.RoutedChanged.Connect(refreshSessionStatus);
+    App.RouteChanged.Connect(refreshSessionStatus);
+    Composer.Submitted.Connect(notePromptSubmitted);
+    ctx.Disposing.Connect(() => {
+        activityDisposed = true;
+        stopActivityWatch();
+    });
+    for (const prefix of ACTIVITY_EVENT_PREFIXES) {
+        Server.OnEvent(prefix).Connect((event) => {
+            if (ACTIVITY_EVENT_TYPES.has(event.type)) syncSessionStatus(event);
+        });
+    }
+    refreshSessionStatus();
 
     ctx.AddSlot({
         id: "session-status",
@@ -698,10 +1019,8 @@ module.exports = plugin.defineWindow((ctx) => {
         order: 0,
         render: (view) =>
             view.Memo("session-status", sessionStatusChanged.Version(), () => {
-                const session = Sessions.Routed();
-                if (!session) return null;
-                const badge = SESSION_STATUS_BADGES[normalizedSessionStatus(session)];
-                return ui.badge({ key: "session-status-badge", text: badge.text, help: badge.help, variant: badge.variant });
+                if (!visibleStatus) return null;
+                return ui.badge({ key: "session-status-badge", ...visibleStatus });
             }),
     });
 

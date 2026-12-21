@@ -15,8 +15,8 @@
 export default [
   {
     // Plugin files use CommonJS (`require` / `module.exports`) because OpenCode loads
-    // them through a require-style module loader (Psychoscript in Desktop). Only those
-    // two globals exist by default there.
+    // them through a require-style module loader (Psychoscript in Desktop). Timers and
+    // task scheduling are provided by the Desktop host.
     files: ["gui/**/*.js"],
     languageOptions: {
       ecmaVersion: 2026,
@@ -25,6 +25,8 @@ export default [
         require: "readonly",
         module: "readonly",
         task: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
       },
     },
     // Report comments that disable a rule when the disable is no longer needed, so stale
