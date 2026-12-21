@@ -670,7 +670,7 @@ module.exports = plugin.defineWindow((ctx) => {
     };
 
     function normalizedSessionStatus(session) {
-        if (typeof session.status === "string" && Object.hasOwn(SESSION_STATUS_BADGES, session.status)) return session.status;
+        if (typeof session.status === "string" && Object.prototype.hasOwnProperty.call(SESSION_STATUS_BADGES, session.status)) return session.status;
         return session.busy ? "busy" : "idle";
     }
 
