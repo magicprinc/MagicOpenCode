@@ -201,8 +201,12 @@ class ExampleTests(unittest.IsolatedAsyncioTestCase):
     async def test_powershell_consumer_summarizes_actual_blob_get_and_post(self):
         example = code_block("skills/browserkit/SKILL.md", "powershell")
         har = self.tmp / "blob.har"
+        script = example.replace(
+            "$py = 'C:/Z/py/.venv/Scripts/python.exe'",
+            f"$py = '{Path(sys.executable).as_posix()}'",
+        )
         script = self.substitute(
-            example,
+            script,
             "$bk = 'C:/opt/node/MagicOpenCode/browser/src/python/browserkit.py'",
             f"$bk = '{self.kit.as_posix()}/browserkit.py'",
         )

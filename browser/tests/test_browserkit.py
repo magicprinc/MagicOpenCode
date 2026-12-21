@@ -3238,6 +3238,20 @@ class BrowserIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("$url = 'https://example.com'", example)
         self.assertIn("--duration 15", example)
+        example = (
+            example.replace(
+                "$py = 'C:/Z/py/.venv/Scripts/python.exe'",
+                f"$py = '{Path(sys.executable).as_posix()}'",
+            )
+            .replace(
+                "$bk = 'C:/opt/node/MagicOpenCode/browser/src/python/browserkit.py'",
+                f"$bk = '{(SOURCE / 'browserkit.py').as_posix()}'",
+            )
+            .replace(
+                "C:/opt/node/MagicOpenCode/browser/src/python/capture_tools.py",
+                (SOURCE / "capture_tools.py").as_posix(),
+            )
+        )
         for name, query, options, code, posts in [
             ("ok", "mode=post", "--click '#go' --expect-response /api/data", 0, 1),
             ("denied", "deny=403&mode=post", "--click '#go'", 1, 0),
@@ -3282,8 +3296,9 @@ class BrowserIntegrationTests(unittest.IsolatedAsyncioTestCase):
         kit = self.tmp / "kit"
         kit.mkdir()
         shutil.copyfile(SOURCE / "browserkit.py", kit / "browserkit.py")
-        self.assertIn(str(SOURCE), example)
-        script = example.replace(str(SOURCE), str(kit)).replace(
+        documented_source = r"C:\opt\node\MagicOpenCode\browser\src\python"
+        self.assertIn(documented_source, example)
+        script = example.replace(documented_source, str(kit)).replace(
             "duration_sec=10,", "duration_sec=1,"
         )
         for query, status, code, submitted in [
