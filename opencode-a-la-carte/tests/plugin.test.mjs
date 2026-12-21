@@ -1298,7 +1298,7 @@ test(
             );
             const weird = "A & B; 'quoted' \"double\" $env:PATH (x)";
             const args = ["-NoProfile", "-NonInteractive", "-File", recorder, "--flag", "{folder}", "--text", weird];
-            const entry = readUtilityConfig({ utilities: { "Recorder": "powershell.exe" } }).entries[0];
+            const entry = readUtilityConfig({ utilities: { "Recorder": "pwsh" } }).entries[0];
             const expanded = utilityArguments({ ...entry, args }, root);
             const result = spawnSync(
                 "pwsh",
@@ -1310,14 +1310,16 @@ test(
                         ...process.env,
                         OPENCODE_A_LA_CARTE_DIR: root,
                         OPENCODE_A_LA_CARTE_PRESET: "",
-                        OPENCODE_A_LA_CARTE_COMMAND: "powershell.exe",
+                        OPENCODE_A_LA_CARTE_COMMAND: "pwsh",
                         OPENCODE_A_LA_CARTE_ARGS: JSON.stringify(expanded),
                     },
                 },
             );
             assert.equal(result.status, 0, result.stderr);
             let recorded = null;
-            for (let i = 0; i < 40 && !recorded; i += 1) {
+            // CI's first cold start of a child PowerShell process can be slower than a warm
+            // developer machine, so allow up to 15 seconds for the independent recorder.
+            for (let i = 0; i < 300 && !recorded; i += 1) {
                 if (existsSync(output)) {
                     const text = readFileSync(output, "utf8").replace(/^\uFEFF/, "");
                     if (text.trim()) recorded = JSON.parse(text);
