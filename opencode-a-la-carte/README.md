@@ -25,9 +25,11 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It i
 | View | 🎛️ Experimental Tuning Panel | — | Runs `dev.knobs` if a future version allowlists it for plugins; otherwise inserts an English prompt into the active composer asking the agent to list the experimental options as a table and suggest changes. No keys are sent and no knob value is changed automatically |
 | View | 📄 Open File | — | Runs the built-in `file.browse` command for the routed session |
 | View | 🧾 Review Changes | — | Runs the built-in `review.open` command for the routed session |
+| View | 📊 Context & Cost | — | Opens OpenCode’s Context panel for the routed session |
 | Go | 🏠 Home | — | Opens Home |
 | Go | ⚡ Quick Open | `mod+o` | Runs Quick Open |
 | Go | configured utilities | — | Launches an external app in the current project folder; defaults are listed under [External utilities](#external-utilities) |
+| Go | 🖥️ Terminal | — | Opens the current project folder in the system terminal on macOS or Linux |
 | Go | 📂 Reveal Project Folder | — | Shows the current project folder in the system file manager |
 | Help | 📋 Copy Logs Path | — | Copies OpenCode's logs folder (`App.LogsDir()`) to the clipboard |
 | Help | 📂 Reveal OpenCode Logs | — | Shows OpenCode's logs folder in the system file manager |
@@ -38,7 +40,9 @@ Plugin menu labels have no trailing ellipsis. OpenCode 2.6.6 has no icon field f
 
 ### Current session badge
 
-The plugin marks each session visited in the current plugin run through OpenCode's public `Sessions.SetOwner` and its display-only badge. The active session shows a lightbulb and the time it became active; after you leave it, the badge changes to a square and the time you left, for example `Session title [💡 21 Dec 18:01:05]` then `Session title [◾ 21 Dec 18:05:27]`. Sessions not visited in this run have no badge. On Home, Draft, Automations and Settings routes there is no active session, so the last session becomes `◾` with the leave time. Times are local and formatted `d MMM HH:mm:ss` in English. **Edit → 🔖 Mark Session** (also in the Command Palette) opens a grouped selection dialog with 24 emoji marks across Priority, Status, Work and Personal groups (⭐, 🎯, 🔖, 📌, ❗, 🔥, ✅, 🏁, ⏳, ⚠️, 🚀, 🧠, 🛠️, 🐞, 🧪, 📚, 🔍, 🎨, 💰, 💬, 📝, 🧩, ❤️, 🗓️) and “Clear mark”; a marked session shows `[<emoji> <time>]`, keeps that emoji when you leave, and clears the special mark when you enter it again, restoring the normal 💡 then ◾ badges. The badge is display-only: it does not change the session's saved title, database row or history, adds no capability and disappears when the plugin stops or reloads. OpenCode 2.6.6 has no separate enter/exit session events, so the plugin synchronizes on startup and on every `App.RouteChanged`. The API keys ownership by session id only (not by server); this badge is rendered by the Sessions navigation sidebar and not by the native pinned-session area.
+The plugin marks sessions visited in the current plugin run through OpenCode's public `Sessions.SetOwner`. The active session shows a lightbulb and the time it became active; after you leave it, the badge changes to a square and the time you left, for example `Session title [💡 21 Dec 18:01:05]` then `Session title [◾ 21 Dec 18:05:27]`. IDs not yet visited or marked have no badge. On Home, Draft, Automations and Settings routes there is no active session, so the last session becomes `◾` with the leave time. Times are local and formatted `d MMM HH:mm:ss` in English.
+
+**🔖 Mark Session** is available in Edit, the Command Palette and the session right-click menu. The picker offers 24 emoji marks across Priority, Status, Work and Personal groups and a **Clear mark** option. A marked session shows `[<emoji> <time>]` and clears its special mark the next time you enter it. The badge is display-only and disappears when the plugin stops or reloads. OpenCode's ownership API keys every badge by session ID only: if the same ID exists on several servers, marking or visiting one row also shows that shared badge on the other row with the same ID. **Clear mark** removes the special emoji (restoring the normal visited badge when applicable), not badge state for just one row. The Sessions navigation sidebar renders these badges, but the native pinned-session area does not.
 
 ### Session status badge
 
@@ -69,15 +73,20 @@ The public `session.message` hook adds one item to a timeline message's action/c
 
 ### Session right-click menu
 
-The public `session.row` menu hook adds these entries to session rows (sidebar, tabs, Home and header). They act on the clicked session:
+The public `session.row` menu hook adds these entries to session rows (sidebar, tabs, Home and header). They act on the clicked session. OpenCode Desktop 2.6.6 builds its sidebar row menu without plugin `session.row` items and does not list them in the tab strip or header; it shows plugin `session.row` items on Home rows only. OpenCode Desktop 2.6.7 adds them to the sidebar, tab-strip, Home and header menus. On 2.6.6, use a Home row, **Edit → Copy Project Path**, or the Command Palette:
 
 | Item | What it does |
 |---|---|
 | Copy Session ID | Copies the clicked session's id |
-| Reveal Session Folder | Shows the clicked session's workspace folder in the file manager |
+| 📋 Copy Project Path | Copies the clicked session's canonical project folder |
+| 📂 Reveal Session Folder | Shows the clicked session's workspace folder in the file manager |
+| 🔖 Mark Session | Opens the emoji picker for the clicked session, including unvisited sessions; the mark is keyed by session ID, so every row with that ID shows it |
+| 🖥️ Terminal | Opens the clicked session's workspace folder in the system terminal on macOS or Linux |
 | configured utilities | Launches an external app in the clicked session's workspace folder; defaults to IntelliJ IDEA, Code (Visual Studio Code), Rebased and Windows Terminal |
 
-OpenCode 2.6.6 has no plugin hook for the project-group popup in the left sidebar, so that menu cannot be extended by a plugin.
+macOS opens Terminal.app. Linux uses `/usr/bin/xdg-terminal-exec` if installed; a missing launcher is reported as an error. Windows keeps the existing Windows Terminal utility in Go and in the session menu.
+
+OpenCode has no plugin hook for the project-group popup in the left sidebar, so that menu cannot be extended by a plugin.
 
 ## External utilities
 
@@ -150,7 +159,7 @@ Notes:
 ### Which folder is used?
 
 - **Edit → Copy Project Path and Go → utility / Reveal Project Folder:** the current project's folder. For a session, the plugin asks OpenCode for the project list (`GET /api/project`) and uses the canonical folder of the session's project. On Home or a draft page it uses the current folder shown by OpenCode. If there is no project folder, or it is on a remote server, the action shows an error and launches nothing.
-- **Session right-click → utility / Reveal Session Folder:** the clicked session's workspace folder. OpenCode gives the row hook only a session id, so the plugin checks every connected server; if the same id exists on more than one server, it refuses rather than choosing a local session by mistake.
+- **Session right-click → utility / Copy Project Path / Reveal Session Folder / Terminal:** the clicked session's workspace or project folder. OpenCode gives the row hook only a session id, so the plugin checks every connected server; if the same id exists on more than one server, folder actions refuse rather than choosing a session by mistake. **Mark Session** is different: it marks the shared ID, so every row with that ID receives the same display badge.
 - Remote sessions and remote projects are never mapped to a local path.
 
 ## Installation
@@ -206,19 +215,19 @@ opencode-desktop --plugin-dir <folder-containing-the-plugin>
 
 The manifest declares two capabilities:
 
-- **`process`** — used only by **Go and session-menu external utilities** (Windows only). A short-lived hidden `pwsh` helper resolves the chosen executable and starts it with the target folder as a separate argument and working directory. The helper validates that the folder exists before starting anything. Errors are shown as toasts; the helper exits after launching. The `Process` service is looked up lazily inside each action, so a denied capability shows a toast and does not break other menu entries.
+- **`process`** — used by external launchers in Go and on session rows. On Windows, a short-lived hidden `pwsh` helper validates the folder and starts the chosen utility. The macOS and Linux terminal actions start the system launcher with the target folder as its working directory. The `Process` service is looked up lazily, so a denied capability shows an error toast without breaking other menu entries.
 - **`embeds`** — required by OpenCode to look up the `Browser` service and the public `BrowserContract` used by **View → 🌐 Browser**. The action opens `https://google.com` through `BrowserContract.open` (its URL policy accepts `http(s)`, not `about:blank`); when the contract is pending it falls back to `Browser.OpenAsync` for the same URL. If OpenCode returns null for the fallback, the plugin respects that refusal: no `Ctrl+Alt+B` or other keys are synthesized, and a toast tells you to use the side panel's **+ → Browser**.
 
 The plugin no longer declares `terminal` or adds a **View → 💻 Terminal** item; use OpenCode's built-in terminal menu instead.
 
-No `network`, `workspace-write`, `server-write`, `secrets`, `clipboard-read`, `windows` or `shaders` capabilities are requested. The plugin reads OpenCode's plugin options and public APIs (route, sessions, projects), marks only the routed session's sidebar display with `Sessions.SetOwner`, copies text with `System.CopyText`, reveals folders with `System.Reveal`, and does not write files directly, make network requests, or collect telemetry. Menu clicks travel between the app and window halves through the in-process contract `opencode-a-la-carte`.
+No `network`, `workspace-write`, `server-write`, `secrets`, `clipboard-read`, `windows` or `shaders` capabilities are requested. The plugin reads OpenCode's plugin options and public APIs (route, sessions, projects), annotates sidebar rows with `Sessions.SetOwner`, copies text with `System.CopyText`, reveals folders with `System.Reveal`, and does not write files directly or collect telemetry. Project lookup uses OpenCode's server API when you click a folder action. Menu clicks travel between the app and window halves through the in-process contract `opencode-a-la-carte`.
 
 ## Known limits
 
 - OpenCode 2.6.6 does not expose `dev.knobs` or `browser.open` to unprivileged plugins, and its app half cannot read the clicked window's route (`App.Route()` throws there). **🌐 Browser** uses the public `BrowserContract.open` for `https://google.com` (or `Browser.OpenAsync` if the contract is pending), and otherwise tells you to use **+ → Browser**; no keys are synthesized for Browser. **🎛️ Experimental Tuning Panel** runs `dev.knobs` when allowed and otherwise inserts an English prompt into the active composer for the agent; it sends no keys and never changes a knob value.
 - OpenCode's shared menu callback has no window argument. Each window half tracks `ctx.FocusChanged`, waits one deferred host event batch so pending focus signals are applied, and only the focused window acts; a shared in-memory claim makes the click run at most once. Initial focus is treated as **unknown** because OpenCode does not emit a signal for the value already present when a plugin half starts. A single-window instance can act immediately; with several windows, an unfocused or unknown-focus window never acts. After enabling or reloading in a multi-window session, clicks are skipped until that window receives a focus change (switch to it or refocus); this prevents a background half from claiming foreground clicks. If a losing window receives its `false` focus signal only in a later event batch than the click, the stale `true` value can still misroute the click; the public API exposes no window id, so this residual timing risk is documented rather than hidden. The two-window Desktop smoke covered foregrounded windows; unknown initial focus and the background-reload ordering are covered by unit tests.
 - `Code` means **Microsoft Visual Studio Code**. It is opened directly on the project or session folder. Visual Studio Code is not bundled; if `Code.exe` is not found, the toast says so.
-- External utilities are Windows-only in this release. Configuring a utility requires editing OpenCode's own configuration and reloading the plugin; there is no settings page for utilities.
+- Configurable external utilities are Windows-only. Configuring a utility requires editing OpenCode's own configuration and reloading the plugin; there is no settings page for utilities.
 
 ## How it works
 

@@ -115,15 +115,15 @@ module.exports = plugin.defineWindow((ctx) => {
     // The routed session gets "💡 <time became active>"; when left it changes to
     // "◾ <time left>" and stays marked for this plugin run. A session marked with a chosen
     // emoji keeps that emoji when left; entering it again clears the mark and shows 💡.
-    // Sessions never visited get no badge. The mark is display-only (OpenCode appends it after
-    // the sidebar title) and never changes the saved session title. Settings, Home, Drafts and
-    // Automations have no active session.
+    // Unvisited sessions only get a badge when explicitly marked. The badge is appended to
+    // the sidebar title without changing the saved title. Routes without a session have no active badge.
     let activeSessionId = "";
+    const visitedSessions = new Set();
     const markedSessions = new Map();
 
     function setSessionBadge(sessionId, badge) {
         try {
-            Sessions.SetOwner(sessionId, { badge });
+            Sessions.SetOwner(sessionId, badge === null ? null : { badge });
             return true;
         } catch (error) {
             Toast.Error(PRODUCT, `Session badge: ${errorText(error)}`);
@@ -153,23 +153,42 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         if (nextId) {
             // Entering a marked session consumes its special mark and restores the active bulb.
-            markedSessions.delete(nextId);
-            ok = setSessionBadge(nextId, `${ACTIVE_SESSION_MARK} ${stamp}`) && ok;
+            const shown = setSessionBadge(nextId, `${ACTIVE_SESSION_MARK} ${stamp}`);
+            if (shown) {
+                visitedSessions.add(nextId);
+                markedSessions.delete(nextId);
+            }
+            ok = shown && ok;
         }
         // Keep the previous active id when an update fails so a later route change retries it.
         if (ok) activeSessionId = nextId;
     }
 
     // Edit → Mark Session: choose a special emoji for the routed session, or clear it.
-    async function markCurrentSession() {
-        let sessionId = "";
+    function markCurrentSession() {
         try {
             const route = App.Route();
             if (route?.kind !== "session" || typeof route.sessionId !== "string" || !route.sessionId) {
-                Toast.Error(PRODUCT, "Mark Session: no active session");
-                return;
+                throw new Error("no active session");
             }
-            sessionId = route.sessionId;
+            return pickSessionMark(route.sessionId);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Mark Session: ${errorText(error)}`);
+        }
+    }
+
+    function markClickedSession(sessionId) {
+        try {
+            const id = typeof sessionId === "string" ? sessionId.trim() : "";
+            if (!id) throw new Error("no session was selected");
+            return pickSessionMark(id);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Mark Session: ${errorText(error)}`);
+        }
+    }
+
+    async function pickSessionMark(sessionId) {
+        try {
             let dialog;
             try {
                 dialog = ctx.GetService("Dialog");
@@ -182,18 +201,19 @@ module.exports = plugin.defineWindow((ctx) => {
             ];
             const picked = await dialog.SelectAsync({
                 title: "Mark Session",
-                body: "Choose an emoji for the current session. It stays on the session when you leave and clears when you return.",
+                body: "Choose an emoji for the selected session. The mark clears the next time you open that session.",
                 options,
                 value: markedSessions.get(sessionId) || SESSION_MARK_OPTIONS[0].value,
             });
             if (picked === null || picked === undefined) return;
             const stamp = formatBadgeTime(System.Now());
             if (picked === "") {
-                markedSessions.delete(sessionId);
-                setSessionBadge(sessionId, sessionId === activeSessionId ? `${ACTIVE_SESSION_MARK} ${stamp}` : `${LEFT_SESSION_MARK} ${stamp}`);
+                const mark = sessionId === activeSessionId ? ACTIVE_SESSION_MARK : LEFT_SESSION_MARK;
+                const badge = visitedSessions.has(sessionId) ? `${mark} ${stamp}` : null;
+                if (setSessionBadge(sessionId, badge)) markedSessions.delete(sessionId);
             } else {
-                markedSessions.set(sessionId, picked);
-                setSessionBadge(sessionId, `${picked} ${stamp}`);
+                // SetOwner keys by session ID only: the same mark appears on every row with this ID.
+                if (setSessionBadge(sessionId, `${picked} ${stamp}`)) markedSessions.set(sessionId, picked);
             }
         } catch (error) {
             Toast.Error(PRODUCT, `Mark Session: ${errorText(error)}`);
@@ -296,17 +316,16 @@ module.exports = plugin.defineWindow((ctx) => {
     // Return an absolute local folder path or throw a readable error. Paths containing a line
     // break or NUL cannot be valid local folder arguments, so they are rejected before launch.
     function checkedDirectory(raw, missingMessage) {
-        const text = typeof raw === "string" ? raw.trim() : "";
-        if (!text) throw new Error(missingMessage);
-        if (/[\r\n\0]/.test(text)) throw new Error("the folder path contains a control character");
+        if (typeof raw !== "string" || !raw.trim()) throw new Error(missingMessage);
+        if (/[\r\n\0]/.test(raw)) throw new Error("the folder path contains a control character");
         // On Windows a leading slash is a drive-relative path, not an absolute one. Require a
         // drive letter or UNC share there; POSIX-style systems require a leading slash.
         const absolute =
             App.Platform === "windows"
-                ? /^[A-Za-z]:[\\/]/.test(text) || /^\\\\[^\\]/.test(text)
-                : text.startsWith("/");
+                ? /^[A-Za-z]:[\\/]/.test(raw) || /^\\\\[^\\]/.test(raw)
+                : raw.startsWith("/");
         if (!absolute) throw new Error("the folder path is not absolute");
-        return text;
+        return raw;
     }
 
     // Ask OpenCode whether a server shares this computer's filesystem. Endpoint() returns null
@@ -350,18 +369,28 @@ module.exports = plugin.defineWindow((ctx) => {
         if (route.kind === "session") {
             const session = Sessions.Get(route.sessionId, route.server);
             if (!session) throw new Error("the current session is not available");
-            if (!session.projectId) throw new Error("the current session does not belong to a project folder");
-            const response = await Server.RequestAsync("GET", "/api/project", undefined, { server: route.server });
-            if (!response?.ok) {
-                const detail = response?.error || response?.text;
-                throw new Error(`could not read the project list${detail ? `: ${String(detail).split(/\r?\n/)[0]}` : ""}`);
-            }
-            const projects = Array.isArray(response.json) ? response.json : [];
-            const project = projects.find((item) => item && item.id === session.projectId);
-            if (!project) throw new Error("the current project folder could not be found");
-            return checkedDirectory(project.canonical, "the current project has no folder");
+            return canonicalProjectDirectory(session.projectId, route.server);
         }
         return checkedDirectory(route.directory, "there is no current project folder on this page");
+    }
+
+    async function canonicalProjectDirectory(projectId, server) {
+        if (!projectId) throw new Error("the session does not belong to a project folder");
+        const response = await Server.RequestAsync("GET", "/api/project", undefined, { server });
+        if (!response?.ok) {
+            const detail = response?.error || response?.text;
+            throw new Error(`could not read the project list${detail ? `: ${String(detail).split(/\r?\n/)[0]}` : ""}`);
+        }
+        const projects = Array.isArray(response.json) ? response.json : [];
+        const project = projects.find((item) => item && item.id === projectId);
+        if (!project) throw new Error("the project folder could not be found");
+        return checkedDirectory(project.canonical, "the project has no folder");
+    }
+
+    async function clickedProjectDirectory(sessionId) {
+        const session = findClickedSession(sessionId);
+        if (!isLocalServer(session.serverId)) throw new Error("the session is on a server that does not share this computer's folders");
+        return canonicalProjectDirectory(session.projectId, session.serverId);
     }
 
     // Start an asynchronous folder lookup and run `callback` only if it succeeds. Every success
@@ -509,6 +538,31 @@ module.exports = plugin.defineWindow((ctx) => {
             runUtility(entry, clickedSessionFolder(sessionId));
         } catch (error) {
             Toast.Error(PRODUCT, `${entry.label}: ${errorText(error)}`);
+        }
+    }
+
+    async function openSystemTerminal(directory) {
+        try {
+            const spec = App.Platform === "macos"
+                ? { program: "/usr/bin/open", args: ["-a", "Terminal", "."] }
+                : { program: "/usr/bin/xdg-terminal-exec" };
+            // A stale path that now points to a file must fail as a working directory,
+            // not be handed to the terminal as a document it could open or execute.
+            const process = ctx.GetService("Process").Spawn({ ...spec, cwd: directory, detached: true });
+            const result = await process.WaitAsync();
+            if (result.error || result.code !== 0) {
+                throw new Error(result.error || "terminal launcher failed");
+            }
+        } catch (error) {
+            Toast.Error(PRODUCT, `Terminal: ${errorText(error)}`);
+        }
+    }
+
+    function openSessionTerminal(sessionId) {
+        try {
+            return openSystemTerminal(clickedSessionFolder(sessionId));
+        } catch (error) {
+            Toast.Error(PRODUCT, `Terminal: ${errorText(error)}`);
         }
     }
 
@@ -1052,11 +1106,24 @@ module.exports = plugin.defineWindow((ctx) => {
         title: "Copy Session ID",
         run: (sessionId) => copySessionId(sessionId),
     });
+    // Keep row menu ids distinct from the command ids above so every contribution has an unambiguous id.
+    ctx.AddMenuItem({
+        id: "session-row-copy-project-path",
+        menu: "session.row",
+        title: "📋 Copy Project Path",
+        run: (sessionId) => withDirectory("Copy Project Path", clickedProjectDirectory(sessionId), (directory) => System.CopyText(directory)),
+    });
     ctx.AddMenuItem({
         id: "reveal-session-folder",
         menu: "session.row",
-        title: "Reveal Session Folder",
+        title: "📂 Reveal Session Folder",
         run: (sessionId) => revealSessionFolder(sessionId),
+    });
+    ctx.AddMenuItem({
+        id: "session-row-mark-session",
+        menu: "session.row",
+        title: "🔖 Mark Session",
+        run: (sessionId) => markClickedSession(sessionId),
     });
     ctx.AddMenuItem({
         id: "copy-message-id",
@@ -1071,6 +1138,14 @@ module.exports = plugin.defineWindow((ctx) => {
             menu: "session.row",
             title: entry.label,
             run: (sessionId) => openSessionUtility(entry, sessionId),
+        });
+    }
+    if (App.Platform === "macos" || App.Platform === "linux") {
+        ctx.AddMenuItem({
+            id: "system-terminal",
+            menu: "session.row",
+            title: "🖥️ Terminal",
+            run: (sessionId) => openSessionTerminal(sessionId),
         });
     }
 
@@ -1114,6 +1189,17 @@ module.exports = plugin.defineWindow((ctx) => {
             case "review-changes":
                 runSessionCommand("review.open", "Review Changes");
                 break;
+            case "context-and-cost":
+                try {
+                    if (!Sessions.Routed()) {
+                        Toast.Error(PRODUCT, "Context & Cost: no active session");
+                        break;
+                    }
+                    Layout.OpenPanel("context:main");
+                } catch (error) {
+                    Toast.Error(PRODUCT, `Context & Cost: ${errorText(error)}`);
+                }
+                break;
             case "home":
                 runCommand("home", "Home");
                 break;
@@ -1134,6 +1220,11 @@ module.exports = plugin.defineWindow((ctx) => {
                 break;
             case "utility":
                 openProjectUtility(typeof value.utilityKey === "string" ? value.utilityKey : "");
+                break;
+            case "system-terminal":
+                if (App.Platform === "macos" || App.Platform === "linux") {
+                    withDirectory("Terminal", resolveProjectDirectory(), openSystemTerminal);
+                }
                 break;
             default:
                 break;

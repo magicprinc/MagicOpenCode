@@ -309,6 +309,7 @@ function createEnvironment(options = {}) {
         }, { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout });
         const calls = {
             settings: [],
+            panels: [],
             commands: [],
             toasts: [],
             copied: [],
@@ -322,6 +323,7 @@ function createEnvironment(options = {}) {
             slots: [],
             signals: [],
             runAsync: [],
+            spawned: [],
             sessionMenu: [],
             messageMenu: [],
             requests: [],
@@ -376,6 +378,9 @@ function createEnvironment(options = {}) {
             Layout: {
                 OpenSettings(...args) {
                     calls.settings.push(args);
+                },
+                OpenPanel(id) {
+                    calls.panels.push(id);
                 },
             },
             Commands: {
@@ -501,6 +506,12 @@ function createEnvironment(options = {}) {
                 },
             },
             Process: {
+                Spawn(spec) {
+                    calls.spawned.push(copy(spec));
+                    return {
+                        WaitAsync: () => Promise.resolve(state.runError ? { error: state.runError.message } : { code: 0 }),
+                    };
+                },
                 RunAsync(spec) {
                     calls.runAsync.push(copy(spec));
                     if (state.runError) return Promise.reject(state.runError);
@@ -767,6 +778,7 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
             ["view", "experimental-knobs", "🎛️ Experimental Tuning Panel", null],
             ["view", "open-file", "📄 Open File", null],
             ["view", "review-changes", "🧾 Review Changes", null],
+            ["view", "context-and-cost", "📊 Context & Cost", null],
             ["go", "home", "🏠 Home", null],
             ["go", "quick-open", "⚡ Quick Open", "mod+o"],
             ["go", "utility-0", "💡 IntelliJ IDEA", null],
@@ -793,10 +805,10 @@ test("app menu clicks publish a fresh epoch, increasing sequence and action with
     assert.equal(original.seq, 0);
     assert.deepEqual(
         published.map((value) => value.seq),
-        Array.from({ length: 22 }, (_, index) => index + 1),
+        Array.from({ length: env.appItems.length }, (_, index) => index + 1),
     );
     assert.ok(published.every((value) => value.epoch === env.appEpoch && Object.hasOwn(value, "target") === false));
-    const utilityClicks = published.slice(15, 19);
+    const utilityClicks = published.filter((value) => value.action === "utility");
     const defaults = readUtilityConfig({}).entries;
     assert.deepEqual(utilityClicks.map((value) => value.action), ["utility", "utility", "utility", "utility"]);
     assert.deepEqual(utilityClicks.map((value) => value.utilityKey), defaults.map(utilityKey));
@@ -823,19 +835,19 @@ test("configured utilities replace Go defaults and preserve their configured ord
     );
 });
 
-test("non-Windows platforms do not show unusable external utility entries at all", () => {
+test("macOS shows its system terminal and omits configured Windows utilities", () => {
     const env = createEnvironment({
         platform: "macos",
         pluginOptions: { utilities: { "My Editor": "C:\\Tools\\editor.exe" } },
     });
     assert.deepEqual(
         env.appItems.filter((item) => item.menu === "go").map((item) => item.label),
-        ["🏠 Home", "⚡ Quick Open", "📂 Reveal Project Folder"],
+        ["🏠 Home", "⚡ Quick Open", "🖥️ Terminal", "📂 Reveal Project Folder"],
     );
     const mac = env.addWindow();
     assert.deepEqual(
         mac.calls.sessionMenu.map((item) => item.title),
-        ["Copy Session ID", "Reveal Session Folder"],
+        ["Copy Session ID", "📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "🖥️ Terminal"],
     );
 });
 
@@ -1155,8 +1167,73 @@ test("Mark Session can clear a mark and requires an active session", async () =>
     assert.match(home.calls.toasts[0].message, /no active session/);
 });
 
+test("session-row marking targets the clicked session and clearing an unvisited mark removes its badge", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ selectResult: "⭐" });
+    env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
+    await settle();
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: { badge: "⭐ 21 Dec 18:01:05" } });
+    assert.equal(win.state.route.sessionId, SESSION_A.id);
+    win.state.selectResult = "";
+    env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
+    await settle();
+    assert.equal(win.calls.selects.at(-1).value, "⭐");
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: null });
+});
 
+test("session-row Mark Session shares one badge across same-ID rows and clearing removes it", async () => {
+    const env = createEnvironment({
+        sessions: [SESSION_A, SESSION_OTHER, { ...SESSION_OTHER, serverId: "ssh", directory: "/remote/other" }],
+    });
+    const win = env.addWindow({ selectResult: "⭐" });
+    env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
+    await settle();
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: { badge: "⭐ 21 Dec 18:01:05" } });
+    assert.equal(win.state.route.sessionId, SESSION_A.id);
 
+    // The peer's lifecycle event must not retire the shared mark or cause another owner write.
+    const ownerWrites = win.calls.owners.length;
+    win.emitActivity("session.updated", { ...SESSION_OTHER, serverId: "ssh" });
+    assert.equal(win.calls.owners.length, ownerWrites);
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: { badge: "⭐ 21 Dec 18:01:05" } });
+
+    win.state.selectResult = "";
+    env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
+    await settle();
+    assert.equal(win.calls.selects.at(-1).value, "⭐");
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: null });
+});
+
+test("session-row Mark Session writes a shared mark after confirmation and writes nothing on cancel", async () => {
+    const env = createEnvironment({
+        sessions: [SESSION_A, SESSION_OTHER, { ...SESSION_OTHER, serverId: "ssh", directory: "/remote/other" }],
+    });
+    let choose;
+    const win = env.addWindow({ selectImpl: () => new Promise((resolve) => { choose = resolve; }) });
+    const initialOwners = win.calls.owners.length;
+    env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
+    choose("⭐");
+    await settle();
+    assert.equal(win.calls.owners.length, initialOwners + 1);
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: { badge: "⭐ 21 Dec 18:01:05" } });
+
+    env.clickSessionRow(win, "session-row-mark-session", SESSION_A.id);
+    choose(null);
+    await settle();
+    assert.equal(win.calls.owners.length, initialOwners + 1);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("window command and surface menu contribution ids are unique", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const ids = [
+        ...win.calls.registeredCommands.map((entry) => entry.id),
+        ...win.calls.sessionMenu.map((entry) => entry.id),
+        ...win.calls.messageMenu.map((entry) => entry.id),
+    ];
+    assert.equal(new Set(ids).size, ids.length, `duplicate window contribution ids: ${ids.join(", ")}`);
+});
 
 test("only the permanent titlebar session-status badge is registered; temporary UI Lab markers are gone", () => {
     const env = createEnvironment();
@@ -1997,6 +2074,18 @@ test("Open File and Review Changes run the built-in session commands and explain
     assert.ok(noSession.calls.toasts.every((toast) => /no active session/.test(toast.message)));
 });
 
+test("Context & Cost opens the built-in panel only when a session is routed", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    env.clickMenubar("context-and-cost", win);
+    assert.deepEqual(win.calls.panels, ["context:main"]);
+    assert.deepEqual(win.calls.toasts, []);
+
+    win.emitRoutedChanged(null);
+    env.clickMenubar("context-and-cost", win);
+    assert.deepEqual(win.calls.panels, ["context:main"]);
+    assert.equal(win.calls.toasts[0]?.message, "Context & Cost: no active session");
+});
 
 // ---------------------------------------------------------------------------------------
 // Project folders, session-row folders, configured utilities and path actions
@@ -2037,11 +2126,13 @@ test("session-row utilities open the clicked session workspace, not the routed o
     const env = createEnvironment();
     const win = env.addWindow();
     const ids = win.calls.sessionMenu.map((item) => [item.id, item.title]);
-    assert.deepEqual(ids.slice(0, 2), [
+    assert.deepEqual(ids.slice(0, 4), [
         ["copy-session-id", "Copy Session ID"],
-        ["reveal-session-folder", "Reveal Session Folder"],
+        ["session-row-copy-project-path", "📋 Copy Project Path"],
+        ["reveal-session-folder", "📂 Reveal Session Folder"],
+        ["session-row-mark-session", "🔖 Mark Session"],
     ]);
-    assert.deepEqual(ids.slice(2).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🖥️ Windows Terminal"]);
+    assert.deepEqual(ids.slice(4).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🖥️ Windows Terminal"]);
     for (let index = 0; index < 4; index += 1) env.clickSessionRow(win, `utility-${index}`, "ses_other");
     await settle();
     assert.equal(win.calls.runAsync.length, 4);
@@ -2050,7 +2141,61 @@ test("session-row utilities open the clicked session workspace, not the routed o
     assert.deepEqual(win.calls.toasts, []);
 });
 
+test("session-row Copy Project Path copies the clicked session's canonical project folder", async () => {
+    const env = createEnvironment({
+        projects: [...DEFAULT_PROJECTS, { id: SESSION_OTHER.projectId, canonical: "D:\\canonical\\other" }],
+    });
+    const win = env.addWindow();
+    env.clickSessionRow(win, "session-row-copy-project-path", SESSION_OTHER.id);
+    await settle();
+    assert.deepEqual(win.calls.copied, ["D:\\canonical\\other"]);
+    assert.deepEqual(win.calls.toasts, []);
+});
 
+test("system terminal uses the Go project or clicked workspace on macOS and Linux", async () => {
+    const workspace = "/tmp/O'Brien & work ";
+    const project = "/tmp/main project";
+    const clickedProject = "/tmp/other project ";
+    const routed = { ...SESSION_A, directory: "/tmp/routed workspace" };
+    const local = { ...SESSION_OTHER, directory: workspace };
+    const remote = { ...local, id: "ses_remote", serverId: "ssh" };
+    for (const platform of ["macos", "linux"]) {
+        const env = createEnvironment({
+            platform,
+            sessions: [routed, local, remote],
+            projects: [
+                { id: routed.projectId, canonical: project },
+                { id: local.projectId, canonical: clickedProject },
+            ],
+        });
+        const win = env.addWindow({ routed });
+        env.clickMenubar("system-terminal", win);
+        await settle();
+        env.clickSessionRow(win, "system-terminal", local.id);
+        env.clickSessionRow(win, "session-row-copy-project-path", local.id);
+        env.clickSessionRow(win, "reveal-session-folder", local.id);
+        await settle();
+        const expected = (folder) => platform === "macos"
+            ? { program: "/usr/bin/open", args: ["-a", "Terminal", "."], cwd: folder, detached: true }
+            : { program: "/usr/bin/xdg-terminal-exec", cwd: folder, detached: true };
+        assert.deepEqual(win.calls.spawned, [expected(project), expected(workspace)]);
+        assert.deepEqual(win.calls.copied, [clickedProject]);
+        assert.deepEqual(win.calls.revealed, [workspace]);
+        assert.deepEqual(win.calls.toasts, []);
+
+        env.clickSessionRow(win, "system-terminal", remote.id);
+        assert.equal(win.calls.spawned.length, 2);
+        assert.match(win.calls.toasts.at(-1).message, /does not share this computer/);
+
+        win.state.runError = new Error("launcher unavailable");
+        env.clickSessionRow(win, "system-terminal", local.id);
+        await settle();
+        assert.equal(win.calls.toasts.at(-1).message, "Terminal: launcher unavailable");
+    }
+    const web = createEnvironment({ platform: "web" });
+    assert.equal(web.appItems.some((item) => item.id === "system-terminal"), false);
+    assert.equal(web.addWindow().calls.sessionMenu.some((item) => item.id === "system-terminal"), false);
+});
 
 test("the same session id on two servers is ambiguous and never launches the local version", async () => {
     const env = createEnvironment({
@@ -2160,7 +2305,7 @@ test("configured utilities feed Go and session menus, preserve args, and skip in
     const win = env.addWindow();
     assert.deepEqual(
         win.calls.sessionMenu.map((item) => item.title),
-        ["Copy Session ID", "Reveal Session Folder", "My Editor"],
+        ["Copy Session ID", "📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "My Editor"],
     );
     assert.equal(win.calls.toasts.length, 1);
     assert.match(win.calls.toasts[0].message, /Utilities configuration: Utility "Broken"/);
@@ -2184,7 +2329,7 @@ test("removing every utility removes all Go and session-row utility items", () =
     const env = createEnvironment({ pluginOptions: { utilities: {} } });
     assert.equal(env.appItems.some((item) => item.id.startsWith("utility-")), false);
     const win = env.addWindow();
-    assert.deepEqual(win.calls.sessionMenu.map((item) => item.title), ["Copy Session ID", "Reveal Session Folder"]);
+    assert.deepEqual(win.calls.sessionMenu.map((item) => item.title), ["Copy Session ID", "📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session"]);
 });
 
 test("a remote active-server configuration cannot choose a local executable for Go or session-row utilities", async () => {

@@ -159,6 +159,12 @@ module.exports = plugin.defineApp((ctx) => {
         label: "🧾 Review Changes",
         run: () => fire("review-changes"),
     });
+    ctx.AddMenubarItem({
+        menu: "view",
+        id: "context-and-cost",
+        label: "📊 Context & Cost",
+        run: () => fire("context-and-cost"),
+    });
 
     // ---------------------------------------------------------------------------------
     // Go menu: navigation first, then user-configurable external utilities, then Reveal
@@ -191,6 +197,14 @@ module.exports = plugin.defineApp((ctx) => {
             label: entry.label,
             // The click carries the complete definition fingerprint, not just its position.
             run: () => fire("utility", { utilityKey: utilityKey(entry) }),
+        });
+    }
+    if (App.Platform === "macos" || App.Platform === "linux") {
+        ctx.AddMenubarItem({
+            menu: "go",
+            id: "system-terminal",
+            label: "🖥️ Terminal",
+            run: () => fire("system-terminal"),
         });
     }
 
