@@ -2,14 +2,14 @@
  * Release artifact verifier for opencode-a-la-carte.
  *
  * WHAT THIS FILE IS
- * Checks the two things users receive: the npm package file list and the manual-install ZIP.
- * It runs after `npm run build` and is also a CI step after the build.
+ * Checks the two things users receive: the package file list and the manual-install ZIP.
+ * It runs after `pnpm run build` and is also a CI step after the build.
  *
  * WHY IT EXISTS
- * A build can succeed while leaving a helper file out of the ZIP or shipping tests in the npm
- * tarball. `npm pack --dry-run --json` lists the exact npm members. For the ZIP, this script
- * extracts the actual archive with an independent reader (.NET Expand-Archive via PowerShell on
- * Windows, Python's zipfile elsewhere) and compares every extracted byte with `gui/`.
+ * A build can succeed while leaving a helper file out of the ZIP or shipping tests in the
+ * package tarball. `pnpm pack --dry-run --json` lists the exact package members. For the ZIP, this
+ * script extracts the actual archive with an independent reader (.NET Expand-Archive via
+ * PowerShell on Windows, Python's zipfile elsewhere) and compares every extracted byte with `gui/`.
  *
  * Failure throws with a clear message so the top-level handler exits nonzero.
  */
@@ -21,7 +21,7 @@ import { spawnSync } from "node:child_process";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const expectedNpmFiles = [
+const expectedPackageFiles = [
     "LICENSE",
     "README.md",
     "gui/app.js",
@@ -43,39 +43,52 @@ function walk(dir) {
     return out;
 }
 
-function verifyNpmFiles() {
-    // Run npm's JS entry point with the current Node binary. That avoids the Windows .cmd shim
-    // (and shell quoting) while using the exact npm that runs this build.
-    const candidates = [
-        process.env.npm_execpath,
-        join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"),
-    ];
-    const npmCli = candidates.find((candidate) => candidate && /\.(?:c?js|mjs)$/.test(candidate) && existsSync(candidate));
-    if (!npmCli) throw new Error("could not locate npm-cli.js next to Node; cannot inspect npm package members");
-    const packed = spawnSync(process.execPath, [npmCli, "pack", "--dry-run", "--json", "--ignore-scripts"], {
+function pnpmInvocation() {
+    // When run through `pnpm run`, npm_execpath points at pnpm's own executable (or JS entry on
+    // some installs). Prefer it so the check uses the exact pnpm that runs this build; fall back
+    // to `pnpm` on PATH when the script is run directly.
+    const execPath = process.env.npm_execpath;
+    if (execPath && existsSync(execPath)) {
+        if (/\.(?:c?js|mjs)$/.test(execPath)) {
+            return { command: process.execPath, args: [execPath, "pack"] };
+        }
+        return { command: execPath, args: ["pack"] };
+    }
+    return {
+        command: process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+        args: ["pack"],
+        shell: process.platform === "win32",
+    };
+}
+
+function verifyPackageFiles() {
+    const invocation = pnpmInvocation();
+    const packed = spawnSync(invocation.command, [...invocation.args, "--dry-run", "--json", "--ignore-scripts"], {
         cwd: root,
         encoding: "utf8",
         timeout: 60000,
+        shell: Boolean(invocation.shell),
     });
     if (packed.error) throw packed.error;
-    if (packed.status !== 0) throw new Error(`npm pack --dry-run failed: ${(packed.stderr || packed.stdout).trim()}`);
+    if (packed.status !== 0) throw new Error(`pnpm pack --dry-run failed: ${(packed.stderr || packed.stdout).trim()}`);
     let parsed;
     try {
         parsed = JSON.parse(packed.stdout.trim());
     } catch (error) {
-        throw new Error(`npm pack --dry-run did not return JSON: ${error.message}`);
+        throw new Error(`pnpm pack --dry-run did not return JSON: ${error.message}`);
     }
-    // npm versions return either [{ name, files }] or { "<name>": { files } } for --json.
-    const report = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
-    const npmFiles = (report?.files ?? []).map((file) => file.path).sort();
-    if (JSON.stringify(npmFiles) !== JSON.stringify(expectedNpmFiles)) {
-        throw new Error(`npm package members differ: expected ${JSON.stringify(expectedNpmFiles)}, got ${JSON.stringify(npmFiles)}`);
+    // pnpm returns { name, version, files: [{ path }] }; accept an array or name-keyed report too
+    // so the check stays readable across pnpm/npm output shapes.
+    const report = Array.isArray(parsed) ? parsed[0] : parsed?.files ? parsed : Object.values(parsed)[0];
+    const packageFiles = (report?.files ?? []).map((file) => file.path).sort();
+    if (JSON.stringify(packageFiles) !== JSON.stringify(expectedPackageFiles)) {
+        throw new Error(`package members differ: expected ${JSON.stringify(expectedPackageFiles)}, got ${JSON.stringify(packageFiles)}`);
     }
 }
 
 function verifyZip() {
     const zipPath = join(root, "dist", `opencode-a-la-carte-${pkg.version}.zip`);
-    if (!existsSync(zipPath)) throw new Error(`ZIP is missing: ${zipPath}; run npm run build first`);
+    if (!existsSync(zipPath)) throw new Error(`ZIP is missing: ${zipPath}; run pnpm run build first`);
     const temp = mkdtempSync(join(tmpdir(), "opencode-a-la-carte-zip-"));
     try {
         // Expand-Archive uses .NET's ZIP reader, independent of our ZIP writer. The archive and
@@ -115,9 +128,9 @@ function verifyZip() {
 }
 
 try {
-    verifyNpmFiles();
+    verifyPackageFiles();
     verifyZip();
-    console.log(`verify: OK — ${expectedNpmFiles.length} npm files; ZIP extracted and ${pluginFiles.length} plugin files match gui/`);
+    console.log(`verify: OK — ${expectedPackageFiles.length} package files; ZIP extracted and ${pluginFiles.length} plugin files match gui/`);
 } catch (error) {
     console.error(`verify: FAILED — ${error.message}`);
     process.exitCode = 1;

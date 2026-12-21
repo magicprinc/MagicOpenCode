@@ -1,6 +1,7 @@
 {
   "name": "opencode-a-la-carte",
   "version": "1.0.0",
+  "packageManager": "pnpm@12.30.1",
   "description": "Add the actions you want to OpenCode's menus",
   "license": "MIT",
   "author": "Andrej Fink",
@@ -42,7 +43,7 @@
     "build": "node scripts/build.mjs",
     "verify:artifacts": "node scripts/verify-artifacts.mjs",
     "clean": "node scripts/build.mjs --clean",
-    "prepack": "npm run check && npm test"
+    "prepack": "pnpm run check && pnpm test"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

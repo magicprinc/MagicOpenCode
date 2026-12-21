@@ -14,7 +14,7 @@
  * HOW IT WORKS
  * 1. `node scripts/build.mjs --clean` only removes dist/.
  * 2. Otherwise: clean dist/, run check -> lint -> test, copy the four plugin files and
- *    the JSON schema, write the ZIP containing the plugin files, then verify the npm file
+ *    the JSON schema, write the ZIP containing the plugin files, then verify the package file
  *    list and extract the ZIP with an independent reader.
  * Any failed step throws and the top-level catch prints a clear failure message and sets
  * a nonzero exit code.
@@ -47,7 +47,7 @@ function run(label, command, args) {
 }
 
 function main() {
-    // `npm run clean` invokes this path; it deliberately touches only dist/.
+    // `pnpm run clean` invokes this path; it deliberately touches only dist/.
     if (process.argv.includes("--clean")) {
         clean();
         console.log("clean: removed dist/");
@@ -80,12 +80,12 @@ function main() {
     }));
     const zipName = `opencode-a-la-carte-${pkg.version}.zip`;
     writeFileSync(join(dist, zipName), createZip(entries));
-    // Verify the actual npm file list and independently extract the ZIP written above.
+    // Verify the actual package file list and independently extract the ZIP written above.
     run("verify artifacts", process.execPath, [join(root, "scripts", "verify-artifacts.mjs")]);
     console.log(`\nbuild: OK — dist/opencode-a-la-carte/ and dist/${zipName}`);
 }
 
-// Top-level error handling: print a single readable line and signal failure to npm/CI.
+// Top-level error handling: print a single readable line and signal failure to pnpm/CI.
 try {
     main();
 } catch (error) {

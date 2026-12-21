@@ -2,7 +2,7 @@
  * ESLint configuration for opencode-a-la-carte.
  *
  * WHAT THIS FILE IS
- * A "flat config" read by ESLint when `npm run lint` checks the project. It declares two
+ * A "flat config" read by ESLint when `pnpm run lint` checks the project. It declares two
  * groups of JavaScript files because they run in different module systems and see
  * different global variables.
  *

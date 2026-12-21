@@ -3,8 +3,8 @@
  *
  * WHAT THIS FILE IS
  * Runs ESLint (JavaScript correctness rules from eslint.config.mjs) and Biome (a second,
- * fast lint pass). The versions are pinned as dev-only npm dependencies so local and CI runs
- * use the same tools; `npm run lint` puts node_modules/.bin first on PATH. A machine that
+ * fast lint pass). The versions are pinned as dev-only dependencies so local and CI runs
+ * use the same tools; `pnpm run lint` puts node_modules/.bin first on PATH. A machine that
  * already has these CLIs on PATH can still run the script directly.
  *
  * WHY IT EXISTS
@@ -16,7 +16,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-// Project root, so the linters always inspect this project regardless of where npm runs.
+// Project root, so the linters always inspect this project regardless of where pnpm runs.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Run one shell command from the project root and convert both spawn errors and a nonzero
@@ -37,7 +37,7 @@ const commands = [
 
 // Run each linter in order. On Windows invoke PowerShell 7 (`pwsh`) because plain `sh`
 // may not be present; on other systems use `sh -c`. Stop on the first failure and set a
-// failure exit code for npm/CI.
+// failure exit code for pnpm/CI.
 for (const [label, shellCommand] of commands) {
     const result =
         process.platform === "win32"

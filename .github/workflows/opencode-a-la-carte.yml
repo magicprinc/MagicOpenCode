@@ -33,28 +33,34 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        # pnpm/action-setup v4
+        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+        with:
+          package_json_file: opencode-a-la-carte/package.json
+
       - name: Set up Node.js
         # actions/setup-node v7.2.0
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "26.15.1"
-          cache: npm
-          cache-dependency-path: opencode-a-la-carte/package-lock.json
+          cache: pnpm
+          cache-dependency-path: opencode-a-la-carte/pnpm-lock.yaml
 
       - name: Install pinned development tools
-        run: npm ci --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Check manifest, package metadata and syntax
-        run: npm run check
+        run: pnpm run check
 
       - name: Lint with ESLint and Biome
-        run: npm run lint
+        run: pnpm run lint
 
       - name: Run plugin, project and Windows launcher tests
-        run: npm test
+        run: pnpm test
 
       - name: Build release folder and ZIP
-        run: npm run build
+        run: pnpm run build
 
-      - name: Assert npm members and independently extract the ZIP
-        run: npm run verify:artifacts
+      - name: Assert package members and independently extract the ZIP
+        run: pnpm run verify:artifacts

@@ -36,7 +36,7 @@ test("project check accepts the manifest, package metadata, README install docs 
 });
 
 // Users must be able to find the plugin tagline and every supported installation path:
-// npm install, manual Windows/macOS/Linux copies, local config entry and development
+// package install, manual Windows/macOS/Linux copies, local config entry and development
 // loading with --plugin-dir. "capabilities" is required so the process permission stays
 // documented. Each pattern below checks one of those promises in README.md.
 test("README keeps the project tagline and documents every installation path", () => {
@@ -53,7 +53,7 @@ test("README keeps the project tagline and documents every installation path", (
 });
 
 // The version and licence must be identical in gui/plugin.toml and package.json; the
-// manifest's entry/app filenames and npm's published file list must also stay aligned.
+// manifest's entry/app filenames and the published file list must also stay aligned.
 test("manifest and package share the same version and metadata", () => {
     const manifest = readManifest();
     const pkg = readPackage();
@@ -85,14 +85,14 @@ test("configured utilities example and publishing checklist are present and cons
     const manifest = readManifest();
     assert.deepEqual(manifest.capabilities, ["process", "terminal", "embeds"]);
     const publishing = readFileSync(join(root, "docs/PUBLISHING.md"), "utf8");
-    assert.match(publishing, /npm publish --access public/);
-    assert.match(publishing, /npm pack --dry-run/);
+    assert.match(publishing, /pnpm publish --access public/);
+    assert.match(publishing, /pnpm pack --dry-run/);
     assert.match(publishing, /opencode plugin add opencode-a-la-carte/);
     assert.match(publishing, /dist\/opencode-a-la-carte-1\.0\.0\.zip/);
 });
 
 // The ZIP builder must include shared.js: omitting it would leave the installed plugin unable
-// to load even though the source checkout and npm package look complete.
+// to load even though the source checkout and package look complete.
 test("deterministic ZIP stores a UTF-8 entry name and compressed content", async () => {
     const { createZip } = await import("../scripts/zip.mjs");
     const zip = createZip([{ name: "opencode-a-la-carte/shared.js", data: Buffer.from("module.exports = {};\n") }]);

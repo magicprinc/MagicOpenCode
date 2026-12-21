@@ -50,7 +50,7 @@ OpenCode 2.6.6 has no plugin hook for the project-group popup in the left sideba
 
 ## External utilities
 
-Utilities live beside the plugin entry in OpenCode's own `opencode.json(c)`. With the npm package, add an object entry instead of a plain string:
+Utilities live beside the plugin entry in OpenCode's own `opencode.json(c)`. With the published package, add an object entry instead of a plain string:
 
 ```json
 {
@@ -136,7 +136,7 @@ This adds `"opencode-a-la-carte"` to the `plugins` array in your global configur
 
 On first run, OpenCode Desktop asks you to enable **opencode-a-la-carte** in **Settings → Extensions → Plugins** and lists its source and requested capabilities (`process`, `terminal`, `embeds`). Approve it once; approval is tied to the plugin files' SHA-256, so changed files ask again.
 
-### Manual install (no npm publish needed)
+### Manual install (no publish needed)
 
 1. Get the plugin files. Either download `opencode-a-la-carte-1.0.0.zip` from a GitHub release and extract it, or copy the four files from this repository's `gui/` folder: `plugin.toml`, `init.js`, `app.js`, `shared.js`.
 2. Copy them into the OpenCode Desktop plugin folder, with `plugin.toml` directly inside:
@@ -155,7 +155,7 @@ On first run, OpenCode Desktop asks you to enable **opencode-a-la-carte** in **S
 
 4. Reload OpenCode or reopen the window, then enable **opencode-a-la-carte** in **Settings → Extensions → Plugins**. A manual entry uses the built-in four utilities; see [External utilities](#external-utilities) for the npm object form used to configure the list.
 
-You can also build the ZIP yourself: `npm run build` creates `dist/opencode-a-la-carte/` and `dist/opencode-a-la-carte-1.0.0.zip`.
+You can also build the ZIP yourself: `pnpm run build` creates `dist/opencode-a-la-carte/` and `dist/opencode-a-la-carte-1.0.0.zip`.
 
 ### Migrating from the local `menu-extras` plugin
 
@@ -209,7 +209,7 @@ opencode-a-la-carte/
 │   ├── plugin.test.mjs   # behaviour tests with a fake OpenCode host + real launcher test
 │   └── project.test.mjs  # manifest/package/README/example/ZIP consistency checks
 ├── scripts/
-│   ├── check.mjs         # manifest, npm metadata, README install docs, syntax
+│   ├── check.mjs         # manifest, package metadata, README install docs, syntax
 │   ├── lint.mjs          # ESLint + Biome runner (local dev tools or PATH)
 │   ├── build.mjs         # check → lint → test → dist folder + deterministic ZIP
 │   └── zip.mjs           # dependency-free reproducible ZIP writer
@@ -219,23 +219,23 @@ opencode-a-la-carte/
 ├── CHANGELOG.md
 ├── LICENSE
 ├── package.json
-├── package-lock.json
+├── pnpm-lock.yaml
 └── README.md
 ```
 
 ## Development and checks
 
-Requirements: Node.js 20+ (tested with Node 26) and npm. ESLint 10.17.0 and Biome 2.6.11 are pinned as dev-only dependencies for reproducible linting in development and CI; tests and checks themselves need no installed packages.
+Requirements: Node.js 20+ (tested with Node 26) and pnpm. ESLint 10.17.0 and Biome 2.6.11 are pinned as dev-only dependencies for reproducible linting in development and CI; tests and checks themselves need no installed packages.
 
 ```sh
-npm ci --ignore-scripts   # install pinned lint tools without running lifecycle scripts
-npm test                  # node --test: plugin + project tests
-npm run check             # manifest/package/README/syntax checks
-npm run lint              # eslint + biome
-npm run build             # check + lint + test, dist/opencode-a-la-carte/ + zip
+pnpm install --frozen-lockfile --ignore-scripts   # install pinned lint tools without lifecycle scripts
+pnpm test                                         # node --test: plugin + project tests
+pnpm run check                                    # manifest/package/README/syntax checks
+pnpm run lint                                     # eslint + biome
+pnpm run build                                    # check + lint + test, dist/opencode-a-la-carte/ + zip
 ```
 
-The test suite covers the exact menu layout, configuration defaults/replacement/removal, invalid and duplicate entries, complete-definition utility fingerprints, explicit one-time approval for literal executables, deferred focus selection across two windows, unknown initial focus, a shared single-execution claim, stale events and app-half reloads, missing/throwing commands, lazy capability-gated services including `Process`, successful/rejected/null Browser and Terminal behavior, Knobs direct-command/hint behavior without input synthesis, canonical project vs session workspace folders, local-server option provenance, cross-server duplicate session ids, remote path refusal, argument data boundaries, Copy Project Path, Copy Session ID, Reveal folders, Open File and Review Changes, and current-session badge placement/clearing across routes, windows and failures. One Windows integration test runs the real PowerShell launcher with an inert recorder to verify exact argv and working directory for Unicode, quotes and metacharacters. `npm run build` also runs `scripts/verify-artifacts.mjs` (requires PowerShell 7 `Expand-Archive` on Windows or Python 3 `zipfile` elsewhere), which asserts the exact npm file list and independently extracts the actual ZIP, comparing every byte with `gui/`.
+The test suite covers the exact menu layout, configuration defaults/replacement/removal, invalid and duplicate entries, complete-definition utility fingerprints, explicit one-time approval for literal executables, deferred focus selection across two windows, unknown initial focus, a shared single-execution claim, stale events and app-half reloads, missing/throwing commands, lazy capability-gated services including `Process`, successful/rejected/null Browser and Terminal behavior, Knobs direct-command/hint behavior without input synthesis, canonical project vs session workspace folders, local-server option provenance, cross-server duplicate session ids, remote path refusal, argument data boundaries, Copy Project Path, Copy Session ID, Reveal folders, Open File and Review Changes, and current-session badge placement/clearing across routes, windows and failures. One Windows integration test runs the real PowerShell launcher with an inert recorder to verify exact argv and working directory for Unicode, quotes and metacharacters. `pnpm run build` also runs `scripts/verify-artifacts.mjs` (requires PowerShell 7 `Expand-Archive` on Windows or Python 3 `zipfile` elsewhere), which asserts the exact package file list and independently extracts the actual ZIP, comparing every byte with `gui/`.
 
 ## Uninstall
 
@@ -247,7 +247,7 @@ Or remove the `opencode-a-la-carte` entry (string or object) or `./plugins/openc
 
 ## Publishing
 
-See [`docs/PUBLISHING.md`](docs/PUBLISHING.md) for the maintainer checklist (npm pack check, publish, GitHub release ZIP, and post-publish install verification).
+See [`docs/PUBLISHING.md`](docs/PUBLISHING.md) for the maintainer checklist (pnpm pack check, publish, GitHub release ZIP, and post-publish install verification).
 
 ## License
 

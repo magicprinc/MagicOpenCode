@@ -6,7 +6,7 @@
  * consistent and publishable OpenCode plugin?
  *
  * WHY IT EXISTS
- * A plugin is more than the two JavaScript files. Its manifest (gui/plugin.toml), npm
+ * A plugin is more than the two JavaScript files. Its manifest (gui/plugin.toml), package
  * metadata (package.json), example config, README install instructions, required files
  * and JavaScript syntax all have to agree. This script catches accidental drift before a
  * release, and the tests import its helpers so the same rules are exercised automatically.
@@ -18,7 +18,7 @@
  * - Checks that the example config and README still document installation and setup.
  * - Runs `node --check` on every JavaScript file to catch syntax errors without executing it.
  *
- * It can be run directly with `npm run check` or imported by build.mjs and tests.
+ * It can be run directly with `pnpm run check` or imported by build.mjs and tests.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -79,7 +79,7 @@ export function readPackage() {
     return JSON.parse(readFileSync(packagePath, "utf8"));
 }
 
-/** Validate the manifest, npm metadata, required files, README install docs and JS syntax. */
+/** Validate the manifest, package metadata, required files, README install docs and JS syntax. */
 export function checkProject() {
     // These files are part of the project contract: without any one of them the repository
     // is incomplete for users or maintainers.
@@ -132,8 +132,8 @@ export function checkProject() {
         throw new Error("plugin.toml capabilities must be exactly [\"process\", \"terminal\", \"embeds\"]");
     }
 
-    // Check the npm package metadata. The "./gui-experimental" export is how OpenCode
-    // Desktop discovers gui/plugin.toml, and "files" controls what npm publishes.
+    // Check the package metadata. The "./gui-experimental" export is how OpenCode
+    // Desktop discovers gui/plugin.toml, and "files" controls what the package publishes.
     const pkgExpected = {
         name: "opencode-a-la-carte",
         version: manifest.version,
@@ -145,14 +145,14 @@ export function checkProject() {
     if (pkg.exports?.["./gui-experimental"] !== "./gui/plugin.toml") {
         throw new Error('package.json exports["./gui-experimental"] must be "./gui/plugin.toml"');
     }
-    // The "gui" folder entry includes shared.js alongside both plugin halves in the npm package.
+    // The "gui" folder entry includes shared.js alongside both plugin halves in the package.
     for (const required of ["gui", "README.md", "LICENSE", "plugin.schema.json"]) {
         if (!Array.isArray(pkg.files) || !pkg.files.includes(required)) {
             throw new Error(`package.json files must include ${required}`);
         }
     }
     // OpenCode Desktop registers the @opencode/plugin module inside its own runtime, so the
-    // package needs no npm runtime dependencies. Only pinned lint tools are devDependencies,
+    // package needs no runtime dependencies. Only pinned lint tools are devDependencies,
     // and those never ship in the published tarball.
     if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
         throw new Error("package.json must not declare runtime dependencies (the host provides @opencode/plugin)");
