@@ -35,6 +35,8 @@ const { readUtilityConfig, utilityArguments, utilityKey, UTILITY_LAUNCH_SCRIPT }
 const CONTRACT_ID = "opencode-a-la-carte";
 const PRODUCT = "opencode-a-la-carte";
 const TUNING_SHORTCUT = "Ctrl+Alt+Shift+K";
+// Display-only sidebar badge for the session currently routed in this window.
+const CURRENT_SESSION_BADGE = "💡";
 
 // In-memory name shared by all windows. It is never saved to disk.
 const CLAIM_KEY = "windowClaims";
@@ -61,6 +63,43 @@ module.exports = plugin.defineWindow((ctx) => {
     function errorText(error) {
         return error instanceof Error ? error.message : String(error);
     }
+
+    // OpenCode has no separate enter/exit session events; each route change is one transition.
+    // Clear the previous session's display-only badge, then mark the newly routed session if the
+    // route is a session. Settings, Home, Drafts and Automations clear the badge. The badge is
+    // appended by OpenCode as "[💡]" to the sidebar row title and never changes the saved title.
+    let markedSessionId = "";
+
+    function syncCurrentSessionBadge() {
+        let nextId = "";
+        try {
+            const route = App.Route();
+            if (route && route.kind === "session" && typeof route.sessionId === "string") {
+                nextId = route.sessionId;
+            }
+        } catch (error) {
+            Toast.Error(PRODUCT, `Session badge: ${errorText(error)}`);
+            return;
+        }
+        if (nextId === markedSessionId) return;
+        try {
+            if (markedSessionId) {
+                Sessions.SetOwner(markedSessionId, null);
+                markedSessionId = "";
+            }
+            if (nextId) {
+                Sessions.SetOwner(nextId, { badge: CURRENT_SESSION_BADGE });
+                markedSessionId = nextId;
+            }
+        } catch (error) {
+            // A failed clear keeps markedSessionId so a later transition retries it; a failed set
+            // leaves it empty so the next transition tries again rather than hiding the error.
+            Toast.Error(PRODUCT, `Session badge: ${errorText(error)}`);
+        }
+    }
+
+    App.RouteChanged.Connect(syncCurrentSessionBadge);
+    syncCurrentSessionBadge();
 
     // Read external utilities from OpenCode's plugin options. External utilities are Windows-only
     // here, so other platforms neither show them nor report config errors about them. On Windows,

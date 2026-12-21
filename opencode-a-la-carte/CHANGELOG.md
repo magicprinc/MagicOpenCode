@@ -3,6 +3,7 @@
 ## 1.0.0 — 2026-12-21
 
 - Initial public project under `MagicOpenCode/opencode-a-la-carte` (formerly local plugin `menu-extras`).
+- Marks the currently routed session in OpenCode's Sessions navigation sidebar with a display-only `[💡]` badge via `Sessions.SetOwner`; the badge moves on route changes, clears on Home/Draft/Automations/Settings, never changes the saved session title or database, and adds no capability or menu item.
 - Adds Edit: ⚙️ Settings, 🧩 Extensions, 🔎 Find in Session, 🔍 Search Sessions, 🧪 Experimental Settings; View: 💻 Terminal, 🌐 Browser, ⌨️ Command Palette, ⏱️ Automations, 🎛️ Experimental Tuning Panel; Go: 🏠 Home, ⚡ Quick Open, external utilities, 📋 Copy Project Path, 📂 Reveal Project Folder. OpenCode's native File → Settings remains available.
 - Adds View → 📄 Open File and 🧾 Review Changes, plus session-row Copy Session ID and Reveal Session Folder actions.
 - External utilities come from OpenCode's `options.utilities` map beside the plugin entry: labels are map keys and values are executable names/paths or `{ command, args }` objects with `{folder}`. Built-in defaults are IntelliJ IDEA, Code (**Microsoft Visual Studio Code**, detected from its usual install folders or PATH), Rebased and Windows Terminal; an empty object removes them. Windows only.

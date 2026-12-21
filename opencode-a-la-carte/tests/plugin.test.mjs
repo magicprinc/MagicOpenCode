@@ -264,6 +264,7 @@ function createEnvironment(options = {}) {
             requests: [],
             deniedRequests: [],
             dialogs: [],
+            owners: [],
         };
         const state = {
             disposed: false,
@@ -288,10 +289,12 @@ function createEnvironment(options = {}) {
             confirmResult: winOptions.confirmResult ?? true,
             dialogError: winOptions.dialogError ?? null,
             dialogImpl: winOptions.dialogImpl ?? null,
+            ownerError: winOptions.ownerError ?? null,
             denyServices: new Set(winOptions.denyServices ?? []),
         };
         const focusChanged = createSignal();
         const disposing = createSignal();
+        const routeChanged = createSignal();
         const services = {
             Layout: {
                 OpenSettings(...args) {
@@ -334,11 +337,16 @@ function createEnvironment(options = {}) {
             App: {
                 Platform: state.platform,
                 Route: () => copy(state.route),
+                RouteChanged: routeChanged,
                 PluginOptions: () => copy(state.pluginOptions),
                 HostWindowCount: () => state.hostWindowCount,
             },
             Sessions: {
                 Routed: () => copy(state.routed),
+                SetOwner(sessionId, spec) {
+                    if (state.ownerError) throw state.ownerError;
+                    calls.owners.push({ sessionId, spec: copy(spec ?? null) });
+                },
                 Get(id, server) {
                     return (
                         copy(
@@ -441,8 +449,12 @@ function createEnvironment(options = {}) {
                 state.disposed = true;
                 disposing.fire("window-close");
             },
-            setRoute(route) {
+            setRoute(route, notify = true) {
                 state.route = copy(route);
+                if (notify) {
+                    env.activate();
+                    routeChanged.fire(copy(state.route));
+                }
             },
         };
         env.windows.push(window);
@@ -811,6 +823,103 @@ test("an inactive contract or a reset provider with no click does not execute an
     env.setContract({ epoch: "other-epoch", seq: 0, action: null });
     env.deliver();
     assert.deepEqual(win.calls.settings, []);
+});
+
+// ---------------------------------------------------------------------------------------
+// Current-session sidebar badge
+// ---------------------------------------------------------------------------------------
+
+test("the current routed session gets a 💡 badge and route changes move it", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    assert.deepEqual(win.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡" } }]);
+
+    win.setRoute(ROUTE_B);
+    assert.deepEqual(win.calls.owners, [
+        { sessionId: "ses_a", spec: { badge: "💡" } },
+        { sessionId: "ses_a", spec: null },
+        { sessionId: "ses_b", spec: { badge: "💡" } },
+    ]);
+
+    // A repeated route notification for the same session must not reissue owner updates.
+    win.setRoute({ ...ROUTE_B });
+    assert.equal(win.calls.owners.length, 3);
+
+    win.setRoute({
+        kind: "home",
+        server: "local",
+        sessionId: undefined,
+        directory: "C:\\worktrees\\demo",
+        settingsPage: null,
+    });
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_b", spec: null });
+    assert.equal(win.calls.owners.length, 4);
+
+    win.setRoute({ ...ROUTE_A });
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "💡" } });
+    assert.equal(win.calls.owners.length, 5);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Home, Draft and Settings routes never badge an underlying session", () => {
+    const env = createEnvironment();
+    const settings = env.addWindow({
+        route: {
+            kind: "settings",
+            server: "local",
+            sessionId: "ses_a",
+            directory: null,
+            settingsPage: "general",
+        },
+    });
+    assert.deepEqual(settings.calls.owners, []);
+
+    settings.setRoute({
+        kind: "draft",
+        server: "local",
+        sessionId: "ses_a",
+        directory: "C:\\worktrees\\demo",
+        settingsPage: null,
+    });
+    assert.deepEqual(settings.calls.owners, []);
+
+    settings.setRoute({ ...ROUTE_A });
+    assert.deepEqual(settings.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡" } }]);
+
+    settings.setRoute({
+        kind: "settings",
+        server: "local",
+        sessionId: "ses_a",
+        directory: "C:\\worktrees\\demo",
+        settingsPage: "general",
+    });
+    assert.deepEqual(settings.calls.owners.at(-1), { sessionId: "ses_a", spec: null });
+    assert.deepEqual(settings.calls.toasts, []);
+});
+
+test("each window badges its own routed session independently", () => {
+    const env = createEnvironment();
+    const a = env.addWindow({ route: ROUTE_A });
+    const b = env.addWindow({ route: ROUTE_B });
+    assert.deepEqual(a.calls.owners, [{ sessionId: "ses_a", spec: { badge: "💡" } }]);
+    assert.deepEqual(b.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡" } }]);
+
+    b.setRoute({ ...ROUTE_A });
+    assert.deepEqual(b.calls.owners.at(-2), { sessionId: "ses_b", spec: null });
+    assert.deepEqual(b.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "💡" } });
+    assert.equal(a.calls.owners.length, 1);
+});
+
+test("a SetOwner failure shows one toast and a later route change retries", () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ ownerError: new Error("owner denied") });
+    assert.deepEqual(win.calls.owners, []);
+    assert.equal(win.calls.toasts.length, 1);
+    assert.match(win.calls.toasts[0].message, /Session badge: owner denied/);
+
+    win.state.ownerError = null;
+    win.setRoute(ROUTE_B);
+    assert.deepEqual(win.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡" } }]);
 });
 
 // ---------------------------------------------------------------------------------------
