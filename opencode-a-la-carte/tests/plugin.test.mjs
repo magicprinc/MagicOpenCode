@@ -1059,7 +1059,7 @@ test("Browser success, rejection, unavailable service and non-Windows refusal ar
     assert.match(mac.calls.toasts[0].message, /\+ → Browser/);
 });
 
-test("Experimental Tuning Panel uses dev.knobs when allowed and otherwise points to native Developer Tools without input synthesis", async () => {
+test("Experimental Tuning Panel uses dev.knobs when allowed and otherwise sends the native shortcut", async () => {
     const env = createEnvironment();
     const allowed = env.addWindow({ commandHandler: () => true });
     env.clickMenubar("experimental-knobs", allowed);
@@ -1075,11 +1075,40 @@ test("Experimental Tuning Panel uses dev.knobs when allowed and otherwise points
     env.clickMenubar("experimental-knobs", refused);
     await settle();
     assert.deepEqual(refused.calls.commands, ["dev.knobs"]);
-    assert.equal(refused.calls.runAsync.length, 0);
-    assert.equal(refused.calls.toasts.length, 1);
-    assert.equal(refused.calls.toasts[0].kind, "info");
-    assert.match(refused.calls.toasts[0].message, /Developer Tools/);
-    assert.match(refused.calls.toasts[0].message, /Ctrl\+Alt\+Shift\+K/);
+    assert.equal(refused.calls.runAsync.length, 1);
+    assert.equal(refused.calls.runAsync[0].program, "pwsh");
+    assert.deepEqual(refused.calls.runAsync[0].args.slice(0, 5), [
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+    ]);
+    assert.match(refused.calls.runAsync[0].args[5], /SendKeys/);
+    assert.match(refused.calls.runAsync[0].args[5], /\^%\+k/);
+    assert.equal(refused.calls.runAsync[0].timeout, 5);
+    assert.deepEqual(refused.calls.toasts, []);
+
+    const mac = env.addWindow({
+        route: ROUTE_B,
+        platform: "macos",
+        commandHandler: (id) => id !== "dev.knobs",
+    });
+    env.clickMenubar("experimental-knobs", mac);
+    await settle();
+    assert.equal(mac.calls.runAsync.length, 1);
+    assert.equal(mac.calls.runAsync[0].program, "osascript");
+    assert.match(mac.calls.runAsync[0].args.join(" "), /keystroke "k"/);
+
+    const failed = env.addWindow({
+        commandHandler: (id) => id !== "dev.knobs",
+        runResult: { ok: false, code: 1, stdout: "", stderr: "no desktop session", timedOut: false },
+    });
+    env.clickMenubar("experimental-knobs", failed);
+    await settle();
+    assert.equal(failed.calls.toasts.length, 1);
+    assert.equal(failed.calls.toasts[0].kind, "error");
+    assert.match(failed.calls.toasts[0].message, /no desktop session/);
 });
 
 test("utility helper failures become one error toast and do not escape the menu handler", async () => {

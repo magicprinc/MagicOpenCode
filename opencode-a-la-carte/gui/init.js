@@ -39,6 +39,14 @@ const TUNING_SHORTCUT = "Ctrl+Alt+Shift+K";
 const CURRENT_SESSION_BADGE = "💡";
 // The native browser's contract only accepts http(s) URLs; open a small, predictable page.
 const BROWSER_URL = "https://google.com";
+// Fallback shortcut helper for the tuning panel when dev.knobs is not allowlisted on 2.6.x.
+// The short delay lets the native menu close, then activates OpenCode and sends Ctrl+Alt+Shift+K.
+const TUNING_PANEL_WINDOWS_SCRIPT =
+    "Start-Sleep -Milliseconds 180; $s = New-Object -ComObject WScript.Shell; " +
+    "$p = Get-Process opencode-desktop -ErrorAction SilentlyContinue | " +
+    "Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; " +
+    "if ($p) { try { [void]$s.AppActivate($p.Id); Start-Sleep -Milliseconds 150 } catch {} }; " +
+    "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^%+k')";
 
 // In-memory name shared by all windows. It is never saved to disk.
 const CLAIM_KEY = "windowClaims";
@@ -507,15 +515,35 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    // Explain the native Experimental Tuning Panel (Knobs). Prefer the real command if a future
-    // OpenCode allows it. On 2.6.6 the command is not allowlisted for ordinary plugins, so the
-    // plugin points to OpenCode's own View → Developer Tools item and its shortcut. It never
-    // synthesizes keystrokes and never changes a knob value.
+    // Open the native Experimental Tuning Panel (Knobs). Prefer the real command if a future
+    // OpenCode allowlists it. On 2.6.6 it is denied to ordinary plugins, so fall back to the
+    // panel's own global shortcut through a hidden helper (the same working behavior as the
+    // earlier local plugin). The helper contains no user data and exits after sending the keys.
     function openTuningPanel() {
         try {
             if (Commands.Run("dev.knobs")) return;
         } catch {
-            // Not allowlisted on 2.6.x; explain the native equivalent below.
+            // Not allowlisted on 2.6.x; use the shortcut fallback below.
+        }
+        if (App.Platform === "windows") {
+            runPowerShell("Experimental Tuning Panel", TUNING_PANEL_WINDOWS_SCRIPT, undefined, 5);
+            return;
+        }
+        if (App.Platform === "macos") {
+            runProgram(
+                "Experimental Tuning Panel",
+                {
+                    program: "osascript",
+                    args: [
+                        "-e",
+                        "delay 0.18",
+                        "-e",
+                        'tell application "System Events" to keystroke "k" using {command down, option down, shift down}',
+                    ],
+                },
+                5,
+            );
+            return;
         }
         Toast.Info(
             PRODUCT,
