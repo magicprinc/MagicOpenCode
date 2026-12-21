@@ -75,6 +75,15 @@ Values can be:
 - **An executable name or full path:** for example `"Cursor": "C:\\Tools\\Cursor.exe"` or `"My editor": "myeditor.exe"`. It must resolve to an `.exe` or `.com` file. The folder is appended as one final argument and also used as the working directory. A full path whose file happens to be named `code.exe` stays literal; only the bare `"code"`/`"vscode"` aliases select the built-in Visual Studio Code finder. Every configured definition requires one explicit **Allow external utility?** confirmation per exact label + command + arguments; the dialog shows those details (for a built-in alias it names both the alias and its application, for example `vscode (Microsoft Visual Studio Code)`), and approval is remembered in OpenCode's local plugin data. Only the four exact built-in default entries (original labels, aliases and arguments) are pre-approved without a prompt; a renamed alias or a built-in alias with changed/extra arguments asks first.
 - **An object with arguments:** `{ "command": "C:\\Tools\\My Editor.exe", "args": ["--new-window", "{folder}"] }`. Every `{folder}` is replaced with the target folder. If no argument contains `{folder}`, the folder is appended as the final argument. `args` must be an array of strings.
 
+Built-in alias lookup order (first existing executable wins):
+
+| Alias | Search order |
+|---|---|
+| `idea` | 1. `PATH`: `idea64.exe`, `idea.exe`, `idea.com` → 2. Start Menu `IntelliJ IDEA*.lnk` in `Programs` / `CommonPrograms` (target path) → 3. `%ProgramFiles%\JetBrains\IntelliJ IDEA*\bin\idea64.exe` |
+| `rebased` | 1. `PATH`: `rebased64.exe`, `rebased.exe`, `rebased.com` → 2. Start Menu `Rebased*.lnk` in `Programs` / `CommonPrograms` (target path) → 3. `%ProgramFiles%\detachhead\Rebased\bin\rebased64.exe` |
+| `code` / `vscode` | 1. `%LocalAppData%\Programs\Microsoft VS Code\Code.exe`, `%ProgramFiles%\Microsoft VS Code\Code.exe`, `%ProgramFiles(x86)%\Microsoft VS Code\Code.exe` → 2. `PATH`: `code.exe`, then `code.cmd` → sibling `..\Code.exe` |
+| `wt` | `PATH`: `wt.exe` (including the WindowsApps alias) |
+
 Example with your own tools:
 
 ```jsonc
