@@ -43,14 +43,30 @@ const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Se
 // Emoji choices offered by Edit → Mark Session. A marked session keeps its emoji when left
 // until the user returns to it, which clears the special mark and restores the normal badge.
 const SESSION_MARK_OPTIONS = [
-    { value: "⭐", label: "⭐ Star", description: "Important session" },
-    { value: "🎯", label: "🎯 Target", description: "Focus session" },
-    { value: "🔖", label: "🔖 Bookmark", description: "Come back later" },
-    { value: "📌", label: "📌 Pin", description: "Keep in mind" },
-    { value: "❗", label: "❗ Important", description: "Needs attention" },
-    { value: "✅", label: "✅ Done", description: "Finished" },
-    { value: "🔥", label: "🔥 Hot", description: "Active work" },
-    { value: "💬", label: "💬 Discuss", description: "Discussion" },
+    { group: "Priority", value: "⭐", label: "⭐ Star", description: "Important session" },
+    { group: "Priority", value: "🎯", label: "🎯 Target", description: "Focus session" },
+    { group: "Priority", value: "🔖", label: "🔖 Bookmark", description: "Come back later" },
+    { group: "Priority", value: "📌", label: "📌 Pin", description: "Keep in mind" },
+    { group: "Priority", value: "❗", label: "❗ Important", description: "Needs attention" },
+    { group: "Priority", value: "🔥", label: "🔥 Hot", description: "Active work" },
+    { group: "Status", value: "✅", label: "✅ Done", description: "Finished" },
+    { group: "Status", value: "🏁", label: "🏁 Finished line", description: "Completed or wrapped up" },
+    { group: "Status", value: "⏳", label: "⏳ Waiting", description: "Blocked or waiting" },
+    { group: "Status", value: "⚠️", label: "⚠️ Warning", description: "Risky or needs care" },
+    { group: "Work", value: "🚀", label: "🚀 Launch", description: "Ship or release" },
+    { group: "Work", value: "🧠", label: "🧠 Thinking", description: "Design or reasoning" },
+    { group: "Work", value: "🛠️", label: "🛠️ Building", description: "Implementation work" },
+    { group: "Work", value: "🐞", label: "🐞 Bug", description: "Debugging or bug fix" },
+    { group: "Work", value: "🧪", label: "🧪 Experiment", description: "Experimental branch" },
+    { group: "Work", value: "📚", label: "📚 Docs", description: "Documentation" },
+    { group: "Work", value: "🔍", label: "🔍 Research", description: "Investigation" },
+    { group: "Work", value: "🎨", label: "🎨 Design", description: "UI or design work" },
+    { group: "Work", value: "💰", label: "💰 Money", description: "Billing or business" },
+    { group: "Work", value: "💬", label: "💬 Discuss", description: "Discussion" },
+    { group: "Work", value: "📝", label: "📝 Notes", description: "Notes or draft" },
+    { group: "Work", value: "🧩", label: "🧩 Feature", description: "Feature work" },
+    { group: "Personal", value: "❤️", label: "❤️ Favorite", description: "Personal favorite" },
+    { group: "Personal", value: "🗓️", label: "🗓️ Planned", description: "Planned for later" },
 ];
 // The native browser's contract only accepts http(s) URLs; open a small, predictable page.
 const BROWSER_URL = "https://google.com";
@@ -520,6 +536,19 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    // Copy a timeline message id from OpenCode's session.message menu.
+    function copyMessageId(messageId, context) {
+        try {
+            const direct = typeof messageId === "string" ? messageId.trim() : "";
+            const contextual = context && typeof context.messageId === "string" ? context.messageId.trim() : "";
+            const id = direct || contextual;
+            if (!id) throw new Error("no message was selected");
+            System.CopyText(id);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Copy Message ID: ${errorText(error)}`);
+        }
+    }
+
     // Reveal the clicked session's workspace folder in the system file manager.
     function revealSessionFolder(sessionId) {
         try {
@@ -713,7 +742,87 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     });
 
-    // Also expose Copy Project Path in OpenCode's command palette.
+    // Temporary UI markers in every other shell slot, so the possible placements can be seen.
+    function uiLabChip(id, label, color) {
+        return ui.row(
+            { key: `ui-demo-${id}`, pad: 6, gap: 6, align: "center", radius: 8, fill: "surface-2", border: "border-weak", borderWidth: 1 },
+            [ui.icon("globe", { size: 14, color }), ui.text(label, { size: 11, color: "text-weak", noWrap: true }), ui.badge({ text: "UI", variant: "accent" })],
+        );
+    }
+    function addUiDemoSlot(id, at, build) {
+        ctx.AddSlot({
+            id: `ui-demo-${id}`,
+            at,
+            order: 0,
+            render: (view) => view.Memo(`ui-demo-${id}`, uiDemoChanged.Version(), () => build(view)),
+        });
+    }
+    addUiDemoSlot("titlebar", "titlebar.end", () => ui.badge({ key: "ui-demo-titlebar", text: `UI Lab #${uiDemoClicks}`, icon: "globe", variant: "accent" }));
+    addUiDemoSlot("sidebar-header", "sidebar.header", () =>
+        ui.button({
+            key: "ui-demo-sidebar-header",
+            text: "UI",
+            help: "Temporary UI Lab demo",
+            variant: "outline",
+            size: "small",
+            onPress: () => {
+                uiDemoClicks += 1;
+                uiDemoChanged.Fire();
+            },
+        }),
+    );
+    addUiDemoSlot("sidebar-section", "sidebar.section", () =>
+        ui.col({ key: "ui-demo-sidebar-section", w: "full", pad: 8, gap: 6, radius: 10, fill: "surface-2", border: "border-weak", borderWidth: 1 }, [
+            ui.row({ w: "full", gap: 6, align: "center" }, [
+                ui.icon("globe", { size: 14, color: "status-info" }),
+                ui.text("UI Lab · sidebar.section", { size: 11, color: "text-weak", grow: 1 }),
+                ui.badge({ text: `#${uiDemoClicks}`, variant: "accent" }),
+            ]),
+            ui.progressBar({ value: (uiDemoClicks % 4) * 25, max: 100, height: 4, tone: "success" }),
+        ]),
+    );
+    addUiDemoSlot("window-top", "window.top", () =>
+        ui.row({ key: "ui-demo-window-top", w: "full", h: 26, px: 10, gap: 8, align: "center", fill: "surface-2" }, [
+            ui.icon("globe", { size: 14, color: "status-info" }),
+            ui.text("UI Lab · window.top", { size: 11, color: "text-weak" }),
+            ui.spacer(),
+            ui.badge({ text: `#${uiDemoClicks}`, variant: "accent" }),
+        ]),
+    );
+    addUiDemoSlot("window-bottom", "window.bottom", () =>
+        ui.row({ key: "ui-demo-window-bottom", w: "full", h: 26, px: 10, gap: 8, align: "center", fill: "surface-2" }, [
+            ui.icon("globe", { size: 14, color: "status-warning" }),
+            ui.text("UI Lab · window.bottom", { size: 11, color: "text-weak" }),
+            ui.spacer(),
+            ui.badge({ text: `#${uiDemoClicks}`, variant: "accent" }),
+        ]),
+    );
+    addUiDemoSlot("window-right", "window.right", () =>
+        ui.col({ key: "ui-demo-window-right", w: 40, h: "full", pad: 6, gap: 6, align: "center", justify: "center", fill: "surface-2" }, [
+            ui.icon("globe", { size: 16, color: "status-info" }),
+            ui.badge({ text: "UI", variant: "accent" }),
+            ui.text("Lab", { size: 10, color: "text-weaker" }),
+        ]),
+    );
+    addUiDemoSlot("window-overlay", "window.overlay", () =>
+        ui.row({ key: "ui-demo-window-overlay", pin: { left: 12, bottom: 12 }, pad: 6, gap: 6, align: "center", radius: 8, fill: "surface-2", border: "border-weak", borderWidth: 1 }, [
+            ui.icon("globe", { size: 14, color: "status-warning" }),
+            ui.text("UI Lab · window.overlay", { size: 11, color: "text-weak" }),
+        ]),
+    );
+    addUiDemoSlot("home", "home.main", () => uiLabChip("home", "UI Lab · home.main", "status-success"));
+    addUiDemoSlot("new-session", "new-session.composer.after", () => uiLabChip("new-session", "UI Lab · new-session.composer.after", "status-info"));
+    addUiDemoSlot("session-header", "session.header", () => uiLabChip("session-header", "UI Lab · session.header", "status-warning"));
+    addUiDemoSlot("location-menu", "session.location.menu", () => uiLabChip("location-menu", "UI Lab · session.location.menu", "status-info"));
+    addUiDemoSlot("panel-end", "session.panel.end", () => uiLabChip("panel-end", "UI Lab · session.panel.end", "status-success"));
+    addUiDemoSlot("panel-new", "session.panel.new", () => uiLabChip("panel-new", "UI Lab · session.panel.new", "status-info"));
+    addUiDemoSlot("panel-new-list", "session.panel.new.list", () => uiLabChip("panel-new-list", "UI Lab · session.panel.new.list", "status-success"));
+    addUiDemoSlot("message-footer", "session.message.footer", () => uiLabChip("message-footer", "UI Lab · session.message.footer", "status-warning"));
+    addUiDemoSlot("message-menu", "session.message.menu", () => uiLabChip("message-menu", "UI Lab · session.message.menu", "status-info"));
+    addUiDemoSlot("composer-before", "composer.before", () => uiLabChip("composer-before", "UI Lab · composer.before", "status-success"));
+    addUiDemoSlot("composer-toolbar", "composer.toolbar", () => ui.badge({ key: "ui-demo-composer-toolbar", text: `UI Lab #${uiDemoClicks}`, icon: "globe", variant: "accent" }));
+
+    // Also expose Copy Project Path and Mark Session in OpenCode's command palette.
     ctx.AddCommand({
         id: "copy-project-path",
         title: "Copy Project Path",
@@ -722,6 +831,15 @@ module.exports = plugin.defineWindow((ctx) => {
         group: "Go",
         order: 700,
         run: () => copyProjectPath(),
+    });
+    ctx.AddCommand({
+        id: "mark-session",
+        title: "Mark Session",
+        description: "Choose an emoji mark for the current session",
+        keywords: "mark session emoji bookmark tag label",
+        group: "Session",
+        order: 710,
+        run: () => markCurrentSession(),
     });
 
     // Right-click menu entries for session rows. OpenCode calls `run` with the clicked session
@@ -737,6 +855,12 @@ module.exports = plugin.defineWindow((ctx) => {
         menu: "session.row",
         title: "Reveal Session Folder",
         run: (sessionId) => revealSessionFolder(sessionId),
+    });
+    ctx.AddMenuItem({
+        id: "copy-message-id",
+        menu: "session.message",
+        title: "Copy Message ID",
+        run: (messageId, context) => copyMessageId(messageId, context),
     });
     for (let index = 0; index < utilities.length; index += 1) {
         const entry = utilities[index];

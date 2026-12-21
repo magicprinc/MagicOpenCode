@@ -302,6 +302,7 @@ function createEnvironment(options = {}) {
             slotsVersion: 0,
             runAsync: [],
             sessionMenu: [],
+            messageMenu: [],
             requests: [],
             deniedRequests: [],
             dialogs: [],
@@ -509,7 +510,8 @@ function createEnvironment(options = {}) {
                 calls.slots.push(spec);
             },
             AddMenuItem(spec) {
-                calls.sessionMenu.push(spec);
+                if (spec.menu === "session.message") calls.messageMenu.push(spec);
+                else calls.sessionMenu.push(spec);
             },
             AddCommand(spec) {
                 calls.registeredCommands.push(spec);
@@ -1052,8 +1054,11 @@ test("Mark Session keeps the chosen emoji while away and clears it on return", a
     await settle();
     assert.equal(win.calls.selects.length, 1);
     assert.equal(win.calls.selects[0].title, "Mark Session");
-    assert.ok(win.calls.selects[0].options.filter((option) => option.value !== "").length >= 6);
-    assert.ok(win.calls.selects[0].options.some((option) => option.value === "⭐"));
+    const emojiOptions = win.calls.selects[0].options.filter((option) => option.value !== "");
+    assert.ok(emojiOptions.length >= 20);
+    assert.equal(new Set(emojiOptions.map((option) => option.value)).size, emojiOptions.length);
+    assert.ok(emojiOptions.some((option) => option.value === "⭐"));
+    assert.ok(emojiOptions.some((option) => option.value === "🚀"));
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "⭐ 21 Dec 18:01:05" } });
 
     win.state.now = new Date(2026, 11, 21, 18, 5, 27).getTime();
@@ -1105,9 +1110,36 @@ test("Mark Session can clear a mark and requires an active session", async () =>
     assert.match(home.calls.toasts[0].message, /no active session/);
 });
 
-test("temporary sidebar UI demo renders an interactive card and its buttons work", () => {
+test("temporary UI demos are registered in every shell slot and the sidebar card is interactive", () => {
     const env = createEnvironment();
     const win = env.addWindow({ commandHandler: (id) => id !== "dev.knobs" });
+    const expectedSlots = [
+        "window.top",
+        "window.bottom",
+        "window.right",
+        "window.overlay",
+        "titlebar.end",
+        "sidebar.header",
+        "sidebar.section",
+        "sidebar.footer",
+        "home.main",
+        "new-session.composer.after",
+        "session.header",
+        "session.location.menu",
+        "session.panel.end",
+        "session.panel.new",
+        "session.panel.new.list",
+        "session.message.footer",
+        "session.message.menu",
+        "composer.before",
+        "composer.toolbar",
+    ].sort();
+    assert.deepEqual(win.calls.slots.map((slot) => slot.at).sort(), expectedSlots);
+    for (const slot of win.calls.slots) {
+        const rendered = win.renderSlot(slot.id);
+        assert.ok(rendered, `slot ${slot.at} should render a UI node`);
+    }
+
     const first = win.renderSlot("ui-demo");
     assert.equal(first.type, "col");
     const canvas = findUiNode(first, (node) => node.type === "canvas");
@@ -1670,6 +1702,38 @@ test("Copy Project Path is registered in the command palette and copies silently
     await settle();
     assert.deepEqual(win.calls.copied, ["C:\\projects\\demo"]);
     assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Mark Session is registered in the command palette and applies the chosen emoji", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ selectResult: "🚀" });
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "mark-session");
+    assert.ok(command, "mark-session command should be registered");
+    assert.equal(command.title, "Mark Session");
+    assert.equal(command.group, "Session");
+    command.run();
+    await settle();
+    assert.equal(win.calls.selects.length, 1);
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "🚀 21 Dec 18:01:05" } });
+});
+
+test("Copy Message ID copies the clicked id or context id silently and reports a missing id", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const item = win.calls.messageMenu.find((entry) => entry.id === "copy-message-id");
+    assert.ok(item, "copy-message-id item should be registered in session.message");
+    assert.equal(item.menu, "session.message");
+    assert.equal(item.title, "Copy Message ID");
+
+    item.run("msg_1", { sessionId: "ses_a", messageId: "msg_1", role: "assistant", text: "hello" });
+    item.run("", { sessionId: "ses_a", messageId: " msg_2 ", role: "user", text: "hi" });
+    assert.deepEqual(win.calls.copied, ["msg_1", "msg_2"]);
+    assert.deepEqual(win.calls.toasts, []);
+
+    item.run("", {});
+    assert.equal(win.calls.toasts.length, 1);
+    assert.equal(win.calls.toasts[0].kind, "error");
+    assert.match(win.calls.toasts[0].message, /no message was selected/);
 });
 
 test("Help menu copies and reveals the OpenCode logs folder and reports missing paths", async () => {
