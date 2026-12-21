@@ -23,6 +23,34 @@ const SPECIAL_ACTIONS = [
 const ACTION = /^([\p{L}]+(?:-[\p{L}]+)*)(?=$|[\s,:;—–]|[.!?](?=\s|$))/u;
 // A lone number, emoji or punctuation mark needs no LLM cleanup and is kept offline.
 const LOCAL_ONLY = /^[\p{P}\p{S}\p{N}\p{M}\s]+$/u;
+// Spoken aliases are resolved locally before any model call. Keep the canonical
+// action names on the right so aliases share prompts, models and validation.
+const ACTION_ALIASES = new Map([
+  ["почисти", "cleanup"],
+  ["переведи", "translate"],
+  ["перевод", "translate"],
+  ["перевести", "translate"],
+  ["смайл", "emoji"],
+  ["смайлик", "emoji"],
+  ["эмоджи", "emoji"],
+  ["эмодзи", "emoji"],
+  ["дело", "task"],
+  ["linkedin", "linkedin"],
+  ["линкедин", "linkedin"],
+  ["линкидин", "linkedin"],
+  ["линкидын", "linkedin"],
+  ["линкдин", "linkedin"],
+  ["по-русски", "explain"],
+  ["объясни", "explain"],
+  ["анекдот", "joke"],
+  ["перефразируй", "rephrase"],
+  ["кратко", "summary"],
+  ["отформатируй", "format"],
+  ["unicode", "unicode"],
+  ["юникод", "unicode"],
+  ["отвечай", "answer"],
+  ["action_items", "action_items"],
+]);
 
 /**
  * Strip only the connector after an action word, never characters of its argument.
@@ -132,20 +160,7 @@ export function resolveRoute(text, context) {
   }
   if (!body) return { kind: "passthrough" };
 
-  if (action === "почисти") return commandRoute("cleanup", body);
-  if (action === "переведи") return commandRoute("translate", body);
-  if (action === "смайл") return commandRoute("emoji", body);
-  if (action === "дело") return commandRoute("task", body);
-  // GigaAM hears "LinkedIn" in several ways; accept all common variants.
-  if (["linkedin", "линкедин", "линкидин", "линкидын", "линкдин"].includes(action)) return commandRoute("linkedin", body);
-  // «объясни» stays a silent alias for phrases learned before the rename.
-  if (action === "по-русски" || action === "объясни") return commandRoute("explain", body);
-  if (action === "анекдот") return commandRoute("joke", body);
-  if (action === "перефразируй") return commandRoute("rephrase", body);
-  if (action === "кратко") return commandRoute("summary", body);
-  if (action === "отформатируй") return commandRoute("format", body);
-  if (action === "unicode" || action === "юникод") return commandRoute("unicode", body);
-  if (action === "отвечай") return commandRoute("answer", body);
-  if (action === "action_items") return commandRoute("action_items", body);
-  return { kind: "passthrough" };
+  const canonical = ACTION_ALIASES.get(action);
+  if (!canonical) return { kind: "passthrough" };
+  return commandRoute(canonical, body);
 }

@@ -114,6 +114,30 @@ test("all listed live paths follow the tested prompts and exact model references
   assert.match(buildAnswerPrompt("вопрос", [{ title: "Т", url: "https://example.com", text: "Факт" }]), /"question":"вопрос"/);
 });
 
+test("spoken action aliases route locally to the canonical model and prompt", () => {
+  const aliases = [
+    ["translate", ["переведи", "перевод", "перевести"], "Проверь SMS"],
+    ["emoji", ["смайл", "смайлик", "эмоджи", "эмодзи"], "старый поезд"],
+  ];
+  for (const [action, phrases, input] of aliases) {
+    const expected = model(phrases[0], input);
+    assert.equal(expected.action, action);
+    for (const phrase of phrases) {
+      const actual = model(phrase, input);
+      assert.deepEqual(actual, expected, phrase);
+      assert.equal(actual.action, action, phrase);
+      assert.equal(actual.input, input, phrase);
+      assert.equal(actual.prompt, `${ACTIONS[action].system}\n${JSON.stringify(input)}`, phrase);
+      const clip = resolveRoute(`Ну-ка, ${phrase} буфер`, appContext);
+      assert.equal(clip.action, action, phrase);
+      assert.equal(clip.source, "clipboard", phrase);
+    }
+  }
+  for (const phrase of ["Ну-ка, перевод", "Ну-ка, смайлик", "Ну-ка, эмоджи"]) {
+    assert.deepEqual(resolveRoute(phrase, appContext), { kind: "passthrough" }, phrase);
+  }
+});
+
 test("prefix variants, a technical word starting like the prefix, and unknown commands", () => {
   for (const prefix of ["Ну-ка,", "нука", "Ну ка", "  НУ–КА: "]) {
     assert.equal(resolveRoute(`${prefix} переведи проверь`, appContext).action, "translate");

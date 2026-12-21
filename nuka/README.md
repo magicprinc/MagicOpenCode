@@ -27,12 +27,12 @@ Hold **Right Shift**, speak, release. Hex pastes the result into the field that 
 | Command | What it does | Model |
 |---|---|---|
 | `Right Shift` + dictation | Clean spelling, endings, punctuation, casing, IT terminology; write spoken numbers as digits | `deepseek/deepseek-flash#none` |
-| `Ну-ка, переведи <text>` | Natural English translation for engineers | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, переведи <text>` / `перевод` / `перевести` | Natural English translation for engineers | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, по-русски <text>` | Translate into Russian and explain plainly, including LinkedIn Jargon/HR buzzwords and technical terms | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, перефразируй <text>` | Remove rudeness, fix grammar, dress the phrase in polite, expert-level wording | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, кратко <text>` | Short, structured summary of text or a fetched page | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, отформатируй <text>` | Clean and format text with paragraphs, lists, light Markdown where useful and a few fitting emojis for informal text; ready to paste into chat or documents | `deepseek/deepseek-flash#low` |
-| `Ну-ка, смайл <description>` | Exactly one Unicode emoji | `deepseek/deepseek-flash#low` |
+| `Ну-ка, смайл <description>` / `смайлик` / `эмоджи` / `эмодзи` | Exactly one Unicode emoji | `deepseek/deepseek-flash#low` |
 | `Ну-ка, Unicode <description>` | Exactly one Unicode symbol (`×`, `→`, `№`, …); `юникод` is accepted too | `deepseek/deepseek-flash#none` |
 | `Ну-ка, дело <description>` | Append a cleaned task to `INBOX.md` and return its unique anchor | `deepseek/deepseek-flash#none` |
 | `Ну-ка, LinkedIn <phrase>` | Turn a plain phrase into a credible, sendable LinkedIn/HR post with pompous corporate phrasing, English buzzwords and emojis | `openai/gpt-6.2-sol#high` |
