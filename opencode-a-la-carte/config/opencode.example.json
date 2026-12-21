@@ -1,6 +1,16 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
-    "opencode-a-la-carte"
+    {
+      "package": "opencode-a-la-carte",
+      "options": {
+        "utilities": {
+          "💡 IntelliJ IDEA": "idea",
+          "🤖 Code": "code",
+          "🔀 Rebased": "rebased",
+          "🪟 Windows Terminal": "wt"
+        }
+      }
+    }
   ]
 }

@@ -2,9 +2,9 @@
 
 **Add the actions you want to OpenCode's menus.**
 
-A small, dependency-free **OpenCode Desktop** GUI plugin that adds the missing actions to the native menu bar: Settings, session search, the command palette, Automations, experimental settings/tuning, Home and Quick Open.
+A small, dependency-free **OpenCode Desktop** GUI plugin that adds useful entries to the native menu bar and session right-click menus: Settings, Extensions, session search, the command palette, Automations, experimental settings/tuning, Home, Quick Open, right-side Terminal/Browser shortcuts, Open File, Review Changes, Copy Project Path, Reveal Project Folder, and configurable launchers for Visual Studio Code, IntelliJ IDEA, Rebased, Windows Terminal or any other Windows executable you add.
 
-It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). The plugin was load-checked on OpenCode Desktop 2.6.6 on Windows; menu dispatch is covered by the test suite. Legacy Electron 2.5 GUI bundles are not supported. This is a community plugin, not an official OpenCode product.
+It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It is a community plugin, not an official OpenCode product. Legacy Electron 2.5 GUI bundles are not supported.
 
 ## Menu items
 
@@ -12,21 +12,106 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). The 
 
 | Menu | Item | Shortcut | What it does |
 |---|---|---|---|
-| Edit | Settings… | `mod+,` | Opens Settings (`Layout.OpenSettings()`) |
-| Edit | Find in Session… | `mod+f` | Runs the app's Find command |
-| Edit | Command Palette… | `mod+k` | Runs the app's Command Palette command |
-| View | Search Sessions… | `mod+shift+f` | Runs the app's session search |
-| View | Automations | — | Opens Automations |
-| View | Experimental Settings… | — | Opens Settings on the experimental page |
-| View | Experimental Tuning Panel… | `mod+alt+shift+k` | Runs `dev.knobs` when allowlisted; otherwise triggers the built-in tuning shortcut (see Permissions) |
-| Go | Home | — | Opens Home |
-| Go | Quick Open… | `mod+o` | Runs Quick Open |
+| Edit | ⚙️ Settings | — | Opens Settings; first among the plugin's Edit entries; native File → Settings stays untouched |
+| Edit | 🧩 Extensions | — | Opens Settings on the Extensions page for MCPs, plugins and skills |
+| Edit | 🔎 Find in Session | `mod+f` | Runs the app's Find command |
+| Edit | 🔍 Search Sessions | `mod+shift+f` | Runs the app's session search |
+| Edit | 🧪 Experimental Settings | — | Opens Settings on the experimental page |
+| View | 💻 Terminal | — | Opens a terminal via the same `Terminal.New` call as the side panel's + → Terminal |
+| View | 🌐 Browser | — | Calls `Browser.OpenAsync` for a blank tab in the routed session. If OpenCode refuses the third-party call (returns null), a toast points to the native **+ → Browser** entry; no keys are synthesized |
+| View | ⌨️ Command Palette | `mod+k` | Runs the app's Command Palette command |
+| View | ⏱️ Automations | — | Opens Automations |
+| View | 🎛️ Experimental Tuning Panel | — | Runs `dev.knobs` if a future version allowlists it for plugins; otherwise a toast points to OpenCode's native **View → Developer Tools** item (its shortcut is `mod+alt+shift+k` on the target build). It never changes a knob value |
+| View | 📄 Open File | — | Runs the built-in `file.browse` command for the routed session |
+| View | 🧾 Review Changes | — | Runs the built-in `review.open` command for the routed session |
+| Go | 🏠 Home | — | Opens Home |
+| Go | ⚡ Quick Open | `mod+o` | Runs Quick Open |
+| Go | configured utilities | — | Launches an external app in the current project folder; defaults are listed under [External utilities](#external-utilities) |
+| Go | 📋 Copy Project Path | — | Copies the current project's canonical folder to the clipboard |
+| Go | 📂 Reveal Project Folder | — | Shows the current project folder in the system file manager |
 
-If a command is unavailable, the plugin shows a clear error toast instead of silently doing nothing.
+Plugin menu labels have no trailing ellipsis. OpenCode 2.6.6 has no icon field for application-menu entries, so built-in labels start with one restrained emoji. User-configured utility labels appear exactly as written.
+
+### Session right-click menu
+
+The public `session.row` menu hook adds these entries to session rows (sidebar, tabs, Home and header). They act on the clicked session:
+
+| Item | What it does |
+|---|---|
+| Copy Session ID | Copies the clicked session's id |
+| Reveal Session Folder | Shows the clicked session's workspace folder in the file manager |
+| configured utilities | Launches an external app in the clicked session's workspace folder; defaults to IntelliJ IDEA, Code (Visual Studio Code), Rebased and Windows Terminal |
+
+OpenCode 2.6.6 has no plugin hook for the project-group popup in the left sidebar, so that menu cannot be extended by a plugin.
+
+## External utilities
+
+Utilities live beside the plugin entry in OpenCode's own `opencode.json(c)`. With the npm package, add an object entry instead of a plain string:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "opencode-a-la-carte",
+      "options": {
+        "utilities": {
+          "💡 IntelliJ IDEA": "idea",
+          "🤖 Code": "code",
+          "🔀 Rebased": "rebased",
+          "🪟 Windows Terminal": "wt"
+        }
+      }
+    }
+  ]
+}
+```
+
+`utilities` is an ordered object: **each key is the menu label and its value is the utility**. If `utilities` is omitted, the four entries above are used. If `utilities` is present, it replaces that list completely, so remove entries you do not use, change their labels, or add your own. An empty `"utilities": {}` removes all external launchers.
+
+Values can be:
+
+- **A built-in alias:** `"code"` or `"vscode"` finds Microsoft Visual Studio Code's `Code.exe` in the usual user/system install folders or on `PATH`; `"idea"` and `"rebased"` use their Start Menu shortcut target (or usual install path); `"wt"` finds `wt.exe`. The `wt` alias runs `wt -d <folder>`.
+- **An executable name or full path:** for example `"Cursor": "C:\\Tools\\Cursor.exe"` or `"My editor": "myeditor.exe"`. It must resolve to an `.exe` or `.com` file. The folder is appended as one final argument and also used as the working directory. A full path whose file happens to be named `code.exe` stays literal; only the bare `"code"`/`"vscode"` aliases select the built-in Visual Studio Code finder. Every configured definition requires one explicit **Allow external utility?** confirmation per exact label + command + arguments; the dialog shows those details (for a built-in alias it names both the alias and its application, for example `vscode (Microsoft Visual Studio Code)`), and approval is remembered in OpenCode's local plugin data. Only the four exact built-in default entries (original labels, aliases and arguments) are pre-approved without a prompt; a renamed alias or a built-in alias with changed/extra arguments asks first.
+- **An object with arguments:** `{ "command": "C:\\Tools\\My Editor.exe", "args": ["--new-window", "{folder}"] }`. Every `{folder}` is replaced with the target folder. If no argument contains `{folder}`, the folder is appended as the final argument. `args` must be an array of strings.
+
+Example with your own tools:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "opencode-a-la-carte",
+      "options": {
+        "utilities": {
+          "Cursor": "C:\\Tools\\Cursor.exe",
+          "Total Commander": { "command": "C:\\Tools\\totalcmd64.exe", "args": ["/O", "{folder}"] },
+          "Terminal at folder": { "command": "wt", "args": ["-d", "{folder}"] }
+        }
+      }
+    }
+  ]
+}
+```
+
+Notes:
+
+- These launchers currently run on **Windows** only; other platforms do not register or show utility entries.
+- Utilities require the window's **active OpenCode server to run on this computer** (`Servers.Endpoint(...).sameMachine`). OpenCode merges server-provided plugin options over local ones and caches them process-wide, so a remote or previously active server could name a local executable. While a remote server is active, utility clicks show an error and launch nothing; the local-server condition is checked again when an approval dialog resolves. Any definition merged from options still requires the explicit local confirmation above the first time its exact definition is used. Only the four exact built-in defaults (Visual Studio Code, IntelliJ IDEA, Rebased, Windows Terminal with their original labels and arguments) are pre-approved; that fixed text lives in the plugin, not in options.
+- Editing `opencode.json(c)` and reloading the plugin in **Settings → Extensions → Plugins** refreshes the menu labels. The plugin reads options when it starts; an invalid entry is skipped and an error toast names it. Invalid values, empty labels or arguments, line breaks, duplicate visible labels (for example `"Editor"` and `" Editor "`), and more than 40 entries are rejected. Every Go-menu click carries a fingerprint of its complete definition, so a stale menu item can never launch a different utility after a reload.
+- The plugin never treats folder names or configured strings as PowerShell source. The folder and argument list are passed to a fixed helper as environment data and then passed to the executable as separate arguments. Values are not sent over the network and no shell evaluation is used. This is why utilities are limited to executables and argument arrays rather than arbitrary shell commands.
+- With manual/local plugin entries, OpenCode's options are keyed by the configured package identifier. Use the npm object entry above when configuring utilities; a manual `./plugins/opencode-a-la-carte` string entry keeps working with the four defaults.
+
+### Which folder is used?
+
+- **Go → utility / Copy Project Path / Reveal Project Folder:** the current project's folder. For a session, the plugin asks OpenCode for the project list (`GET /api/project`) and uses the canonical folder of the session's project. On Home or a draft page it uses the current folder shown by OpenCode. If there is no project folder, or it is on a remote server, the action shows an error and launches nothing.
+- **Session right-click → utility / Reveal Session Folder:** the clicked session's workspace folder. OpenCode gives the row hook only a session id, so the plugin checks every connected server; if the same id exists on more than one server, it refuses rather than choosing a local session by mistake.
+- Remote sessions and remote projects are never mapped to a local path.
 
 ## Installation
 
-### From npm (recommended after release)
+### From npm
 
 Once the package is published to npm, install it with the official OpenCode CLI:
 
@@ -34,24 +119,13 @@ Once the package is published to npm, install it with the official OpenCode CLI:
 opencode plugin add opencode-a-la-carte
 ```
 
-This adds `"opencode-a-la-carte"` to the `plugins` array in your global configuration (`~/.config/opencode/opencode.json(c)` on Windows; config applies live). You can also add it by hand (see `config/opencode.example.json`):
+This adds `"opencode-a-la-carte"` to the `plugins` array in your global configuration (`~/.config/opencode/opencode.json(c)`; on Windows that is `%USERPROFILE%\.config\opencode\opencode.json(c)`). You can also use the object form with options from `config/opencode.example.json`.
 
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": [
-    "opencode-a-la-carte"
-  ]
-}
-```
-
-On first run, OpenCode Desktop asks you to enable **opencode-a-la-carte** in **Settings → Extensions → Plugins** and lists its source and requested capability (`process`). Approve it once; the approval is tied to the plugin files' SHA-256, so a changed file asks again.
-
-> The intended npm package name is `opencode-a-la-carte` (available as of 2026-12-21). Until the first public release, use the manual or source install below.
+On first run, OpenCode Desktop asks you to enable **opencode-a-la-carte** in **Settings → Extensions → Plugins** and lists its source and requested capabilities (`process`, `terminal`, `embeds`). Approve it once; approval is tied to the plugin files' SHA-256, so changed files ask again.
 
 ### Manual install (no npm publish needed)
 
-1. Get the plugin files. Either download `opencode-a-la-carte-1.0.0.zip` from a GitHub release and extract it, or copy the three files from this repository's `gui/` folder: `plugin.toml`, `init.js`, `app.js`.
+1. Get the plugin files. Either download `opencode-a-la-carte-1.0.0.zip` from a GitHub release and extract it, or copy the four files from this repository's `gui/` folder: `plugin.toml`, `init.js`, `app.js`, `shared.js`.
 2. Copy them into the OpenCode Desktop plugin folder, with `plugin.toml` directly inside:
    - **Windows:** `%USERPROFILE%\.config\opencode\plugins\opencode-a-la-carte\`
    - **macOS/Linux:** `~/.config/opencode/plugins/opencode-a-la-carte/`
@@ -66,7 +140,7 @@ On first run, OpenCode Desktop asks you to enable **opencode-a-la-carte** in **S
 }
 ```
 
-4. Reload OpenCode or reopen the window, then enable **opencode-a-la-carte** in **Settings → Extensions → Plugins**.
+4. Reload OpenCode or reopen the window, then enable **opencode-a-la-carte** in **Settings → Extensions → Plugins**. A manual entry uses the built-in four utilities; see [External utilities](#external-utilities) for the npm object form used to configure the list.
 
 You can also build the ZIP yourself: `npm run build` creates `dist/opencode-a-la-carte/` and `dist/opencode-a-la-carte-1.0.0.zip`.
 
@@ -82,23 +156,32 @@ With OpenCode Desktop 2.6.x installed, run the app once with a plugin directory 
 opencode-desktop --plugin-dir <folder-containing-the-plugin>
 ```
 
-`--plugin-dir` runs plugins from that folder for this launch without the trust prompt. For example, create a folder containing a copy/symlink of `gui/` named `opencode-a-la-carte` (so the folder has `opencode-a-la-carte/plugin.toml`), and pass the parent folder. Use `opencode-desktop --plugin-index` to verify the plugin and its menu items loaded.
+`--plugin-dir` runs plugins from that folder for this launch without the trust prompt. For example, create a folder containing a copy/symlink of this project's `gui/` named `opencode-a-la-carte` (so the folder has `opencode-a-la-carte/plugin.toml`), and pass the parent folder. Use `opencode-desktop --plugin-index` to verify the plugin loaded.
 
 ## Permissions and safety
 
-The manifest declares one capability:
+The manifest declares three capabilities:
 
-- **`process`** — used **only** by **View → Experimental Tuning Panel…** as a fallback when the tuning command is not allowlisted. On Windows it starts a short-lived hidden `pwsh` process that sends `Ctrl+Alt+Shift+K`; on macOS it uses `osascript` to send `Cmd+Alt+Shift+K`; on other platforms it only shows a toast telling you the shortcut. Errors from the spawn are shown as a toast and never escape the menu handler. If the host allows `Commands.Run("dev.knobs")`, no process is started.
-- No `network`, `workspace-write`, `server-write`, `secrets`, `terminal`, clipboard, window or shader capabilities are requested.
-- The plugin does not read or write files, does not make network requests and does not collect telemetry. Menu clicks are forwarded from the app half to the focused window half through the in-process contract `opencode-a-la-carte`.
+- **`process`** — used only by **Go and session-menu external utilities** (Windows only). A short-lived hidden `pwsh` helper resolves the chosen executable and starts it with the target folder as a separate argument and working directory. The helper validates that the folder exists before starting anything. Errors are shown as toasts; the helper exits after launching. The `Process` service is looked up lazily inside that action, so a denied capability shows a toast and does not break other menu entries.
+- **`terminal`** — required by OpenCode to look up the `Terminal` service used by **View → 💻 Terminal** (`Terminal.New`). The service is looked up lazily inside that action, so a denied capability shows a toast and does not break the rest of the plugin.
+- **`embeds`** — required by OpenCode to look up the `Browser` service used by **View → 🌐 Browser** (`Browser.OpenAsync` on `about:blank`). It is also looked up lazily. If OpenCode returns null for a third-party plugin, the plugin respects that refusal: no `Ctrl+Alt+B` or other keys are synthesized, and a toast tells you to use the side panel's **+ → Browser**.
 
-If you do not want to grant `process`, do not enable the plugin (or remove the Experimental Tuning Panel entry before publishing your own build). Everything else in the plugin uses only non-privileged `Layout` and `Commands` services.
+No `network`, `workspace-write`, `server-write`, `secrets`, `clipboard-read`, `windows` or `shaders` capabilities are requested. The plugin reads OpenCode's plugin options and public read-only APIs (route, sessions, projects), copies text with `System.CopyText`, reveals folders with `System.Reveal`, and does not write files directly, make network requests, or collect telemetry. Menu clicks travel between the app and window halves through the in-process contract `opencode-a-la-carte`.
+
+## Known limits
+
+- OpenCode 2.6.6 does not expose `dev.knobs` or `browser.open` to unprivileged plugins, and its app half cannot read the clicked window's route (`App.Route()` throws there). The plugin does not synthesize operating-system keys after those refusals. **🌐 Browser** tries the direct public call and otherwise tells you to use **+ → Browser**; **🎛️ Experimental Tuning Panel** points to OpenCode's own **View → Developer Tools** item. The plugin never changes a knob value.
+- OpenCode's shared menu callback has no window argument. Each window half tracks `ctx.FocusChanged`, waits one deferred host event batch so pending focus signals are applied, and only the focused window acts; a shared in-memory claim makes the click run at most once. Initial focus is treated as **unknown** because OpenCode does not emit a signal for the value already present when a plugin half starts. A single-window instance can act immediately; with several windows, an unfocused or unknown-focus window never acts. After enabling or reloading in a multi-window session, clicks are skipped until that window receives a focus change (switch to it or refocus); this prevents a background half from claiming foreground clicks. If a losing window receives its `false` focus signal only in a later event batch than the click, the stale `true` value can still misroute the click; the public API exposes no window id, so this residual timing risk is documented rather than hidden. The two-window Desktop smoke covered foregrounded windows; unknown initial focus and the background-reload ordering are covered by unit tests.
+- `Code` means **Microsoft Visual Studio Code**. It is opened directly on the project or session folder. Visual Studio Code is not bundled; if `Code.exe` is not found, the toast says so.
+- External utilities are Windows-only in this release. Configuring a utility requires editing OpenCode's own configuration and reloading the plugin; there is no settings page for utilities.
 
 ## How it works
 
-- `gui/app.js` (`plugin.defineApp`) runs once per process. It adds nine items to the native `edit`, `view` and `go` menu bar menus and publishes `{ seq, action }` through `Contracts.Provide("opencode-a-la-carte", …)`.
-- `gui/init.js` (`plugin.defineWindow`) runs per window. It subscribes to the shared contract, ignores clicks while the window is unfocused or the contract is inactive, deduplicates by increasing `seq`, and dispatches each action to `Layout`, `Commands` or the tuning-panel fallback. User-facing errors go through `Toast`.
-- Both halves are plain CommonJS JavaScript loaded directly by OpenCode Desktop's Psychoscript runtime; there is no build step at runtime and no native code.
+- `gui/app.js` (`plugin.defineApp`) runs once per process. It registers the Edit/View/Go menu items, reads the `utilities` options for the Go launchers, and publishes `{ epoch, seq, action, utilityKey? }` through `Contracts.Provide("opencode-a-la-carte", …)`. `epoch` changes on reload; `seq` increases per click; `utilityKey` is the complete normalized definition fingerprint for configured utilities.
+- `gui/init.js` (`plugin.defineWindow`) runs once per window. It tracks `ctx.FocusChanged`, starting with focus unknown, and on a newer contract value schedules one `task.defer` check. When both are pending, OpenCode sorts the contract change before the focus signal; the deferred check normally sees the updated focus value, though later-batch delivery remains the documented limitation above. Only the focused window proceeds; an in-memory shared claim ensures the click runs at most once. With multiple windows, unknown focus never acts. It then dispatches to `Layout`, `Commands`, `Sessions`, `Server`/`Servers`, `System`, lazily looked-up `Process`, `Terminal` or `Browser`. It also registers the `session.row` items. User-facing errors go through `Toast`. Configured utilities are confirmed through `Dialog.ConfirmAsync` and remembered in local `Store.Value`; the active-server locality check is repeated when the dialog resolves.
+- `gui/shared.js` is host-independent: it validates the `utilities` option, expands `{folder}` arguments, and holds the fixed PowerShell launcher text. No user data is inserted into that text.
+
+Both plugin halves and the shared helper are plain CommonJS JavaScript loaded directly by OpenCode Desktop's Psychoscript runtime; there is no build step at runtime and no native code.
 
 ## Project layout
 
@@ -107,13 +190,14 @@ opencode-a-la-carte/
 ├── gui/
 │   ├── plugin.toml       # manifest: id, version, contract 1.22, entry/app, capabilities
 │   ├── app.js            # app half: native menu bar items + shared contract
-│   └── init.js           # window half: dispatches actions in the focused window
+│   ├── init.js           # window half: route ownership + action dispatch
+│   └── shared.js         # utilities config, argument expansion, launcher helper text
 ├── tests/
-│   ├── plugin.test.mjs   # menu contract + window dispatch tests with mocked services
-│   └── project.test.mjs  # manifest/package/README/install consistency checks
+│   ├── plugin.test.mjs   # behaviour tests with a fake OpenCode host + real launcher test
+│   └── project.test.mjs  # manifest/package/README/example/ZIP consistency checks
 ├── scripts/
 │   ├── check.mjs         # manifest, npm metadata, README install docs, syntax
-│   ├── lint.mjs          # global ESLint + Biome lint wrapper
+│   ├── lint.mjs          # ESLint + Biome runner (local dev tools or PATH)
 │   ├── build.mjs         # check → lint → test → dist folder + deterministic ZIP
 │   └── zip.mjs           # dependency-free reproducible ZIP writer
 ├── config/opencode.example.json
@@ -122,21 +206,23 @@ opencode-a-la-carte/
 ├── CHANGELOG.md
 ├── LICENSE
 ├── package.json
+├── package-lock.json
 └── README.md
 ```
 
 ## Development and checks
 
-Requirements: Node.js 20+ (tested with Node 26). Lint uses globally installed `eslint` and `biome` (same convention as the sibling `plugin_settings` project); tests and checks have no local npm dependencies and mock the host modules.
+Requirements: Node.js 20+ (tested with Node 26) and npm. ESLint 10.17.0 and Biome 2.6.11 are pinned as dev-only dependencies for reproducible linting in development and CI; tests and checks themselves need no installed packages.
 
 ```sh
-npm test        # node --test: plugin + project tests
-npm run check   # manifest/package/README/syntax checks
-npm run lint    # eslint + biome
-npm run build   # dist/opencode-a-la-carte/ + zip
+npm ci --ignore-scripts   # install pinned lint tools without running lifecycle scripts
+npm test                  # node --test: plugin + project tests
+npm run check             # manifest/package/README/syntax checks
+npm run lint              # eslint + biome
+npm run build             # check + lint + test, dist/opencode-a-la-carte/ + zip
 ```
 
-The test suite covers every menu item, all window dispatch mappings, focus/active/duplicate-event filtering, missing/throwing commands, and the Windows/macOS/Linux tuning-panel fallbacks.
+The test suite covers the exact menu layout, configuration defaults/replacement/removal, invalid and duplicate entries, complete-definition utility fingerprints, explicit one-time approval for literal executables, deferred focus selection across two windows, unknown initial focus, a shared single-execution claim, stale events and app-half reloads, missing/throwing commands, lazy capability-gated services including `Process`, successful/rejected/null Browser and Terminal behavior, Knobs direct-command/hint behavior without input synthesis, canonical project vs session workspace folders, local-server option provenance, cross-server duplicate session ids, remote path refusal, argument data boundaries, Copy Project Path, Copy Session ID, Reveal folders, Open File and Review Changes. One Windows integration test runs the real PowerShell launcher with an inert recorder to verify exact argv and working directory for Unicode, quotes and metacharacters. `npm run build` also runs `scripts/verify-artifacts.mjs` (requires PowerShell 7 `Expand-Archive` on Windows or Python 3 `zipfile` elsewhere), which asserts the exact npm file list and independently extracts the actual ZIP, comparing every byte with `gui/`.
 
 ## Uninstall
 
@@ -144,7 +230,7 @@ The test suite covers every menu item, all window dispatch mappings, focus/activ
 opencode plugin remove opencode-a-la-carte
 ```
 
-Or remove the `opencode-a-la-carte` / `./plugins/opencode-a-la-carte` entry from your global `opencode.json(c)` and delete the local plugin folder if you installed it manually. Existing settings are not modified by this plugin.
+Or remove the `opencode-a-la-carte` entry (string or object) or `./plugins/opencode-a-la-carte` from your global `opencode.json(c)` and delete the local plugin folder if you installed it manually. Existing settings are not modified by this plugin.
 
 ## Publishing
 

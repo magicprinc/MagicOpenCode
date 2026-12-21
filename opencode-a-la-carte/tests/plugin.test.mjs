@@ -1,10 +1,55 @@
+/**
+ * Behaviour tests for both halves of opencode-a-la-carte and its shared configuration helpers.
+ *
+ * WHAT THIS FILE IS
+ * A dependency-free Node test suite. It loads the real gui/app.js, gui/init.js and gui/shared.js
+ * against a small fake OpenCode host. The fake records service calls and delivers contract
+ * notifications only when a test asks, so window routing, duplicate clicks, failed promises and
+ * configuration mistakes can be exercised deterministically without starting Desktop.
+ *
+ * WHY IT EXISTS
+ * A visible menu entry is not evidence that its action reaches the right window or folder. These
+ * tests connect the real app menu callbacks to real window instances, run the real configuration
+ * parser and launcher-argument expansion, and check the resulting OpenCode/process requests. One
+ * Windows-only integration test also runs the actual PowerShell launcher with an inert recorder
+ * to verify that folder names remain data.
+ *
+ * HOW THE FAKE HOST WORKS
+ * `load()` temporarily replaces require("@opencode/plugin"), as Node's module cache cannot load
+ * the Psychoscript host module. createEnvironment() provides one shared contract and in-memory
+ * store; addWindow() creates an independent fake window with its own services and route.
+ */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import Module, { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import shared from "../gui/shared.js";
 
+const { readUtilityConfig, utilityArguments, utilityKey, UTILITY_LAUNCH_SCRIPT } = shared;
 const require = createRequire(import.meta.url);
 const CONTRACT_ID = "opencode-a-la-carte";
+
+// Copy plain data the way OpenCode's contract/store boundary does, so tests cannot mutate
+// shared state by holding on to an object returned by the fake host.
+function copy(value) {
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function createSignal() {
+    const handlers = [];
+    return {
+        Connect(handler) {
+            handlers.push(handler);
+        },
+        fire(value) {
+            for (const handler of handlers.slice()) handler(value);
+        },
+    };
+}
 
 function load(relativePath, fakePlugin) {
     const originalLoad = Module._load;
@@ -21,335 +66,1271 @@ function load(relativePath, fakePlugin) {
     }
 }
 
-function createSignal() {
-    const handlers = [];
+function createMemoryStore() {
+    const data = new Map();
+    function value(name, initial) {
+        const seed = copy(initial);
+        const signal = createSignal();
+        return {
+            Get() {
+                return data.has(name) ? copy(data.get(name)) : copy(seed);
+            },
+            Set(next) {
+                data.set(name, copy(next));
+                signal.fire(copy(next));
+            },
+            Changed: signal,
+        };
+    }
     return {
-        Connect(handler) {
-            handlers.push(handler);
-        },
-        fire(value) {
-            for (const handler of handlers.slice()) handler(value);
-        },
+        Value: value,
+        Memory: value,
     };
 }
 
-function setupApp() {
-    const items = [];
-    const provided = [];
-    let factory;
-    const exported = load(
-        "../gui/app.js",
-        {
+const ROUTE_A = Object.freeze({
+    kind: "session",
+    server: "local",
+    sessionId: "ses_a",
+    directory: "C:\\worktrees\\demo",
+    settingsPage: null,
+});
+const ROUTE_B = Object.freeze({
+    kind: "session",
+    server: "local",
+    sessionId: "ses_b",
+    directory: "D:\\projects\\other",
+    settingsPage: null,
+});
+const SESSION_A = Object.freeze({
+    id: "ses_a",
+    serverId: "local",
+    directory: "C:\\worktrees\\demo",
+    projectId: "prj_a",
+});
+const SESSION_OTHER = Object.freeze({
+    id: "ses_other",
+    serverId: "local",
+    directory: "D:\\projects\\O'Brien",
+    projectId: "prj_other",
+});
+const DEFAULT_PROJECTS = Object.freeze([{ id: "prj_a", canonical: "C:\\projects\\demo" }]);
+const DEFAULT_SERVERS = Object.freeze({
+    local: { sameMachine: true },
+    ssh: { sameMachine: false },
+});
+
+// Let all already-started promise chains settle (no timers or host delays are involved).
+async function settle() {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+}
+
+function createEnvironment(options = {}) {
+    const contract = { state: "active", value: null, handlers: [] };
+    const memoryStore = createMemoryStore();
+    const deferred = [];
+    let windowCounter = 0;
+    let appCounter = 0;
+    const env = {
+        contract,
+        memoryStore,
+        deferred,
+        windows: [],
+        appItems: [],
+        pluginOptions: options.pluginOptions ?? {},
+        hostWindowCount: options.hostWindowCount ?? 1,
+        platform: options.platform ?? "windows",
+        sessions: options.sessions ?? [SESSION_A, SESSION_OTHER],
+        projects: options.projects ?? DEFAULT_PROJECTS,
+        servers: options.servers ?? DEFAULT_SERVERS,
+        projectResponse: options.projectResponse ?? null,
+        appEpoch: options.epoch ?? "epoch-app-1",
+    };
+
+    // The real plugin uses the host's `task.defer`, which runs at the end of the current event
+    // batch. The fake records deferred callbacks so a test can deliver contract notifications
+    // and focus notifications first, then flush callbacks the way the host does.
+    env.task = {
+        defer(callback, ...args) {
+            deferred.push(() => callback(...args));
+            return { cancel() {} };
+        },
+    };
+    env.activate = () => {
+        globalThis.task = env.task;
+    };
+    env.flushTasks = () => {
+        let guard = 0;
+        while (deferred.length > 0) {
+            guard += 1;
+            assert.ok(guard < 100, "deferred task loop should terminate");
+            const callback = deferred.shift();
+            callback();
+        }
+    };
+    env.setContract = (value) => {
+        env.activate();
+        contract.value = value === undefined ? value : copy(value);
+    };
+    env.deliver = () => {
+        env.activate();
+        // Model OpenCode 2.6.6's real order: contract change is delivered before the focus
+        // signal from the same poll, and task.defer callbacks run after the event batch.
+        for (const handler of contract.handlers.slice()) handler();
+        for (const window of env.windows) window.applyFocus();
+        env.flushTasks();
+    };
+    env.startApp = () => {
+        appCounter += 1;
+        const epoch = appCounter === 1 ? env.appEpoch : `${env.appEpoch}-${appCounter}`;
+        let factory;
+        load("../gui/app.js", {
             defineApp(fn) {
                 factory = fn;
                 return { half: "app" };
             },
-        },
-    );
-    const contracts = {
-        State: () => "active",
-        Provide(id, value) {
-            assert.equal(id, CONTRACT_ID);
-            provided.push(value);
-        },
+        });
+        env.appItems.length = 0;
+        const services = {
+            Contracts: {
+                Provide(id, value) {
+                    assert.equal(id, CONTRACT_ID);
+                    contract.value = copy(value);
+                },
+            },
+            App: {
+                Platform: env.platform,
+                PluginOptions: () => copy(env.pluginOptions),
+                HostWindowCount: () => env.hostWindowCount,
+            },
+            System: { RandomId: () => epoch },
+        };
+        factory({
+            AddMenubarItem(spec) {
+                env.appItems.push(spec);
+            },
+            GetService(name) {
+                assert.ok(Object.hasOwn(services, name), `unexpected app service ${name}`);
+                return services[name];
+            },
+        });
+        return epoch;
     };
-    factory({
-        AddMenubarItem(spec) {
-            items.push(spec);
-        },
-        GetService(name) {
-            assert.equal(name, "Contracts");
-            return contracts;
-        },
-    });
-    return { exported, items, provided };
-}
 
-function setupWindow(options = {}) {
-    let factory;
-    const exported = load(
-        "../gui/init.js",
-        {
+    env.addWindow = (winOptions = {}) => {
+        windowCounter += 1;
+        const token = winOptions.token ?? `win-${windowCounter}`;
+        let factory;
+        load("../gui/init.js", {
             defineWindow(fn) {
                 factory = fn;
                 return { half: "window" };
             },
-        },
-    );
-    const calls = {
-        settings: [],
-        commands: [],
-        toasts: [],
-        spawns: [],
+        });
+        const calls = {
+            settings: [],
+            commands: [],
+            toasts: [],
+            copied: [],
+            revealed: [],
+            terminalNew: [],
+            browserOpen: [],
+            runAsync: [],
+            sessionMenu: [],
+            requests: [],
+            deniedRequests: [],
+            dialogs: [],
+        };
+        const state = {
+            disposed: false,
+            focusPending: null,
+            route: copy(winOptions.route ?? ROUTE_A),
+            routed: Object.hasOwn(winOptions, "routed") ? copy(winOptions.routed) : copy(SESSION_A),
+            platform: winOptions.platform ?? env.platform,
+            sessions: winOptions.sessions ?? env.sessions,
+            projects: winOptions.projects ?? env.projects,
+            servers: winOptions.servers ?? env.servers,
+            projectResponse: winOptions.projectResponse ?? env.projectResponse,
+            pluginOptions: winOptions.pluginOptions ?? env.pluginOptions,
+            terminalAvailable: winOptions.terminalAvailable ?? true,
+            browserAvailable: winOptions.browserAvailable ?? true,
+            browserResult: Object.hasOwn(winOptions, "browserResult") ? winOptions.browserResult : { id: "tab-1" },
+            browserOpenImpl: winOptions.browserOpenImpl ?? (() => Promise.resolve(copy(state.browserResult))),
+            commandHandler: winOptions.commandHandler ?? (() => true),
+            runResult: winOptions.runResult ?? { ok: true, code: 0, stdout: "", stderr: "", timedOut: false },
+            runError: winOptions.runError ?? null,
+            hostWindowCount: winOptions.hostWindowCount ?? env.hostWindowCount,
+            currentServer: winOptions.currentServer ?? "local",
+            confirmResult: winOptions.confirmResult ?? true,
+            dialogError: winOptions.dialogError ?? null,
+            dialogImpl: winOptions.dialogImpl ?? null,
+            denyServices: new Set(winOptions.denyServices ?? []),
+        };
+        const focusChanged = createSignal();
+        const disposing = createSignal();
+        const services = {
+            Layout: {
+                OpenSettings(...args) {
+                    calls.settings.push(args);
+                },
+            },
+            Commands: {
+                Run(id) {
+                    calls.commands.push(id);
+                    return state.commandHandler(id);
+                },
+            },
+            Contracts: {
+                Use(id) {
+                    assert.equal(id, CONTRACT_ID);
+                    return {
+                        State: () => contract.state,
+                        Get: () => copy(contract.value),
+                        Changed: {
+                            Connect(handler) {
+                                contract.handlers.push(() => {
+                                    if (!state.disposed) handler();
+                                });
+                            },
+                        },
+                    };
+                },
+            },
+            Toast: {
+                Error(title, message) {
+                    calls.toasts.push({ kind: "error", title, message });
+                },
+                Info(title, message) {
+                    calls.toasts.push({ kind: "info", title, message });
+                },
+                Success(title, message) {
+                    calls.toasts.push({ kind: "success", title, message });
+                },
+            },
+            App: {
+                Platform: state.platform,
+                Route: () => copy(state.route),
+                PluginOptions: () => copy(state.pluginOptions),
+                HostWindowCount: () => state.hostWindowCount,
+            },
+            Sessions: {
+                Routed: () => copy(state.routed),
+                Get(id, server) {
+                    return (
+                        copy(
+                            state.sessions.find(
+                                (session) => session.id === id && (server === undefined || session.serverId === server),
+                            ) ?? null,
+                        )
+                    );
+                },
+                List(filter) {
+                    const wantedServer = filter?.server ? filter.server : null;
+                    return copy(
+                        state.sessions.filter((session) => !wantedServer || wantedServer === "*" || session.serverId === wantedServer),
+                    );
+                },
+            },
+            Server: {
+                RequestAsync(method, path, body, requestOptions) {
+                    calls.requests.push({ method, path, body, options: copy(requestOptions) });
+                    if (state.projectResponse) return Promise.resolve(copy(state.projectResponse));
+                    return Promise.resolve({ ok: true, status: 200, json: copy(state.projects) });
+                },
+            },
+            Servers: {
+                Current: () => state.currentServer,
+                Endpoint(key) {
+                    const item = state.servers[key];
+                    return item ? { key, url: "http://localhost:4096", sameMachine: Boolean(item.sameMachine) } : null;
+                },
+            },
+            System: {
+                CopyText(text) {
+                    calls.copied.push(text);
+                },
+                Reveal(path) {
+                    calls.revealed.push(path);
+                },
+                RandomId: () => token,
+            },
+            Store: env.memoryStore,
+            Dialog: {
+                ConfirmAsync(spec) {
+                    calls.dialogs.push(copy(spec));
+                    if (state.dialogImpl) return state.dialogImpl(spec);
+                    if (state.dialogError) return Promise.reject(state.dialogError);
+                    return Promise.resolve(state.confirmResult);
+                },
+            },
+            Process: {
+                RunAsync(spec) {
+                    calls.runAsync.push(copy(spec));
+                    if (state.runError) return Promise.reject(state.runError);
+                    return Promise.resolve(copy(state.runResult));
+                },
+            },
+            Terminal: {
+                Available: () => state.terminalAvailable,
+                New: (sessionId) => calls.terminalNew.push(sessionId),
+            },
+            Browser: {
+                Available: () => state.browserAvailable,
+                OpenAsync(spec) {
+                    calls.browserOpen.push(copy(spec));
+                    return state.browserOpenImpl(spec);
+                },
+            },
+        };
+        factory({
+            FocusChanged: focusChanged,
+            Disposing: disposing,
+            AddMenuItem(spec) {
+                calls.sessionMenu.push(spec);
+            },
+            GetService(name) {
+                if (state.denyServices.has(name)) {
+                    calls.deniedRequests.push(name);
+                    throw new Error(`${name}: plugin "opencode-a-la-carte" does not declare required capability ${name}`);
+                }
+                assert.ok(Object.hasOwn(services, name), `unexpected window service ${name}`);
+                return services[name];
+            },
+        });
+        const window = {
+            state,
+            calls,
+            token,
+            // Focus changes are queued just like the host's FocusChanged signal. They are
+            // delivered during env.deliver(), between the contract change and deferred checks.
+            setFocused(value) {
+                state.focusPending = Boolean(value);
+            },
+            applyFocus() {
+                if (state.focusPending === null) return;
+                const value = state.focusPending;
+                state.focusPending = null;
+                focusChanged.fire(value);
+            },
+            dispose() {
+                if (state.disposed) return;
+                state.disposed = true;
+                disposing.fire("window-close");
+            },
+            setRoute(route) {
+                state.route = copy(route);
+            },
+        };
+        env.windows.push(window);
+        return window;
     };
-    const state = {
-        active: true,
-        seq: 0,
-        action: null,
-        platform: options.platform ?? "windows",
-        commandHandler: options.commandHandler ?? (() => true),
-        spawnError: options.spawnError ?? null,
+
+    env.clickMenubar = (id, fromWindow) => {
+        const item = env.appItems.find((entry) => entry.id === id);
+        assert.ok(item, `menu item ${id} should be registered`);
+        const clicked = fromWindow ?? env.windows[0];
+        // The host updates window focus when the OS focus event arrives, before the menu click.
+        // Its plugin signal is delivered in the same poll as the contract change (contract first).
+        for (const window of env.windows) window.setFocused(window === clicked);
+        item.run();
+        env.deliver();
     };
-    const menuHandlers = [];
-    const menu = {
-        State: () => (state.active ? "active" : "loading"),
-        Get: () => ({ seq: state.seq, action: state.action }),
-        Changed: {
-            Connect(handler) {
-                menuHandlers.push(handler);
-            },
-        },
+    env.clickSessionRow = (window, id, sessionId) => {
+        const item = window.calls.sessionMenu.find((entry) => entry.id === id);
+        assert.ok(item, `session menu item ${id} should be registered`);
+        item.run(sessionId);
     };
-    const focus = createSignal();
-    const services = {
-        Layout: {
-            OpenSettings(...args) {
-                calls.settings.push(args);
-            },
-        },
-        Commands: {
-            Run(id) {
-                calls.commands.push(id);
-                return state.commandHandler(id);
-            },
-        },
-        Contracts: {
-            Use(id) {
-                assert.equal(id, CONTRACT_ID);
-                return menu;
-            },
-        },
-        Toast: {
-            Error(title, message) {
-                calls.toasts.push({ kind: "error", title, message });
-            },
-            Info(title, message) {
-                calls.toasts.push({ kind: "info", title, message });
-            },
-        },
-        App: { Platform: state.platform },
-        Process: {
-            Spawn(spec) {
-                calls.spawns.push(spec);
-                if (state.spawnError) throw state.spawnError;
-                return { id: "fake" };
-            },
-        },
-    };
-    factory({
-        FocusChanged: focus,
-        GetService(name) {
-            return services[name];
-        },
-    });
-    function dispatch(action, seq) {
-        state.seq = seq;
-        state.action = action;
-        for (const handler of menuHandlers.slice()) handler();
-    }
-    return { exported, calls, state, focus, dispatch };
+    env.startApp();
+    env.activate();
+    return env;
 }
 
-test("app half registers the nine menu items and provides the initial contract", () => {
-    const { exported, items, provided } = setupApp();
-    assert.deepEqual(exported, { half: "app" });
-    assert.deepEqual(provided[0], { seq: 0, action: null });
-    assert.deepEqual(
-        items.map((item) => [item.menu, item.id, item.label, item.bind ?? null]),
-        [
-            ["edit", "settings", "Settings…", "mod+,"],
-            ["edit", "find-session", "Find in Session…", "mod+f"],
-            ["edit", "command-palette", "Command Palette…", "mod+k"],
-            ["view", "search-sessions", "Search Sessions…", "mod+shift+f"],
-            ["view", "automations", "Automations", null],
-            ["view", "experimental-settings", "Experimental Settings…", null],
-            ["view", "experimental-knobs", "Experimental Tuning Panel…", "mod+alt+shift+k"],
-            ["go", "home", "Home", null],
-            ["go", "quick-open", "Quick Open…", "mod+o"],
-        ],
-    );
-    assert.ok(items.every((item) => typeof item.run === "function"));
-});
+// ---------------------------------------------------------------------------------------
+// Shared utilities configuration
+// ---------------------------------------------------------------------------------------
 
-test("app menu clicks fire increasing contract sequence numbers", () => {
-    const { items, provided } = setupApp();
-    for (let i = 0; i < items.length; i++) items[i].run();
-    assert.equal(provided.length, 10); // initial + 9 clicks
+test("default utilities use the four requested launchers and Microsoft Visual Studio Code", () => {
+    const config = readUtilityConfig({});
+    assert.deepEqual(config.errors, []);
     assert.deepEqual(
-        provided.slice(1).map((value) => value.seq),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    );
-    assert.deepEqual(
-        provided.slice(1).map((value) => value.action),
+        config.entries.map((entry) => [entry.label, entry.preset, entry.command, entry.args]),
         [
-            "settings",
-            "find-session",
-            "command-palette",
-            "search-sessions",
-            "automations",
-            "experimental-settings",
-            "experimental-knobs",
-            "home",
-            "quick-open",
+            ["💡 IntelliJ IDEA", "idea", "", []],
+            ["🤖 Code", "vscode", "", []],
+            ["🔀 Rebased", "rebased", "", []],
+            ["🪟 Windows Terminal", "wt", "", ["-d", "{folder}"]],
         ],
     );
 });
 
-test("window half routes each menu action to the documented service call", () => {
-    const { calls, dispatch } = setupWindow();
-    const expected = [
-        ["settings", null, null],
-        ["find-session", "find", null],
-        ["command-palette", "commands", null],
-        ["search-sessions", "sessions", null],
-        ["automations", "automations.open", null],
-        ["experimental-settings", null, ["experimental"]],
-        ["home", "home", null],
-        ["quick-open", "quick.open", null],
-    ];
-    let seq = 1;
-    for (const [action, command, settings] of expected) {
-        dispatch(action, seq++);
-        if (command) assert.equal(calls.commands.at(-1), command);
-        if (settings) assert.deepEqual(calls.settings.at(-1), settings);
+test("a configured utilities object replaces defaults and can be empty to remove every launcher", () => {
+    const empty = readUtilityConfig({ utilities: {} });
+    assert.deepEqual(empty, { entries: [], errors: [] });
+
+    const custom = readUtilityConfig({
+        utilities: {
+            "Cursor": "C:\\Tools\\Cursor.exe",
+            "Terminal here": { command: "wt", args: ["-w", "0", "new-tab", "-d", "{folder}"] },
+            "Plain folder arg": "C:\\Tools\\My Editor.exe",
+        },
+    });
+    assert.deepEqual(custom.errors, []);
+    assert.deepEqual(
+        custom.entries.map((entry) => [entry.label, entry.preset, entry.command, entry.args]),
+        [
+            ["Cursor", "", "C:\\Tools\\Cursor.exe", []],
+            ["Terminal here", "wt", "", ["-w", "0", "new-tab", "-d", "{folder}"]],
+            ["Plain folder arg", "", "C:\\Tools\\My Editor.exe", []],
+        ],
+    );
+});
+
+test("utility arguments preserve folder text as separate data and replace only {folder}", () => {
+    const folder = "D:\\projects\\O'Brien & Co\\тест (1)";
+    const fromAlias = readUtilityConfig({ utilities: { "Code": "code" } }).entries[0];
+    assert.equal(fromAlias.preset, "vscode");
+    assert.deepEqual(utilityArguments(fromAlias, folder), [folder]);
+
+    const wt = readUtilityConfig({ utilities: { "Terminal": "wt" } }).entries[0];
+    assert.deepEqual(utilityArguments(wt, folder), ["-d", folder]);
+
+    const escaped = readUtilityConfig({
+        utilities: { "Editor": { command: "C:\\Tools\\editor.exe", args: ["--new-window", "--path={folder}"] } },
+    }).entries[0];
+    assert.deepEqual(utilityArguments(escaped, folder), ["--new-window", `--path=${folder}`]);
+
+    // A path whose file is named code.exe is not turned into the built-in VS Code alias.
+    const literal = readUtilityConfig({ utilities: { "Other code": "C:\\Tools\\code.exe" } }).entries[0];
+    assert.equal(literal.preset, "");
+    assert.equal(literal.command, "C:\\Tools\\code.exe");
+});
+
+test("invalid utility entries are skipped with readable errors without discarding valid entries", () => {
+    const badMap = readUtilityConfig({ utilities: [] });
+    assert.deepEqual(badMap.entries, []);
+    assert.match(badMap.errors[0], /utilities.*object/i);
+
+    const mixed = readUtilityConfig({
+        utilities: {
+            "Good": "C:\\Tools\\good.exe",
+            "Empty": "   ",
+            "Broken args": { command: "tool.exe", args: "--flag" },
+            "Line break": "tool.exe\nwhoami",
+            "Bad value": 42,
+        },
+    });
+    assert.deepEqual(mixed.entries.map((entry) => entry.label), ["Good"]);
+    assert.equal(mixed.errors.length, 4);
+    assert.ok(mixed.errors.some((line) => /Broken args.*args must be an array/.test(line)));
+    assert.ok(mixed.errors.some((line) => /Line break.*line break/.test(line)));
+    assert.ok(mixed.errors.some((line) => /Bad value.*command|Bad value.*executable|Bad value.*object/.test(line)));
+
+    const duplicate = readUtilityConfig({ utilities: { "Editor": "one.exe", " Editor ": "two.exe" } });
+    assert.deepEqual(duplicate.entries.map((entry) => entry.label), ["Editor"]);
+    assert.equal(duplicate.entries[0].command, "one.exe");
+    assert.equal(duplicate.errors.length, 1);
+    assert.match(duplicate.errors[0], /duplicated/);
+});
+
+test("utility keys change when the same menu label points to a different executable or arguments", () => {
+    const base = readUtilityConfig({ utilities: { "Editor": "one.exe" } }).entries[0];
+    const otherCommand = readUtilityConfig({ utilities: { "Editor": "two.exe" } }).entries[0];
+    const otherArgs = readUtilityConfig({ utilities: { "Editor": { command: "one.exe", args: ["--new"] } } }).entries[0];
+    assert.equal(utilityKey(base), utilityKey(readUtilityConfig({ utilities: { "Editor": "one.exe" } }).entries[0]));
+    assert.notEqual(utilityKey(base), utilityKey(otherCommand));
+    assert.notEqual(utilityKey(base), utilityKey(otherArgs));
+});
+
+// ---------------------------------------------------------------------------------------
+// App half: menu layout, configuration-driven utilities and published click data
+// ---------------------------------------------------------------------------------------
+
+test("app half registers the Edit, View and Go menu layout without a duplicate Knobs accelerator", () => {
+    const env = createEnvironment();
+    assert.deepEqual(
+        env.appItems.map((item) => [item.menu, item.id, item.label, item.bind ?? null]),
+        [
+            ["edit", "settings", "⚙️ Settings", null],
+            ["edit", "extensions", "🧩 Extensions", null],
+            ["edit", "find-session", "🔎 Find in Session", "mod+f"],
+            ["edit", "search-sessions", "🔍 Search Sessions", "mod+shift+f"],
+            ["edit", "experimental-settings", "🧪 Experimental Settings", null],
+            ["view", "terminal", "💻 Terminal", null],
+            ["view", "browser", "🌐 Browser", null],
+            ["view", "command-palette", "⌨️ Command Palette", "mod+k"],
+            ["view", "automations", "⏱️ Automations", null],
+            ["view", "experimental-knobs", "🎛️ Experimental Tuning Panel", null],
+            ["view", "open-file", "📄 Open File", null],
+            ["view", "review-changes", "🧾 Review Changes", null],
+            ["go", "home", "🏠 Home", null],
+            ["go", "quick-open", "⚡ Quick Open", "mod+o"],
+            ["go", "utility-0", "💡 IntelliJ IDEA", null],
+            ["go", "utility-1", "🤖 Code", null],
+            ["go", "utility-2", "🔀 Rebased", null],
+            ["go", "utility-3", "🪟 Windows Terminal", null],
+            ["go", "copy-project-path", "📋 Copy Project Path", null],
+            ["go", "reveal-project-folder", "📂 Reveal Project Folder", null],
+        ],
+    );
+    assert.equal(env.appItems.filter((item) => item.bind === "mod+alt+shift+k").length, 0);
+});
+
+test("app menu clicks publish a fresh epoch, increasing sequence and action without window-specific data", () => {
+    const env = createEnvironment();
+    const published = [];
+    env.contract.value = { epoch: env.appEpoch, seq: 0, action: null };
+    const original = env.contract.value;
+    for (const item of env.appItems) {
+        item.run();
+        published.push(copy(env.contract.value));
     }
-    assert.deepEqual(calls.settings, [[], ["experimental"]]);
-    assert.deepEqual(calls.commands, ["find", "commands", "sessions", "automations.open", "home", "quick.open"]);
-    assert.deepEqual(calls.toasts, []);
+    assert.equal(original.seq, 0);
+    assert.deepEqual(
+        published.map((value) => value.seq),
+        Array.from({ length: 20 }, (_, index) => index + 1),
+    );
+    assert.ok(published.every((value) => value.epoch === env.appEpoch && Object.hasOwn(value, "target") === false));
+    const utilityClicks = published.slice(14, 18);
+    const defaults = readUtilityConfig({}).entries;
+    assert.deepEqual(utilityClicks.map((value) => value.action), ["utility", "utility", "utility", "utility"]);
+    assert.deepEqual(utilityClicks.map((value) => value.utilityKey), defaults.map(utilityKey));
+    assert.equal(Object.hasOwn(utilityClicks[0], "utilityIndex"), false);
 });
 
-test("window half ignores inactive windows, unfocused windows, unknown actions and stale sequence numbers", () => {
-    const { calls, state, focus, dispatch } = setupWindow();
-    state.active = false;
-    dispatch("settings", 1);
-    state.active = true;
-    focus.fire(false);
-    dispatch("settings", 2);
-    focus.fire(true);
-    dispatch("unknown-action", 3);
-    dispatch("settings", 3);
-    assert.deepEqual(calls.settings, []);
-    dispatch("settings", 4);
-    assert.deepEqual(calls.settings, [[]]);
-});
-
-test("initial contract sequence number suppresses an already-delivered click", () => {
-    const options = { commandHandler: () => true };
-    let factory;
-    load("../gui/init.js", {
-        defineWindow(fn) {
-            factory = fn;
-            return {};
+test("configured utilities replace Go defaults and preserve their configured order", () => {
+    const env = createEnvironment({
+        pluginOptions: {
+            utilities: {
+                "Cursor": "C:\\Tools\\Cursor.exe",
+                "Terminal here": { command: "wt", args: ["-d", "{folder}"] },
+            },
         },
     });
-    const settings = [];
-    const handlers = [];
-    let value = { seq: 7, action: "settings" };
-    factory({
-        FocusChanged: createSignal(),
-        GetService(name) {
-            if (name === "Layout") return { OpenSettings: (...args) => settings.push(args) };
-            if (name === "Commands") return { Run: options.commandHandler };
-            if (name === "Contracts")
-                return {
-                    Use: () => ({
-                        State: () => "active",
-                        Get: () => value,
-                        Changed: { Connect: (handler) => handlers.push(handler) },
-                    }),
-                };
-            if (name === "Toast") return { Error() {}, Info() {} };
-            if (name === "App") return { Platform: "windows" };
-            if (name === "Process") return { Spawn() {} };
-            throw new Error(`unexpected service ${name}`);
-        },
-    });
-    for (const handler of handlers) handler();
-    assert.deepEqual(settings, []);
-    value = { seq: 8, action: "settings" };
-    for (const handler of handlers) handler();
-    assert.deepEqual(settings, [[]]);
+    assert.deepEqual(
+        env.appItems.filter((item) => item.menu === "go").map((item) => item.label),
+        ["🏠 Home", "⚡ Quick Open", "Cursor", "Terminal here", "📋 Copy Project Path", "📂 Reveal Project Folder"],
+    );
+    const empty = createEnvironment({ pluginOptions: { utilities: {} } });
+    assert.deepEqual(
+        empty.appItems.filter((item) => item.menu === "go").map((item) => item.label),
+        ["🏠 Home", "⚡ Quick Open", "📋 Copy Project Path", "📂 Reveal Project Folder"],
+    );
 });
 
-test("missing or throwing commands produce visible toast errors", () => {
-    const { calls, state, dispatch } = setupWindow({
-        commandHandler(id) {
-            if (id === "find") return false;
-            throw new Error("boom");
-        },
-    });
-    dispatch("find-session", 1);
-    dispatch("command-palette", 2);
-    assert.equal(calls.toasts.length, 2);
-    assert.match(calls.toasts[0].message, /command "find" is not available/);
-    assert.equal(calls.toasts[1].kind, "error");
-    assert.match(calls.toasts[1].message, /Command Palette: boom/);
-    assert.equal(state.platform, "windows");
-});
-
-test("experimental tuning uses dev.knobs when available and spawns no process", () => {
-    const { calls, dispatch } = setupWindow({ commandHandler: () => true });
-    dispatch("experimental-knobs", 1);
-    assert.deepEqual(calls.commands, ["dev.knobs"]);
-    assert.deepEqual(calls.spawns, []);
-    assert.deepEqual(calls.toasts, []);
-});
-
-test("experimental tuning falls back to a hidden pwsh SendKeys on Windows", () => {
-    const { calls, dispatch } = setupWindow({
-        platform: "windows",
-        commandHandler(id) {
-            if (id === "dev.knobs") return false;
-            return true;
-        },
-    });
-    dispatch("experimental-knobs", 1);
-    assert.equal(calls.spawns.length, 1);
-    assert.equal(calls.spawns[0].program, "pwsh");
-    assert.equal(calls.spawns[0].timeout, 5);
-    assert.ok(calls.spawns[0].args.includes("Hidden"));
-    assert.ok(calls.spawns[0].args.some((arg) => arg.includes("SendKeys") && arg.includes("^%+k")));
-    assert.deepEqual(calls.toasts, []);
-});
-
-test("experimental tuning falls back to osascript on macOS and a toast on other platforms", () => {
-    const mac = setupWindow({
+test("non-Windows platforms do not show unusable external utility entries at all", () => {
+    const env = createEnvironment({
         platform: "macos",
-        commandHandler(id) {
-            if (id === "dev.knobs") throw new Error("unavailable");
-            return true;
-        },
+        pluginOptions: { utilities: { "My Editor": "C:\\Tools\\editor.exe" } },
     });
-    mac.dispatch("experimental-knobs", 1);
-    assert.equal(mac.calls.spawns.length, 1);
-    assert.equal(mac.calls.spawns[0].program, "osascript");
-    assert.ok(mac.calls.spawns[0].args.some((arg) => arg.includes("keystroke")));
-
-    const linux = setupWindow({
-        platform: "linux",
-        commandHandler(id) {
-            if (id === "dev.knobs") return false;
-            return true;
-        },
-    });
-    linux.dispatch("experimental-knobs", 1);
-    assert.deepEqual(linux.calls.spawns, []);
-    assert.equal(linux.calls.toasts.length, 1);
-    assert.equal(linux.calls.toasts[0].kind, "info");
-    assert.match(linux.calls.toasts[0].message, /Ctrl\+Alt\+Shift\+K/);
+    assert.deepEqual(
+        env.appItems.filter((item) => item.menu === "go").map((item) => item.label),
+        ["🏠 Home", "⚡ Quick Open", "📋 Copy Project Path", "📂 Reveal Project Folder"],
+    );
+    const mac = env.addWindow();
+    assert.deepEqual(
+        mac.calls.sessionMenu.map((item) => item.title),
+        ["Copy Session ID", "Reveal Session Folder"],
+    );
 });
 
-test("spawn failures are reported instead of escaping the menu handler", () => {
-    const { calls, dispatch } = setupWindow({
-        platform: "windows",
-        commandHandler(id) {
-            if (id === "dev.knobs") return false;
-            return true;
-        },
-        spawnError: new Error("pwsh not found"),
-    });
-    dispatch("experimental-knobs", 1);
-    assert.equal(calls.toasts.length, 1);
-    assert.equal(calls.toasts[0].kind, "error");
-    assert.match(calls.toasts[0].message, /pwsh not found/);
+// ---------------------------------------------------------------------------------------
+// Focused-window execution, duplicate events and provider reloads
+// ---------------------------------------------------------------------------------------
+
+test("lazy capability-gated service lookup keeps unrelated actions working when Terminal, Browser and Process are denied", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ denyServices: ["Terminal", "Browser", "Process"] });
+    assert.deepEqual(win.calls.deniedRequests, []);
+
+    env.clickMenubar("settings", win);
+    assert.deepEqual(win.calls.settings, [[]]);
+
+    env.clickMenubar("terminal", win);
+    env.clickMenubar("browser", win);
+    env.clickMenubar("utility-0", win);
+    await settle();
+    assert.deepEqual(win.calls.deniedRequests, ["Terminal", "Browser", "Process"]);
+    assert.equal(win.calls.terminalNew.length, 0);
+    assert.equal(win.calls.browserOpen.length, 0);
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.equal(win.calls.toasts.length, 3);
+    assert.ok(win.calls.toasts.every((toast) => toast.kind === "error" && /required capability/.test(toast.message)));
+    assert.deepEqual(win.calls.settings, [[]]);
 });
+
+test("a menu click from window B reaches B even when A is delivered first", () => {
+    const env = createEnvironment();
+    const a = env.addWindow({ route: ROUTE_A });
+    const b = env.addWindow({ route: ROUTE_B, routed: { ...SESSION_A, id: "ses_b", directory: "D:\\projects\\other" } });
+    env.clickMenubar("settings", b);
+    assert.deepEqual(a.calls.settings, []);
+    assert.deepEqual(b.calls.settings, [[]]);
+});
+
+test("a command click runs in the clicked route, not in another window that appears earlier", () => {
+    const env = createEnvironment();
+    const a = env.addWindow({ route: ROUTE_A });
+    const b = env.addWindow({ route: ROUTE_B });
+    env.clickMenubar("find-session", b);
+    assert.deepEqual(a.calls.commands, []);
+    assert.deepEqual(b.calls.commands, ["find"]);
+});
+
+test("a background window with unknown initial focus never claims a click from the known-focused window", () => {
+    const env = createEnvironment({ hostWindowCount: 2 });
+    const background = env.addWindow({ route: ROUTE_A });
+    const active = env.addWindow({ route: ROUTE_A });
+    // Active has received its focus=true signal; background has not received any focus value
+    // (the host only reports changes from the value present when a half starts).
+    active.setFocused(true);
+    env.deliver();
+    env.setContract({ epoch: "manual-epoch", seq: 1, action: "settings" });
+    env.deliver();
+    assert.deepEqual(background.calls.settings, [], "unknown focus must not be treated as focused");
+    assert.deepEqual(active.calls.settings, [[]], "the known focused window acts");
+});
+
+test("the deferred check runs after pending focus notifications, so the previously focused window does not act", () => {
+    const env = createEnvironment({ hostWindowCount: 2 });
+    const a = env.addWindow({ route: ROUTE_A });
+    const b = env.addWindow({ route: ROUTE_A });
+    // Both windows start with unknown focus. clickMenubar queues A=false and B=true, delivers
+    // the contract change first, then focus signals, then flushes deferred callbacks. Only B
+    // may open Settings even though both pages are identical.
+    env.clickMenubar("settings", b);
+    assert.deepEqual(a.calls.settings, []);
+    assert.deepEqual(b.calls.settings, [[]]);
+
+    env.clickMenubar("find-session", a);
+    assert.deepEqual(a.calls.commands, ["find"]);
+    assert.deepEqual(b.calls.commands, []);
+});
+
+test("an unfocused window ignores clicks without a new focus notification, and focus alone never replays", () => {
+    const env = createEnvironment({ hostWindowCount: 2 });
+    const win = env.addWindow();
+    win.setFocused(false);
+    env.deliver();
+    env.setContract({ epoch: "manual-epoch", seq: 1, action: "settings" });
+    env.deliver();
+    assert.deepEqual(win.calls.settings, []);
+
+    win.setFocused(true);
+    env.deliver();
+    assert.deepEqual(win.calls.settings, [], "becoming focused must not replay the old click");
+    env.clickMenubar("settings", win);
+    assert.deepEqual(win.calls.settings, [[]]);
+});
+
+test("a click seen by two momentarily focused windows runs at most once through the shared claim", () => {
+    const env = createEnvironment({ hostWindowCount: 2 });
+    const a = env.addWindow({ route: ROUTE_A });
+    const b = env.addWindow({ route: ROUTE_A });
+    a.setFocused(true);
+    b.setFocused(true);
+    env.deliver();
+    // Bypass clickMenubar so both fake windows keep focused=true when the contract arrives.
+    env.setContract({ epoch: env.appEpoch, seq: 1, action: "settings" });
+    env.deliver();
+    assert.equal(a.calls.settings.length + b.calls.settings.length, 1);
+});
+
+test("duplicate notifications and stale clicks do not replay, and a new window does not replay the latest click", () => {
+    const env = createEnvironment();
+    const a = env.addWindow({ route: ROUTE_A });
+    env.clickMenubar("settings", a);
+    assert.deepEqual(a.calls.settings, [[]]);
+    env.deliver();
+    env.deliver();
+    assert.equal(a.calls.settings.length, 1);
+
+    // A new window reads the current value at setup and must not execute that old click.
+    const late = env.addWindow({ route: ROUTE_B });
+    env.deliver();
+    assert.deepEqual(late.calls.settings, []);
+    // Old epoch/sequence is ignored, and a genuinely newer click is accepted.
+    env.setContract({ ...copy(env.contract.value), seq: 1, action: "settings" });
+    env.deliver();
+    assert.equal(a.calls.settings.length, 1);
+    env.clickMenubar("find-session", a);
+    assert.deepEqual(a.calls.commands, ["find"]);
+});
+
+test("app-half reload starts a new epoch whose first click works while old-epoch values stay ignored", () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ route: ROUTE_A });
+    env.clickMenubar("settings", win);
+    assert.equal(win.calls.settings.length, 1);
+    const oldValue = copy(env.contract.value);
+
+    env.startApp();
+    env.deliver();
+    assert.equal(win.calls.settings.length, 1);
+    assert.equal(env.contract.value.seq, 0);
+
+    // An old epoch notification arriving late must not execute.
+    env.setContract(oldValue);
+    env.deliver();
+    assert.equal(win.calls.settings.length, 1);
+
+    env.clickMenubar("find-session", win);
+    assert.deepEqual(win.calls.commands, ["find"]);
+});
+
+test("an inactive contract or a reset provider with no click does not execute anything", () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ route: ROUTE_A });
+    env.contract.state = "loading";
+    env.clickMenubar("settings", win);
+    assert.deepEqual(win.calls.settings, []);
+    env.contract.state = "active";
+    env.setContract({ epoch: "other-epoch", seq: 0, action: null });
+    env.deliver();
+    assert.deepEqual(win.calls.settings, []);
+});
+
+// ---------------------------------------------------------------------------------------
+// Terminal, Browser, Knobs and new session commands
+// ---------------------------------------------------------------------------------------
+
+test("Terminal.New and Browser.OpenAsync receive the routed session id directly", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    env.clickMenubar("terminal", win);
+    env.clickMenubar("browser", win);
+    await settle();
+    assert.deepEqual(win.calls.terminalNew, ["ses_a"]);
+    assert.deepEqual(win.calls.browserOpen, [{ url: "about:blank", sessionId: "ses_a" }]);
+    assert.deepEqual(win.calls.runAsync, []);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Browser null respects the host refusal: no simulated keys and an honest native + menu hint", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ browserResult: null });
+    env.clickMenubar("browser", win);
+    await settle();
+    assert.deepEqual(win.calls.browserOpen, [{ url: "about:blank", sessionId: "ses_a" }]);
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.equal(win.calls.toasts.length, 1);
+    assert.equal(win.calls.toasts[0].kind, "info");
+    assert.match(win.calls.toasts[0].message, /\+ → Browser/);
+});
+
+test("Browser null after the page changes still never synthesizes input or opens a second tab", async () => {
+    const env = createEnvironment({ hostWindowCount: 2 });
+    let finish;
+    const pending = new Promise((resolve) => {
+        finish = resolve;
+    });
+    const win = env.addWindow({ browserOpenImpl: () => pending });
+    env.clickMenubar("browser", win);
+    win.state.routed = copy(SESSION_OTHER);
+    win.setRoute(ROUTE_B);
+    finish(null);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.equal(win.calls.terminalNew.length, 0);
+    assert.equal(win.calls.browserOpen.length, 1);
+    assert.equal(win.calls.toasts.length, 1);
+    assert.equal(win.calls.toasts[0].kind, "info");
+    assert.match(win.calls.toasts[0].message, /\+ → Browser/);
+});
+
+test("Browser null with several OpenCode windows gives the same native + menu hint and no process", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ browserResult: null, hostWindowCount: 2 });
+    env.clickMenubar("browser", win);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.equal(win.calls.toasts.length, 1);
+    assert.match(win.calls.toasts[0].message, /\+ → Browser/);
+});
+
+test("Browser success, rejection, unavailable service and non-Windows refusal are reported correctly", async () => {
+    const env = createEnvironment();
+    const rejected = env.addWindow({
+        route: ROUTE_B,
+        browserOpenImpl: () => Promise.reject(new Error("engine refused")),
+    });
+    env.clickMenubar("browser", rejected);
+    await settle();
+    assert.equal(rejected.calls.runAsync.length, 0);
+    assert.equal(rejected.calls.toasts.length, 1);
+    assert.match(rejected.calls.toasts[0].message, /engine refused/);
+
+    const unavailable = env.addWindow({ route: { ...ROUTE_A, sessionId: "ses_c" }, browserAvailable: false, terminalAvailable: false });
+    env.clickMenubar("browser", unavailable);
+    env.clickMenubar("terminal", unavailable);
+    assert.equal(unavailable.calls.browserOpen.length, 0);
+    assert.equal(unavailable.calls.terminalNew.length, 0);
+    assert.equal(unavailable.calls.toasts.length, 2);
+
+    const mac = env.addWindow({ route: { ...ROUTE_A, sessionId: "ses_d" }, platform: "macos", browserResult: null });
+    env.clickMenubar("browser", mac);
+    await settle();
+    assert.equal(mac.calls.runAsync.length, 0);
+    assert.match(mac.calls.toasts[0].message, /\+ → Browser/);
+});
+
+test("Experimental Tuning Panel uses dev.knobs when allowed and otherwise points to native Developer Tools without input synthesis", async () => {
+    const env = createEnvironment();
+    const allowed = env.addWindow({ commandHandler: () => true });
+    env.clickMenubar("experimental-knobs", allowed);
+    assert.deepEqual(allowed.calls.commands, ["dev.knobs"]);
+    assert.equal(allowed.calls.runAsync.length, 0);
+    assert.deepEqual(allowed.calls.toasts, []);
+
+    const refused = env.addWindow({
+        route: ROUTE_B,
+        hostWindowCount: 2,
+        commandHandler: (id) => id !== "dev.knobs",
+    });
+    env.clickMenubar("experimental-knobs", refused);
+    await settle();
+    assert.deepEqual(refused.calls.commands, ["dev.knobs"]);
+    assert.equal(refused.calls.runAsync.length, 0);
+    assert.equal(refused.calls.toasts.length, 1);
+    assert.equal(refused.calls.toasts[0].kind, "info");
+    assert.match(refused.calls.toasts[0].message, /Developer Tools/);
+    assert.match(refused.calls.toasts[0].message, /Ctrl\+Alt\+Shift\+K/);
+});
+
+test("utility helper failures become one error toast and do not escape the menu handler", async () => {
+    const env = createEnvironment();
+    const failed = env.addWindow({
+        runResult: { ok: false, code: 1, stdout: "", stderr: "launch failed\nmore detail", timedOut: false },
+    });
+    env.clickMenubar("utility-0", failed);
+    await settle();
+    assert.equal(failed.calls.runAsync.length, 1);
+    assert.equal(failed.calls.toasts.length, 1);
+    assert.match(failed.calls.toasts[0].message, /launch failed/);
+
+    const threw = env.addWindow({ runError: new Error("pwsh missing") });
+    env.clickMenubar("utility-0", threw);
+    await settle();
+    assert.equal(threw.calls.toasts.length, 1);
+    assert.match(threw.calls.toasts[0].message, /pwsh missing/);
+
+    const timedOut = env.addWindow({
+        runResult: { ok: false, code: undefined, stdout: "", stderr: "", timedOut: true },
+    });
+    env.clickMenubar("utility-0", timedOut);
+    await settle();
+    assert.equal(timedOut.calls.toasts.length, 1);
+    assert.match(timedOut.calls.toasts[0].message, /helper timed out/);
+});
+
+test("Windows rejects a drive-relative slash path before any file-manager action", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({
+        route: { ...ROUTE_A, kind: "draft", sessionId: null, directory: "/TMP/posix-looking" },
+    });
+    env.clickMenubar("copy-project-path", win);
+    await settle();
+    assert.deepEqual(win.calls.copied, []);
+    assert.equal(win.calls.toasts.length, 1);
+    assert.match(win.calls.toasts[0].message, /not absolute/);
+});
+
+test("Open File and Review Changes run the built-in session commands and explain a missing session", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    env.clickMenubar("open-file", win);
+    env.clickMenubar("review-changes", win);
+    assert.deepEqual(win.calls.commands, ["file.browse", "review.open"]);
+    assert.deepEqual(win.calls.toasts, []);
+
+    const noSession = env.addWindow({ route: { ...ROUTE_A, sessionId: "ses_empty" }, routed: null });
+    env.clickMenubar("open-file", noSession);
+    env.clickMenubar("review-changes", noSession);
+    assert.deepEqual(noSession.calls.commands, []);
+    assert.equal(noSession.calls.toasts.length, 2);
+    assert.ok(noSession.calls.toasts.every((toast) => /no active session/.test(toast.message)));
+});
+
+// ---------------------------------------------------------------------------------------
+// Project folders, session-row folders, configured utilities and path actions
+// ---------------------------------------------------------------------------------------
+
+test("Go utilities use the project's canonical folder instead of the routed session workspace", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    for (let index = 0; index < 4; index += 1) env.clickMenubar(`utility-${index}`, win);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 4);
+    const canonical = "C:\\projects\\demo";
+    assert.notEqual(canonical, win.state.routed.directory);
+    const byPreset = Object.fromEntries(
+        win.calls.runAsync.map((call) => {
+            assert.equal(call.program, "pwsh");
+            assert.equal(call.env.OPENCODE_A_LA_CARTE_DIR, canonical);
+            assert.equal(call.env.OPENCODE_A_LA_CARTE_COMMAND, "");
+            // Folder data must never be pasted into the PowerShell program text.
+            assert.equal(call.args.at(-1).includes(canonical), false);
+            return [call.env.OPENCODE_A_LA_CARTE_PRESET, JSON.parse(call.env.OPENCODE_A_LA_CARTE_ARGS)];
+        }),
+    );
+    assert.deepEqual(byPreset, {
+        idea: [canonical],
+        vscode: [canonical],
+        rebased: [canonical],
+        wt: ["-d", canonical],
+    });
+    // Each Go click resolves the project afresh, so a project moved or renamed in OpenCode is
+    // reflected without restarting or caching a stale canonical folder.
+    assert.equal(win.calls.requests.length, 4);
+    assert.deepEqual(win.calls.requests[0], { method: "GET", path: "/api/project", body: undefined, options: { server: "local" } });
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("session-row utilities open the clicked session workspace, not the routed or canonical folder", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const ids = win.calls.sessionMenu.map((item) => [item.id, item.title]);
+    assert.deepEqual(ids.slice(0, 2), [
+        ["copy-session-id", "Copy Session ID"],
+        ["reveal-session-folder", "Reveal Session Folder"],
+    ]);
+    assert.deepEqual(ids.slice(2).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🪟 Windows Terminal"]);
+    for (let index = 0; index < 4; index += 1) env.clickSessionRow(win, `utility-${index}`, "ses_other");
+    await settle();
+    assert.equal(win.calls.runAsync.length, 4);
+    assert.ok(win.calls.runAsync.every((call) => call.env.OPENCODE_A_LA_CARTE_DIR === "D:\\projects\\O'Brien"));
+    assert.ok(win.calls.runAsync.every((call) => JSON.parse(call.env.OPENCODE_A_LA_CARTE_ARGS).includes("D:\\projects\\O'Brien")));
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("the same session id on two servers is ambiguous and never launches the local version", async () => {
+    const env = createEnvironment({
+        sessions: [
+            SESSION_A,
+            { ...SESSION_A, serverId: "ssh", directory: "C:\\should-not-launch" },
+            SESSION_OTHER,
+        ],
+    });
+    const win = env.addWindow();
+    env.clickSessionRow(win, "utility-0", "ses_a");
+    env.clickSessionRow(win, "reveal-session-folder", "ses_a");
+    await settle();
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.deepEqual(win.calls.revealed, []);
+    assert.equal(win.calls.toasts.length, 2);
+    assert.ok(win.calls.toasts.every((toast) => /more than one server/.test(toast.message)));
+});
+
+test("remote or missing session folders produce errors and never launch or reveal", async () => {
+    const env = createEnvironment({
+        sessions: [{ id: "ses_remote", serverId: "ssh", directory: "C:\\remote-looking-path", projectId: "prj_a" }],
+    });
+    const win = env.addWindow();
+    env.clickSessionRow(win, "utility-0", "ses_remote");
+    env.clickSessionRow(win, "reveal-session-folder", "ses_remote");
+    env.clickSessionRow(win, "utility-0", "ses_missing");
+    await settle();
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.deepEqual(win.calls.revealed, []);
+    assert.equal(win.calls.toasts.length, 3);
+    assert.match(win.calls.toasts[0].message, /does not share this computer/);
+    assert.match(win.calls.toasts[2].message, /not available/);
+});
+
+test("Go external utilities and copy/reveal resolve Home and draft folders locally and reject remote ones", async () => {
+    const env = createEnvironment();
+    const home = env.addWindow({
+        route: { kind: "home", server: "local", sessionId: null, directory: "C:\\home-selected-project", settingsPage: null },
+    });
+    env.clickMenubar("copy-project-path", home);
+    env.clickMenubar("reveal-project-folder", home);
+    await settle();
+    assert.deepEqual(home.calls.copied, ["C:\\home-selected-project"]);
+    assert.deepEqual(home.calls.revealed, ["C:\\home-selected-project"]);
+    assert.ok(home.calls.toasts.every((toast) => toast.kind === "success"));
+
+    const remote = env.addWindow({
+        route: { ...ROUTE_A, server: "ssh", directory: "C:\\remote-path" },
+        routed: { ...SESSION_A, serverId: "ssh" },
+    });
+    env.clickMenubar("copy-project-path", remote);
+    env.clickMenubar("reveal-project-folder", remote);
+    await settle();
+    assert.deepEqual(remote.calls.copied, []);
+    assert.deepEqual(remote.calls.revealed, []);
+    assert.equal(remote.calls.toasts.length, 2);
+    assert.ok(remote.calls.toasts.every((toast) => /not on this computer/.test(toast.message)));
+});
+
+test("project lookup failures, a session outside a project and a missing project folder never launch", async () => {
+    const env = createEnvironment({ projectResponse: { ok: false, status: 500, error: "projects unavailable" } });
+    const failed = env.addWindow();
+    env.clickMenubar("copy-project-path", failed);
+    await settle();
+    assert.deepEqual(failed.calls.copied, []);
+    assert.match(failed.calls.toasts[0].message, /projects unavailable/);
+
+    const sessionsWithoutProject = env.sessions.map((session) =>
+        session.id === "ses_other" ? { ...SESSION_OTHER, projectId: null } : session,
+    );
+    const outside = env.addWindow({
+        route: { ...ROUTE_B, sessionId: "ses_other" },
+        sessions: sessionsWithoutProject,
+        projectResponse: { ok: true, status: 200, json: env.projects },
+    });
+    env.clickMenubar("copy-project-path", outside);
+    await settle();
+    assert.deepEqual(outside.calls.copied, []);
+    assert.match(outside.calls.toasts[0].message, /does not belong to a project/);
+
+    const missing = env.addWindow({
+        route: { ...ROUTE_A, sessionId: "ses_z" },
+        sessions: [...env.sessions, { id: "ses_z", serverId: "local", directory: "C:\\z", projectId: "prj_missing" }],
+        projects: [{ id: "other", canonical: "C:\\other" }],
+        projectResponse: { ok: true, status: 200, json: env.projects },
+    });
+    env.clickMenubar("utility-1", missing);
+    await settle();
+    assert.equal(missing.calls.runAsync.length, 0);
+    assert.match(missing.calls.toasts[0].message, /could not be found/);
+});
+
+test("configured utilities feed Go and session menus, preserve args, and skip invalid entries with one toast", async () => {
+    const env = createEnvironment({
+        pluginOptions: {
+            utilities: {
+                "My Editor": { command: "C:\\Tools\\My Editor.exe", args: ["--new-window", "{folder}"] },
+                "Broken": "",
+            },
+        },
+    });
+    assert.deepEqual(
+        env.appItems.filter((item) => item.menu === "go").map((item) => item.id),
+        ["home", "quick-open", "utility-0", "copy-project-path", "reveal-project-folder"],
+    );
+    const win = env.addWindow();
+    assert.deepEqual(
+        win.calls.sessionMenu.map((item) => item.title),
+        ["Copy Session ID", "Reveal Session Folder", "My Editor"],
+    );
+    assert.equal(win.calls.toasts.length, 1);
+    assert.match(win.calls.toasts[0].message, /Utilities configuration: Utility "Broken"/);
+
+    env.clickMenubar("utility-0", win);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 1);
+    assert.equal(win.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_PRESET, "");
+    assert.equal(win.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_COMMAND, "C:\\Tools\\My Editor.exe");
+    assert.deepEqual(JSON.parse(win.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_ARGS), ["--new-window", "C:\\projects\\demo"]);
+
+    win.calls.toasts.length = 0;
+    env.clickSessionRow(win, "utility-0", "ses_other");
+    await settle();
+    assert.equal(win.calls.runAsync.length, 2);
+    assert.equal(win.calls.runAsync[1].env.OPENCODE_A_LA_CARTE_DIR, "D:\\projects\\O'Brien");
+    assert.deepEqual(JSON.parse(win.calls.runAsync[1].env.OPENCODE_A_LA_CARTE_ARGS), ["--new-window", "D:\\projects\\O'Brien"]);
+});
+
+test("removing every utility removes all Go and session-row utility items", () => {
+    const env = createEnvironment({ pluginOptions: { utilities: {} } });
+    assert.equal(env.appItems.some((item) => item.id.startsWith("utility-")), false);
+    const win = env.addWindow();
+    assert.deepEqual(win.calls.sessionMenu.map((item) => item.title), ["Copy Session ID", "Reveal Session Folder"]);
+});
+
+test("a remote active-server configuration cannot choose a local executable for Go or session-row utilities", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ currentServer: "ssh" });
+    env.clickMenubar("utility-0", win);
+    env.clickSessionRow(win, "utility-0", "ses_other");
+    await settle();
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.equal(win.calls.toasts.length, 2);
+    assert.ok(win.calls.toasts.every((toast) => toast.kind === "error" && /active OpenCode server/.test(toast.message)));
+});
+
+test("a literal executable utility needs explicit local approval of its exact definition before launch", async () => {
+    const env = createEnvironment({ pluginOptions: { utilities: { "My Tool": "C:\\Tools\\My Tool.exe" } } });
+    const denied = env.addWindow({ confirmResult: false });
+    env.clickMenubar("utility-0", denied);
+    await settle();
+    assert.equal(denied.calls.dialogs.length, 1);
+    assert.match(denied.calls.dialogs[0].title, /Allow external utility/);
+    assert.match(denied.calls.dialogs[0].body, /Application: C:\\Tools\\My Tool\.exe/);
+    assert.equal(denied.calls.runAsync.length, 0);
+    assert.equal(denied.calls.toasts.at(-1).kind, "info");
+
+    const allowed = env.addWindow({ confirmResult: true });
+    env.clickMenubar("utility-0", allowed);
+    await settle();
+    assert.equal(allowed.calls.dialogs.length, 1);
+    assert.equal(allowed.calls.runAsync.length, 1);
+    assert.equal(allowed.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_COMMAND, "C:\\Tools\\My Tool.exe");
+
+    // The exact definition is now approved in the shared local store; a fresh window (even one
+    // configured to decline new prompts) launches it without asking again.
+    const remembered = env.addWindow({ confirmResult: false });
+    env.clickMenubar("utility-0", remembered);
+    await settle();
+    assert.equal(remembered.calls.dialogs.length, 0);
+    assert.equal(remembered.calls.runAsync.length, 1);
+});
+
+test("exact built-in defaults launch without a prompt, but changed alias arguments require approval", async () => {
+    const base = createEnvironment();
+    const defaultWin = base.addWindow();
+    base.clickMenubar("utility-3", defaultWin);
+    await settle();
+    assert.equal(defaultWin.calls.dialogs.length, 0);
+    assert.equal(defaultWin.calls.runAsync.length, 1);
+    assert.deepEqual(JSON.parse(defaultWin.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_ARGS), ["-d", "C:\\projects\\demo"]);
+
+    const changedArgs = createEnvironment({
+        pluginOptions: {
+            utilities: {
+                "🪟 Windows Terminal": { command: "wt", args: ["-d", "{folder}", "new-tab"] },
+            },
+        },
+    });
+    const denied = changedArgs.addWindow({ confirmResult: false });
+    changedArgs.clickMenubar("utility-0", denied);
+    await settle();
+    assert.equal(denied.calls.dialogs.length, 1);
+    assert.match(denied.calls.dialogs[0].body, /new-tab/);
+    assert.equal(denied.calls.runAsync.length, 0);
+    assert.equal(denied.calls.toasts.at(-1).kind, "info");
+});
+
+test("approval dialogs identify different preset applications instead of showing a blank command", async () => {
+    const codeEnv = createEnvironment({ pluginOptions: { utilities: { "Editor": "code" } } });
+    const codeWin = codeEnv.addWindow({ confirmResult: false });
+    codeEnv.clickMenubar("utility-0", codeWin);
+    await settle();
+
+    const ideaEnv = createEnvironment({ pluginOptions: { utilities: { "Editor": "idea" } } });
+    const ideaWin = ideaEnv.addWindow({ confirmResult: false });
+    ideaEnv.clickMenubar("utility-0", ideaWin);
+    await settle();
+
+    const codeBody = codeWin.calls.dialogs[0].body;
+    const ideaBody = ideaWin.calls.dialogs[0].body;
+    assert.notEqual(codeBody, ideaBody);
+    assert.match(codeBody, /Built-in alias "vscode" \(Microsoft Visual Studio Code\)/);
+    assert.match(ideaBody, /Built-in alias "idea" \(IntelliJ IDEA\)/);
+    assert.ok(!/Application: \n/.test(codeBody));
+    assert.ok(!/Application: \n/.test(ideaBody));
+});
+
+test("an approval that resolves after the active server becomes remote launches nothing", async () => {
+    const env = createEnvironment({ pluginOptions: { utilities: { "My Tool": "C:\\Tools\\My Tool.exe" } } });
+    let finish;
+    const pending = new Promise((resolve) => {
+        finish = resolve;
+    });
+    const win = env.addWindow({ dialogImpl: () => pending });
+    env.clickMenubar("utility-0", win);
+    await settle();
+    assert.equal(win.calls.dialogs.length, 1);
+    assert.equal(win.calls.runAsync.length, 0);
+    win.state.currentServer = "ssh";
+    finish(true);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.equal(win.calls.toasts.length, 1);
+    assert.equal(win.calls.toasts[0].kind, "error");
+    assert.match(win.calls.toasts[0].message, /active OpenCode server/);
+});
+
+test("a literal definition merged from options is never auto-launched merely because the active endpoint is local", async () => {
+    const env = createEnvironment({
+        pluginOptions: { utilities: { "Server-shaped Tool": "C:\\Tools\\from-options.exe" } },
+    });
+    const win = env.addWindow({ currentServer: "local", confirmResult: false });
+    env.clickSessionRow(win, "utility-0", "ses_other");
+    await settle();
+    assert.equal(win.calls.dialogs.length, 1);
+    assert.match(win.calls.dialogs[0].body, /from-options\.exe/);
+    assert.equal(win.calls.runAsync.length, 0);
+});
+
+test("a stale Go menu definition cannot launch a different utility that now occupies the same slot", async () => {
+    const env = createEnvironment({ pluginOptions: { utilities: { "Editor": "C:\\Tools\\one.exe" } } });
+    const changedWindow = env.addWindow({
+        pluginOptions: { utilities: { "Editor": "C:\\Tools\\two.exe" } },
+    });
+    env.clickMenubar("utility-0", changedWindow);
+    await settle();
+    assert.equal(changedWindow.calls.runAsync.length, 0);
+    assert.equal(changedWindow.calls.toasts.length, 1);
+    assert.match(changedWindow.calls.toasts[0].message, /no longer configured/);
+});
+
+test("Copy Session ID copies exactly the clicked id and Reveal Session Folder uses that session's folder", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    env.clickSessionRow(win, "copy-session-id", "ses_other");
+    env.clickSessionRow(win, "reveal-session-folder", "ses_other");
+    assert.deepEqual(win.calls.copied, ["ses_other"]);
+    assert.deepEqual(win.calls.revealed, ["D:\\projects\\O'Brien"]);
+    assert.ok(win.calls.toasts.every((toast) => toast.kind === "success"));
+
+    env.clickSessionRow(win, "copy-session-id", "   ");
+    assert.equal(win.calls.toasts.at(-1).kind, "error");
+});
+
+// ---------------------------------------------------------------------------------------
+// Real PowerShell helper (Windows): folder and arguments stay data
+// ---------------------------------------------------------------------------------------
+
+test(
+    "the real PowerShell launcher passes Unicode, quotes and metacharacters as exact argv and cwd",
+    { skip: process.platform !== "win32" ? "Windows-only launcher integration test" : false },
+    async () => {
+        const root = mkdtempSync(join(tmpdir(), "alc O'Brien тест "));
+        try {
+            const recorder = join(root, "record.ps1");
+            const output = join(root, "record.json");
+            writeFileSync(
+                recorder,
+                [
+                    "$result = [ordered]@{ args = @($args); cwd = (Get-Location).Path }",
+                    `$result | ConvertTo-Json -Compress | Set-Content -LiteralPath '${output.replace(/'/g, "''")}' -Encoding utf8`,
+                ].join("\n"),
+            );
+            const weird = "A & B; 'quoted' \"double\" $env:PATH (x)";
+            const args = ["-NoProfile", "-NonInteractive", "-File", recorder, "--flag", "{folder}", "--text", weird];
+            const entry = readUtilityConfig({ utilities: { "Recorder": "powershell.exe" } }).entries[0];
+            const expanded = utilityArguments({ ...entry, args }, root);
+            const result = spawnSync(
+                "pwsh",
+                ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", UTILITY_LAUNCH_SCRIPT],
+                {
+                    encoding: "utf8",
+                    timeout: 15000,
+                    env: {
+                        ...process.env,
+                        OPENCODE_A_LA_CARTE_DIR: root,
+                        OPENCODE_A_LA_CARTE_PRESET: "",
+                        OPENCODE_A_LA_CARTE_COMMAND: "powershell.exe",
+                        OPENCODE_A_LA_CARTE_ARGS: JSON.stringify(expanded),
+                    },
+                },
+            );
+            assert.equal(result.status, 0, result.stderr);
+            let recorded = null;
+            for (let i = 0; i < 40 && !recorded; i += 1) {
+                if (existsSync(output)) {
+                    const text = readFileSync(output, "utf8").replace(/^\uFEFF/, "");
+                    if (text.trim()) recorded = JSON.parse(text);
+                }
+                if (!recorded) await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            assert.ok(recorded, "the recorder process should have written record.json");
+            const childArgs = Array.isArray(recorded.args) ? recorded.args : [recorded.args];
+            assert.deepEqual(childArgs, ["--flag", root, "--text", weird]);
+            // Get-Location reports the same folder (PowerShell may normalize separators or case).
+            assert.equal(recorded.cwd.toLowerCase(), root.toLowerCase());
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    },
+);

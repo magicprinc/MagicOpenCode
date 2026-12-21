@@ -1,117 +1,556 @@
-// Window half: executes the action chosen in the application menu bar in the focused window.
+/**
+ * opencode-a-la-carte — window half (executes menu actions in one OpenCode window).
+ *
+ * WHAT THIS FILE IS
+ * The window half of the plugin. OpenCode creates it once for every application window.
+ * It receives menu selections from gui/app.js and performs them with OpenCode's public
+ * services in this window.
+ *
+ * WHY IT EXISTS
+ * The application menu bar is shared by every window, while actions such as opening Settings,
+ * choosing a project folder or launching an editor belong to one window. OpenCode's menu
+ * callback runs in the shared app half and cannot read which window's page it came from.
+ * Each window half therefore waits until the end of the host's event batch, after pending
+ * focus notifications have been delivered, and only the focused window performs the action.
+ * A shared in-memory claim makes each click run at most once even if two focus flags briefly
+ * agree. OS focus is the only origin signal the public menu API exposes.
+ *
+ * HOW IT WORKS
+ * - The app half publishes { epoch, seq, action, utilityIndex? } through the shared
+ *   contract "opencode-a-la-carte". Each window ignores old clicks and clicks in old epochs.
+ * - The focused window runs the action after `task.defer`; unfocused windows do nothing.
+ * - Actions call OpenCode services: Layout (Settings pages), Commands (built-in commands),
+ *   Terminal (new terminal), Browser (blank browser tab), Sessions/Server/Servers (sessions,
+ *   project folders and local-machine checks), System (clipboard and file manager), and Process
+ *   (hidden helpers for Windows apps and fallback shortcuts).
+ * - External utilities come from the `utilities` option in OpenCode's own opencode.json(c).
+ *   The same list feeds the Go menu and session right-click menus. Project folders are passed
+ *   to a fixed PowerShell helper as environment data, never pasted into script source.
+ * - If a helper or command fails, the action shows an error toast instead of failing silently.
+ */
 const plugin = require("@opencode/plugin");
+const { readUtilityConfig, utilityArguments, utilityKey, UTILITY_LAUNCH_SCRIPT } = require("./shared");
 
+// Shared contract name, display name used in toasts, and shortcut shown when a fallback cannot run.
 const CONTRACT_ID = "opencode-a-la-carte";
 const PRODUCT = "opencode-a-la-carte";
 const TUNING_SHORTCUT = "Ctrl+Alt+Shift+K";
 
+// In-memory name shared by all windows. It is never saved to disk.
+const CLAIM_KEY = "windowClaims";
+
+// defineWindow registers this callback once for every OpenCode window.
 module.exports = plugin.defineWindow((ctx) => {
+    // Ordinary, non-privileged services. Terminal, Browser and Process are capability-gated,
+    // so they are looked up only inside the actions that need them (a denied lookup must not
+    // break the whole window or unrelated menu entries).
     const Layout = ctx.GetService("Layout");
     const Commands = ctx.GetService("Commands");
     const Contracts = ctx.GetService("Contracts");
     const Toast = ctx.GetService("Toast");
     const App = ctx.GetService("App");
-    const Process = ctx.GetService("Process");
+    const Sessions = ctx.GetService("Sessions");
+    const Server = ctx.GetService("Server");
+    const Servers = ctx.GetService("Servers");
+    const System = ctx.GetService("System");
+    const Store = ctx.GetService("Store");
+    // Shared value published by the app half, plus a Changed notification.
     const menu = Contracts.Use(CONTRACT_ID);
 
-    let focused = true;
+    // Translate any thrown value into a short message for a toast.
+    function errorText(error) {
+        return error instanceof Error ? error.message : String(error);
+    }
+
+    // Read external utilities from OpenCode's plugin options. External utilities are Windows-only
+    // here, so other platforms neither show them nor report config errors about them. On Windows,
+    // an error in one entry skips only that entry; a clear toast tells the user what to fix.
+    const utilityConfig =
+        App.Platform === "windows" ? readUtilityConfig(App.PluginOptions()) : { entries: [], errors: [] };
+    const utilities = utilityConfig.entries;
+    if (utilityConfig.errors.length > 0) {
+        Toast.Error(PRODUCT, `Utilities configuration: ${utilityConfig.errors[0]}`);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Focus and single-execution claim
+    // ---------------------------------------------------------------------------------
+    // OpenCode reports focus changes through a watch signal whose first value is only a baseline:
+    // it does not fire for the state a window already had when this plugin started. Therefore
+    // focus starts as UNKNOWN, not as focused. Only a single-window instance may act while focus
+    // is unknown; with several windows, a window must have received an explicit focus value.
+    let focusKnown = false;
+    let focused = false;
     ctx.FocusChanged.Connect((value) => {
+        focusKnown = true;
         focused = Boolean(value);
     });
+    // A plain in-memory flag shared by all windows. It stores the last click id that ran, so a
+    // duplicate notification or a transient double-focus cannot run the same click twice.
+    const claims = Store.Memory(CLAIM_KEY, { executed: "" });
+    // Exact custom utility definitions the user has explicitly allowed on this computer.
+    // Kept in OpenCode's local plugin store, not in server config: a definition changed by a
+    // reload or merged from server options has a different fingerprint and asks again.
+    const approvedUtilities = Store.Value("approvedUtilities", {});
+    // Only the four exact built-in default definitions (original labels, aliases and arguments)
+    // are pre-approved. Any configured entry (a literal executable, a custom label, or an alias
+    // with extra arguments) must be explicitly confirmed once before it can reach Process.
+    const defaultUtilityKeys = readUtilityConfig({}).entries.map(utilityKey);
 
-    let last = 0;
-
+    // ---------------------------------------------------------------------------------
+    // Error reporting and process helpers
+    // ---------------------------------------------------------------------------------
+    // Run an OpenCode command safely. A missing command returns false; thrown errors are caught.
+    // Both cases show a toast with enough detail to diagnose a changed command id.
     function runCommand(id, label) {
         try {
             const ok = Commands.Run(id);
-            if (!ok) {
-                Toast.Error(PRODUCT, `${label}: command "${id}" is not available`);
-            }
+            if (!ok) Toast.Error(PRODUCT, `${label}: command "${id}" is not available`);
         } catch (error) {
-            const text = error instanceof Error ? error.message : String(error);
-            Toast.Error(PRODUCT, `${label}: ${text}`);
+            Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
         }
     }
 
-    // The built-in tuning panel (Speed, Tables, Tiles, Media, Jump to latest, etc.) is bound to
-    // Ctrl+Alt+Shift+K on Windows / Cmd+Alt+Shift+K on macOS, but is not exposed to unprivileged
-    // plugin Commands.Run. Trigger its global shortcut in the focused window instead.
-    function openTuningPanel() {
+    // Run a short-lived helper program and report failures as one toast. The helper itself
+    // launches the long-lived app and exits; it is never left waiting for that app.
+    function runProgram(label, spec, timeoutSeconds) {
+        const request = {
+            program: spec.program,
+            args: spec.args,
+            timeout: timeoutSeconds,
+            ...(spec.env ? { env: spec.env } : {}),
+        };
         try {
-            if (Commands.Run("dev.knobs")) {
+            // "process" is an optional capability. Resolve it here, inside the same error boundary
+            // as the launch, so a denied lookup becomes one toast and cannot break other actions.
+            const Process = ctx.GetService("Process");
+            Promise.resolve(Process.RunAsync(request)).then(
+                (result) => {
+                    if (result?.ok) return;
+                    const raw = result?.error || result?.stderr || result?.stdout;
+                    const firstLine = raw ? String(raw).trim().split(/\r?\n/)[0] : "";
+                    const detail = firstLine || (result?.timedOut ? "helper timed out" : "helper failed");
+                    Toast.Error(PRODUCT, `${label}: ${detail}`);
+                },
+                (error) => Toast.Error(PRODUCT, `${label}: ${errorText(error)}`),
+            );
+        } catch (error) {
+            Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
+        }
+    }
+
+    // Run a hidden PowerShell 7 helper. `env` carries values as environment variables, not source.
+    function runPowerShell(label, script, env, timeoutSeconds = 15) {
+        const spec = {
+            program: "pwsh",
+            args: ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+        };
+        if (env) spec.env = env;
+        runProgram(label, spec, timeoutSeconds);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Folder and session checks
+    // ---------------------------------------------------------------------------------
+    // Return an absolute local folder path or throw a readable error. Paths containing a line
+    // break or NUL cannot be valid local folder arguments, so they are rejected before launch.
+    function checkedDirectory(raw, missingMessage) {
+        const text = typeof raw === "string" ? raw.trim() : "";
+        if (!text) throw new Error(missingMessage);
+        if (/[\r\n\0]/.test(text)) throw new Error("the folder path contains a control character");
+        // On Windows a leading slash is a drive-relative path, not an absolute one. Require a
+        // drive letter or UNC share there; POSIX-style systems require a leading slash.
+        const absolute =
+            App.Platform === "windows"
+                ? /^[A-Za-z]:[\\/]/.test(text) || /^\\\\[^\\]/.test(text)
+                : text.startsWith("/");
+        if (!absolute) throw new Error("the folder path is not absolute");
+        return text;
+    }
+
+    // Ask OpenCode whether a server shares this computer's filesystem. Endpoint() returns null
+    // when a server is not live; unknown means not local, so we never launch on a remote path.
+    function isLocalServer(serverKey) {
+        if (!serverKey) return false;
+        try {
+            const endpoint = Servers.Endpoint(serverKey);
+            return Boolean(endpoint && endpoint.sameMachine === true);
+        } catch {
+            return false;
+        }
+    }
+
+    // Resolve a session-row click by id across every connected server. OpenCode's row hook gives
+    // only an id, so the same id on two servers is ambiguous and must not silently pick local.
+    function findClickedSession(sessionId) {
+        const id = typeof sessionId === "string" ? sessionId.trim() : "";
+        if (!id) throw new Error("no session was selected");
+        const matches = Sessions.List({ server: "*" }).filter((session) => session && session.id === id);
+        if (matches.length === 0) throw new Error("this session is not available on a connected server");
+        if (matches.length > 1) {
+            throw new Error("this session id exists on more than one server; open it from its server to choose it");
+        }
+        return matches[0];
+    }
+
+    // The folder of a clicked session row (its workspace folder, not the project's canonical root).
+    function clickedSessionFolder(sessionId) {
+        const session = findClickedSession(sessionId);
+        if (!isLocalServer(session.serverId)) throw new Error("the session is on a server that does not share this computer's folders");
+        return checkedDirectory(session.directory, "this session has no workspace folder");
+    }
+
+    // Resolve the current project's folder for Go-menu actions. A session belongs to a project by
+    // projectId; GET /api/project gives that project's canonical folder. Home and draft routes
+    // already carry their current folder. Remote projects are rejected before any local action.
+    async function resolveProjectDirectory() {
+        const route = App.Route() || {};
+        if (!isLocalServer(route.server)) throw new Error("the current project is not on this computer");
+        if (route.kind === "session") {
+            const session = Sessions.Get(route.sessionId, route.server);
+            if (!session) throw new Error("the current session is not available");
+            if (!session.projectId) throw new Error("the current session does not belong to a project folder");
+            const response = await Server.RequestAsync("GET", "/api/project", undefined, { server: route.server });
+            if (!response?.ok) {
+                const detail = response?.error || response?.text;
+                throw new Error(`could not read the project list${detail ? `: ${String(detail).split(/\r?\n/)[0]}` : ""}`);
+            }
+            const projects = Array.isArray(response.json) ? response.json : [];
+            const project = projects.find((item) => item && item.id === session.projectId);
+            if (!project) throw new Error("the current project folder could not be found");
+            return checkedDirectory(project.canonical, "the current project has no folder");
+        }
+        return checkedDirectory(route.directory, "there is no current project folder on this page");
+    }
+
+    // Start an asynchronous folder lookup and run `callback` only if it succeeds. Every success
+    // and failure path is caught so a failed lookup never escapes the menu handler.
+    function withDirectory(label, lookup, callback) {
+        try {
+            Promise.resolve(lookup).then(
+                (directory) => {
+                    try {
+                        callback(directory);
+                    } catch (error) {
+                        Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
+                    }
+                },
+                (error) => Toast.Error(PRODUCT, `${label}: ${errorText(error)}`),
+            );
+        } catch (error) {
+            Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------
+    // External utilities (configured in OpenCode's plugin options)
+    // ---------------------------------------------------------------------------------
+    // Launch one configured utility on a local folder. Aliases and literal executables are
+    // resolved by the fixed PowerShell helper; arguments have already been expanded in JS.
+    // Options come from the window's active server config merged with local options, so a
+    // remote server could describe an executable. Refuse to run any utility unless the active
+    // server is on this computer and shares its filesystem (sameMachine).
+    function runUtility(entry, directory) {
+        if (!entry) throw new Error("this utility is no longer configured; reload the plugin");
+        if (App.Platform !== "windows") throw new Error("external utilities are currently supported on Windows only");
+        let activeServer = null;
+        try {
+            activeServer = Servers.Current();
+        } catch {
+            activeServer = null;
+        }
+        if (!isLocalServer(activeServer)) {
+            throw new Error("external utilities require the active OpenCode server to run on this computer");
+        }
+
+        const key = utilityKey(entry);
+        const start = () => {
+            // Re-check after any asynchronous approval dialog: the active server may have changed
+            // to a remote one while the dialog was open. Rechecking here fails closed at launch.
+            let currentServer = null;
+            try {
+                currentServer = Servers.Current();
+            } catch {
+                currentServer = null;
+            }
+            if (!isLocalServer(currentServer)) {
+                Toast.Error(PRODUCT, `${entry.label}: external utilities require the active OpenCode server to run on this computer`);
+                return;
+            }
+            const env = {
+                OPENCODE_A_LA_CARTE_DIR: directory,
+                OPENCODE_A_LA_CARTE_PRESET: entry.preset,
+                OPENCODE_A_LA_CARTE_COMMAND: entry.command,
+                OPENCODE_A_LA_CARTE_ARGS: JSON.stringify(utilityArguments(entry, directory)),
+            };
+            runPowerShell(entry.label, UTILITY_LAUNCH_SCRIPT, env);
+        };
+
+        // Exact built-in defaults are pre-approved. Every configured definition — a literal
+        // executable, a renamed preset, or a preset with extra arguments — must be allowed once.
+        if (defaultUtilityKeys.includes(key)) {
+            start();
+            return;
+        }
+        try {
+            const approved = approvedUtilities.Get() || {};
+            if (approved[key] === true) {
+                start();
                 return;
             }
         } catch {
-            // Not an allowlisted plugin command on 2.6.x; fall back to the global shortcut.
+            // A missing/unavailable local store simply means the definition is not yet approved.
         }
-        const platform = App.Platform;
+        let dialog;
         try {
-            if (platform === "windows") {
-                Process.Spawn({
-                    program: "pwsh",
-                    args: [
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-Command",
-                        "Start-Sleep -Milliseconds 180; Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^%+k')",
-                    ],
-                    timeout: 5,
-                });
-                return;
-            }
-            if (platform === "macos") {
-                Process.Spawn({
-                    program: "osascript",
-                    args: [
-                        "-e",
-                        "delay 0.18",
-                        "-e",
-                        'tell application "System Events" to keystroke "k" using {command down, option down, shift down}',
-                    ],
-                    timeout: 5,
-                });
-                return;
-            }
+            dialog = ctx.GetService("Dialog");
         } catch (error) {
-            const detail = error instanceof Error ? error.message : String(error);
-            Toast.Error(PRODUCT, `Tuning panel shortcut fallback failed: ${detail}`);
-            return;
+            throw new Error(`could not ask for launch approval: ${errorText(error)}`);
         }
-        Toast.Info("Experimental Tuning Panel", `Press ${TUNING_SHORTCUT} to open the tuning panel.`);
+        // Show what will actually run. A built-in alias has no literal command string, so name
+        // both the alias and its known application instead of printing a blank Command line.
+        const presetNames = {
+            vscode: "Microsoft Visual Studio Code",
+            idea: "IntelliJ IDEA",
+            rebased: "Rebased",
+            wt: "Windows Terminal",
+        };
+        const target = entry.preset
+            ? `Built-in alias "${entry.preset}" (${presetNames[entry.preset] || entry.preset})`
+            : entry.command;
+        const preview = `${entry.label}\nApplication: ${target}\nArguments: ${JSON.stringify(entry.args)}`;
+        try {
+            Promise.resolve(
+                dialog.ConfirmAsync({
+                    title: "Allow external utility?",
+                    body: `${preview}\n\nOpenCode will start this executable on a folder you choose. Allow only a command you configured yourself.`,
+                    confirmLabel: "Allow",
+                    cancelLabel: "Cancel",
+                }),
+            ).then(
+                (allowed) => {
+                    if (!allowed) {
+                        Toast.Info(PRODUCT, `${entry.label}: the utility was not allowed`);
+                        return;
+                    }
+                    try {
+                        const current = approvedUtilities.Get() || {};
+                        const next = {};
+                        for (const saved of Object.keys(current)) next[saved] = current[saved];
+                        next[key] = true;
+                        approvedUtilities.Set(next);
+                    } catch {
+                        // Approval still applies to this click if the local store cannot be written.
+                    }
+                    start();
+                },
+                (error) => Toast.Error(PRODUCT, `${entry.label}: ${errorText(error)}`),
+            );
+        } catch (error) {
+            Toast.Error(PRODUCT, `${entry.label}: ${errorText(error)}`);
+        }
     }
 
-    function handle() {
-        if (menu.State() !== "active" || !focused) {
+    // Go-menu utility: find the exact definition carried by the click. A reload that changed
+    // the options invalidates old menu clicks instead of launching whatever now occupies the slot.
+    function openProjectUtility(key) {
+        const entry = utilities.find((item) => utilityKey(item) === key);
+        if (!entry) {
+            Toast.Error(PRODUCT, "This utility is no longer configured; reload the plugin");
             return;
         }
-        const value = menu.Get();
-        if (!value || typeof value.seq !== "number" || value.seq <= last) {
+        withDirectory(entry.label, resolveProjectDirectory(), (directory) => runUtility(entry, directory));
+    }
+
+    // Session-row utility: the clicked session's workspace folder.
+    function openSessionUtility(entry, sessionId) {
+        try {
+            runUtility(entry, clickedSessionFolder(sessionId));
+        } catch (error) {
+            Toast.Error(PRODUCT, `${entry.label}: ${errorText(error)}`);
+        }
+    }
+
+    // Copy or reveal project folder actions, using the same authoritative lookup as Go utilities.
+    function copyProjectPath() {
+        withDirectory("Copy Project Path", resolveProjectDirectory(), (directory) => {
+            System.CopyText(directory);
+            Toast.Success(PRODUCT, "Project path copied");
+        });
+    }
+
+    function revealProjectFolder() {
+        withDirectory("Reveal Project Folder", resolveProjectDirectory(), (directory) => {
+            System.Reveal(directory);
+            Toast.Success(PRODUCT, "Project folder revealed");
+        });
+    }
+
+    // Copy the clicked row's session id. The id itself is enough; no server lookup is needed.
+    function copySessionId(sessionId) {
+        try {
+            const id = typeof sessionId === "string" ? sessionId.trim() : "";
+            if (!id) throw new Error("no session was selected");
+            System.CopyText(id);
+            Toast.Success(PRODUCT, "Session ID copied");
+        } catch (error) {
+            Toast.Error(PRODUCT, `Copy Session ID: ${errorText(error)}`);
+        }
+    }
+
+    // Reveal the clicked session's workspace folder in the system file manager.
+    function revealSessionFolder(sessionId) {
+        try {
+            System.Reveal(clickedSessionFolder(sessionId));
+            Toast.Success(PRODUCT, "Session folder revealed");
+        } catch (error) {
+            Toast.Error(PRODUCT, `Reveal Session Folder: ${errorText(error)}`);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Terminal, Browser, Knobs and built-in commands
+    // ---------------------------------------------------------------------------------
+    // Open a terminal in the routed session. Terminal.New is the same operation the side panel's
+    // + → Terminal uses. The service is fetched lazily because it needs the "terminal" capability.
+    function openTerminal() {
+        const session = Sessions.Routed();
+        if (!session) {
+            Toast.Error(PRODUCT, "Terminal: no active session");
             return;
         }
-        last = value.seq;
-        switch (value.action) {
+        try {
+            const Terminal = ctx.GetService("Terminal");
+            if (!Terminal.Available()) {
+                Toast.Error(PRODUCT, "Terminal: not available in this window");
+                return;
+            }
+            Terminal.New(session.id);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Terminal: ${errorText(error)}`);
+        }
+    }
+
+    // Open a blank tab in the routed session's browser panel. OpenAsync is capability-gated
+    // ("embeds") and is fetched lazily. If OpenCode returns null (refuses the third-party call),
+    // the refusal is respected: no operating-system keys are synthesized. The native side panel
+    // entry is the reliable route to the same blank browser tab.
+    function openBrowser() {
+        const session = Sessions.Routed();
+        if (!session) {
+            Toast.Error(PRODUCT, "Browser: no active session");
+            return;
+        }
+        try {
+            const Browser = ctx.GetService("Browser");
+            if (!Browser.Available()) {
+                Toast.Error(PRODUCT, "Browser: not available in this window");
+                return;
+            }
+            Browser.OpenAsync({ url: "about:blank", sessionId: session.id }).then(
+                (tab) => {
+                    if (tab) return;
+                    Toast.Info(PRODUCT, "Browser: use + → Browser in the side panel");
+                },
+                (error) => Toast.Error(PRODUCT, `Browser: ${errorText(error)}`),
+            );
+        } catch (error) {
+            Toast.Error(PRODUCT, `Browser: ${errorText(error)}`);
+        }
+    }
+
+    // Explain the native Experimental Tuning Panel (Knobs). Prefer the real command if a future
+    // OpenCode allows it. On 2.6.6 the command is not allowlisted for ordinary plugins, so the
+    // plugin points to OpenCode's own View → Developer Tools item and its shortcut. It never
+    // synthesizes keystrokes and never changes a knob value.
+    function openTuningPanel() {
+        try {
+            if (Commands.Run("dev.knobs")) return;
+        } catch {
+            // Not allowlisted on 2.6.x; explain the native equivalent below.
+        }
+        Toast.Info(
+            PRODUCT,
+            `OpenCode does not allow this menu item to open the panel directly. Use View → Developer Tools or press ${TUNING_SHORTCUT}.`,
+        );
+    }
+
+    // Session-specific built-in commands (Open File and Review Changes). Explain a missing
+    // session rather than running a command that would silently do nothing.
+    function runSessionCommand(id, label) {
+        if (!Sessions.Routed()) {
+            Toast.Error(PRODUCT, `${label}: no active session`);
+            return;
+        }
+        runCommand(id, label);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Contributions and action dispatch
+    // ---------------------------------------------------------------------------------
+    // Right-click menu entries for session rows. OpenCode calls `run` with the clicked session
+    // id. The id-wide utilities are configured once and shared with the Go menu.
+    ctx.AddMenuItem({
+        id: "copy-session-id",
+        menu: "session.row",
+        title: "Copy Session ID",
+        run: (sessionId) => copySessionId(sessionId),
+    });
+    ctx.AddMenuItem({
+        id: "reveal-session-folder",
+        menu: "session.row",
+        title: "Reveal Session Folder",
+        run: (sessionId) => revealSessionFolder(sessionId),
+    });
+    for (let index = 0; index < utilities.length; index += 1) {
+        const entry = utilities[index];
+        ctx.AddMenuItem({
+            id: `utility-${index}`,
+            menu: "session.row",
+            title: entry.label,
+            run: (sessionId) => openSessionUtility(entry, sessionId),
+        });
+    }
+
+    // Translate one verified, newer menu message into the matching OpenCode call.
+    function dispatch(value) {
+        const action = value.action;
+        switch (action) {
             case "settings":
                 Layout.OpenSettings();
+                break;
+            case "extensions":
+                Layout.OpenSettings("extensions");
                 break;
             case "find-session":
                 runCommand("find", "Find in Session");
                 break;
-            case "command-palette":
-                runCommand("commands", "Command Palette");
-                break;
             case "search-sessions":
                 runCommand("sessions", "Search Sessions");
-                break;
-            case "automations":
-                runCommand("automations.open", "Automations");
                 break;
             case "experimental-settings":
                 Layout.OpenSettings("experimental");
                 break;
+            case "terminal":
+                openTerminal();
+                break;
+            case "browser":
+                openBrowser();
+                break;
+            case "command-palette":
+                runCommand("commands", "Command Palette");
+                break;
+            case "automations":
+                runCommand("automations.open", "Automations");
+                break;
             case "experimental-knobs":
                 openTuningPanel();
+                break;
+            case "open-file":
+                runSessionCommand("file.browse", "Open File");
+                break;
+            case "review-changes":
+                runSessionCommand("review.open", "Review Changes");
                 break;
             case "home":
                 runCommand("home", "Home");
@@ -119,12 +558,79 @@ module.exports = plugin.defineWindow((ctx) => {
             case "quick-open":
                 runCommand("quick.open", "Quick Open");
                 break;
+            case "copy-project-path":
+                copyProjectPath();
+                break;
+            case "reveal-project-folder":
+                revealProjectFolder();
+                break;
+            case "utility":
+                openProjectUtility(typeof value.utilityKey === "string" ? value.utilityKey : "");
+                break;
+            default:
+                break;
         }
     }
 
+    // Sequence fields of the last contract value this window has seen. `epoch` identifies one
+    // app-half lifetime; `seq` grows within it. A provider reload starts a new epoch at seq 0.
+    let lastEpoch = "";
+    let lastSeq = 0;
     const initial = menu.Get();
-    if (initial && typeof initial.seq === "number") {
-        last = initial.seq;
+    if (initial && typeof initial.epoch === "string") {
+        lastEpoch = initial.epoch;
+        lastSeq = typeof initial.seq === "number" ? initial.seq : 0;
     }
+
+    // Pending value and a flag saying one deferred check is already scheduled for this window.
+    let pending = null;
+    let scheduled = false;
+
+    // Decide after the host has finished delivering the current event batch. OpenCode delivers
+    // contract and focus notifications from the same poll; task.defer runs after both, so the
+    // `focused` flag checked here reflects the window that actually has focus. A duplicate
+    // notification or a moment with two focused windows still runs the click at most once.
+    function runPending() {
+        scheduled = false;
+        const value = pending;
+        pending = null;
+        if (!value || menu.State() !== "active") return;
+        // With several windows, an unknown initial focus is never treated as focused: the host
+        // only reports changes, so a background half that started blurred has not yet said false.
+        if (focusKnown && !focused) return;
+        if (!focusKnown && App.HostWindowCount() > 1) return;
+        const latest = menu.Get();
+        if (!latest || latest.epoch !== value.epoch || latest.seq < value.seq) return;
+        const claimId = `${value.epoch}:${value.seq}`;
+        try {
+            const state = claims.Get() || { executed: "" };
+            if (state.executed === claimId) return;
+            claims.Set({ executed: claimId });
+        } catch {
+            return;
+        }
+        dispatch(value);
+    }
+
+    // Called whenever the shared contract changes. Ignore inactive values, malformed values,
+    // repeats and old epochs; remember the newest click and schedule one deferred check.
+    function handle() {
+        if (menu.State() !== "active") return;
+        const value = menu.Get();
+        if (!value || typeof value.epoch !== "string") return;
+        if (!Number.isInteger(value.seq) || value.seq < 0) return;
+        if (value.epoch !== lastEpoch) {
+            lastEpoch = value.epoch;
+            lastSeq = 0;
+        }
+        if (value.seq <= lastSeq) return;
+        lastSeq = value.seq;
+        pending = value;
+        if (scheduled) return;
+        scheduled = true;
+        task.defer(runPending);
+    }
+
+    // `Changed.Connect` fires without a payload; handle() reads the newest value through Get().
     menu.Changed.Connect(handle);
 });

@@ -1,0 +1,51 @@
+{
+  "name": "opencode-a-la-carte",
+  "version": "1.0.0",
+  "description": "Add the actions you want to OpenCode's menus",
+  "license": "MIT",
+  "author": "Andrej Fink",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magicprinc/MagicOpenCode.git",
+    "directory": "opencode-a-la-carte"
+  },
+  "homepage": "https://github.com/magicprinc/MagicOpenCode/tree/main/opencode-a-la-carte#readme",
+  "bugs": {
+    "url": "https://github.com/magicprinc/MagicOpenCode/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-desktop",
+    "opencode-v2",
+    "rune",
+    "psychoscript",
+    "plugin",
+    "menu",
+    "menubar",
+    "commands",
+    "productivity"
+  ],
+  "exports": {
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "gui",
+    "README.md",
+    "LICENSE",
+    "plugin.schema.json"
+  ],
+  "scripts": {
+    "test": "node --test tests/plugin.test.mjs tests/project.test.mjs",
+    "lint": "node scripts/lint.mjs",
+    "check": "node scripts/check.mjs",
+    "build": "node scripts/build.mjs",
+    "verify:artifacts": "node scripts/verify-artifacts.mjs",
+    "clean": "node scripts/build.mjs --clean",
+    "prepack": "npm run check && npm test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "eslint": "10.17.0"
+  }
+}
