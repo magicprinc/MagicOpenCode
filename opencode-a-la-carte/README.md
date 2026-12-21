@@ -12,7 +12,8 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It i
 
 | Menu | Item | Shortcut | What it does |
 |---|---|---|---|
-| Edit | ⚙️ Settings | — | Opens Settings; first among the plugin's Edit entries; native File → Settings stays untouched |
+| Edit | 📋 Copy Project Path | — | Copies the current project's canonical folder to the clipboard |
+| Edit | ⚙️ Settings | — | Opens Settings; native File → Settings stays untouched |
 | Edit | 🧩 Extensions | — | Opens Settings on the Extensions page for MCPs, plugins and skills |
 | Edit | 🔎 Find in Session | `mod+f` | Runs the app's Find command |
 | Edit | 🔍 Search Sessions | `mod+shift+f` | Runs the app's session search |
@@ -27,7 +28,6 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It i
 | Go | 🏠 Home | — | Opens Home |
 | Go | ⚡ Quick Open | `mod+o` | Runs Quick Open |
 | Go | configured utilities | — | Launches an external app in the current project folder; defaults are listed under [External utilities](#external-utilities) |
-| Go | 📋 Copy Project Path | — | Copies the current project's canonical folder to the clipboard |
 | Go | 📂 Reveal Project Folder | — | Shows the current project folder in the system file manager |
 
 Plugin menu labels have no trailing ellipsis. OpenCode 2.6.6 has no icon field for application-menu entries, so built-in labels start with one restrained emoji. User-configured utility labels appear exactly as written.
@@ -118,7 +118,7 @@ Notes:
 
 ### Which folder is used?
 
-- **Go → utility / Copy Project Path / Reveal Project Folder:** the current project's folder. For a session, the plugin asks OpenCode for the project list (`GET /api/project`) and uses the canonical folder of the session's project. On Home or a draft page it uses the current folder shown by OpenCode. If there is no project folder, or it is on a remote server, the action shows an error and launches nothing.
+- **Edit → Copy Project Path and Go → utility / Reveal Project Folder:** the current project's folder. For a session, the plugin asks OpenCode for the project list (`GET /api/project`) and uses the canonical folder of the session's project. On Home or a draft page it uses the current folder shown by OpenCode. If there is no project folder, or it is on a remote server, the action shows an error and launches nothing.
 - **Session right-click → utility / Reveal Session Folder:** the clicked session's workspace folder. OpenCode gives the row hook only a session id, so the plugin checks every connected server; if the same id exists on more than one server, it refuses rather than choosing a local session by mistake.
 - Remote sessions and remote projects are never mapped to a local path.
 

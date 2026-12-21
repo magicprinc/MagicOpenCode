@@ -64,10 +64,17 @@ module.exports = plugin.defineApp((ctx) => {
 
     // ---------------------------------------------------------------------------------
     // Edit menu. OpenCode appends plugin items after its built-in rows, so registering
-    // Settings first makes it lead the plugin's Edit entries. Settings and Extensions have
-    // no trailing ellipsis. Settings has no shortcut because the native File → Settings
+    // Copy Project Path first makes it lead the plugin's Edit entries, followed by Settings,
+    // Extensions, Find, Search Sessions and Experimental Settings. Settings and Extensions
+    // have no trailing ellipsis. Settings has no shortcut because the native File → Settings
     // already owns that keybinding. Settings and Extensions open OpenCode's own pages.
     // ---------------------------------------------------------------------------------
+    ctx.AddMenubarItem({
+        menu: "edit",
+        id: "copy-project-path",
+        label: "📋 Copy Project Path",
+        run: () => fire("copy-project-path"),
+    });
     ctx.AddMenubarItem({
         menu: "edit",
         id: "settings",
@@ -153,9 +160,9 @@ module.exports = plugin.defineApp((ctx) => {
     });
 
     // ---------------------------------------------------------------------------------
-    // Go menu: navigation first, then user-configurable external utilities, then actions
-    // that use the current project folder. Without a `utilities` option the four built-in
-    // launchers appear in their original order (IDEA, Code, Rebased, Windows Terminal).
+    // Go menu: navigation first, then user-configurable external utilities, then Reveal
+    // Project Folder. Without a `utilities` option the four built-in launchers appear in
+    // their original order (IDEA, Code, Rebased, Windows Terminal).
     // ---------------------------------------------------------------------------------
     ctx.AddMenubarItem({
         menu: "go",
@@ -186,12 +193,6 @@ module.exports = plugin.defineApp((ctx) => {
         });
     }
 
-    ctx.AddMenubarItem({
-        menu: "go",
-        id: "copy-project-path",
-        label: "📋 Copy Project Path",
-        run: () => fire("copy-project-path"),
-    });
     ctx.AddMenubarItem({
         menu: "go",
         id: "reveal-project-folder",

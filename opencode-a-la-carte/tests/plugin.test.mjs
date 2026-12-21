@@ -603,6 +603,7 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
     assert.deepEqual(
         env.appItems.map((item) => [item.menu, item.id, item.label, item.bind ?? null]),
         [
+            ["edit", "copy-project-path", "📋 Copy Project Path", null],
             ["edit", "settings", "⚙️ Settings", null],
             ["edit", "extensions", "🧩 Extensions", null],
             ["edit", "find-session", "🔎 Find in Session", "mod+f"],
@@ -621,7 +622,6 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
             ["go", "utility-1", "🤖 Code", null],
             ["go", "utility-2", "🔀 Rebased", null],
             ["go", "utility-3", "🖥️ Windows Terminal", null],
-            ["go", "copy-project-path", "📋 Copy Project Path", null],
             ["go", "reveal-project-folder", "📂 Reveal Project Folder", null],
         ],
     );
@@ -643,7 +643,7 @@ test("app menu clicks publish a fresh epoch, increasing sequence and action with
         Array.from({ length: 20 }, (_, index) => index + 1),
     );
     assert.ok(published.every((value) => value.epoch === env.appEpoch && Object.hasOwn(value, "target") === false));
-    const utilityClicks = published.slice(14, 18);
+    const utilityClicks = published.slice(15, 19);
     const defaults = readUtilityConfig({}).entries;
     assert.deepEqual(utilityClicks.map((value) => value.action), ["utility", "utility", "utility", "utility"]);
     assert.deepEqual(utilityClicks.map((value) => value.utilityKey), defaults.map(utilityKey));
@@ -661,12 +661,12 @@ test("configured utilities replace Go defaults and preserve their configured ord
     });
     assert.deepEqual(
         env.appItems.filter((item) => item.menu === "go").map((item) => item.label),
-        ["🏠 Home", "⚡ Quick Open", "Cursor", "Terminal here", "📋 Copy Project Path", "📂 Reveal Project Folder"],
+        ["🏠 Home", "⚡ Quick Open", "Cursor", "Terminal here", "📂 Reveal Project Folder"],
     );
     const empty = createEnvironment({ pluginOptions: { utilities: {} } });
     assert.deepEqual(
         empty.appItems.filter((item) => item.menu === "go").map((item) => item.label),
-        ["🏠 Home", "⚡ Quick Open", "📋 Copy Project Path", "📂 Reveal Project Folder"],
+        ["🏠 Home", "⚡ Quick Open", "📂 Reveal Project Folder"],
     );
 });
 
@@ -677,7 +677,7 @@ test("non-Windows platforms do not show unusable external utility entries at all
     });
     assert.deepEqual(
         env.appItems.filter((item) => item.menu === "go").map((item) => item.label),
-        ["🏠 Home", "⚡ Quick Open", "📋 Copy Project Path", "📂 Reveal Project Folder"],
+        ["🏠 Home", "⚡ Quick Open", "📂 Reveal Project Folder"],
     );
     const mac = env.addWindow();
     assert.deepEqual(
@@ -1320,7 +1320,7 @@ test("configured utilities feed Go and session menus, preserve args, and skip in
     });
     assert.deepEqual(
         env.appItems.filter((item) => item.menu === "go").map((item) => item.id),
-        ["home", "quick-open", "utility-0", "copy-project-path", "reveal-project-folder"],
+        ["home", "quick-open", "utility-0", "reveal-project-folder"],
     );
     const win = env.addWindow();
     assert.deepEqual(
