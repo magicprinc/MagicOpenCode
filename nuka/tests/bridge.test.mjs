@@ -580,15 +580,20 @@ test("single-word inline cleanup removes sentence casing and trailing punctuatio
   }
   assert.equal(normalizeCleanupText("проверь", "Проверь."), "проверь");
   assert.equal(normalizeCleanupText("проверь", "   "), "");
-  // 2–3 word dictation behaves like an inline correction unless it is an explicit
-  // question/exclamation or the source itself carried sentence punctuation.
+  // Hex's local ASR may already add capitalization and a period even for a
+  // short fragment, so source punctuation must not disable normalization.
+  assert.equal(normalizeCleanupText("Я диктую.", "Я диктую."), "я диктую");
+  assert.equal(normalizeCleanupText("С большой буквы.", "С большой буквы."), "с большой буквы");
+  assert.equal(normalizeCleanupText("Это тесты.", "Это тесты"), "это тесты");
+  // 2–3 word dictation behaves like an inline correction unless the model
+  // returned an explicit question/exclamation.
   assert.equal(normalizeCleanupText("проверь смс", "Проверь SMS."), "проверь SMS");
+  assert.equal(normalizeCleanupText("Проверь смс.", "Проверь SMS."), "проверь SMS");
   assert.equal(normalizeCleanupText("вот такая штука", "Вот такая штука"), "вот такая штука");
   assert.equal(normalizeCleanupText("по идее да", "По идее да."), "по идее да");
   assert.equal(normalizeCleanupText("всё готово", "Всё готово."), "всё готово");
   assert.equal(normalizeCleanupText("как дела", "Как дела?"), "Как дела?");
   assert.equal(normalizeCleanupText("вот это да", "Вот это да!"), "Вот это да!");
-  assert.equal(normalizeCleanupText("Проверь смс.", "Проверь SMS."), "Проверь SMS.");
   assert.equal(normalizeCleanupText("это не баг а фича", "Это не баг, а фича."), "Это не баг, а фича.");
   // Clipboard cleanup is not an inline correction; keep the model's text as is.
   const clipboard = await handle(

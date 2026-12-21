@@ -2,10 +2,11 @@
 // When a user dictates a word or a 2–3 word fragment into an existing sentence,
 // the model tends to treat it as a standalone sentence and return «Слово.»;
 // strip that sentence formatting while keeping Latin acronyms and terms intact.
+// Hex's local ASR may already add capitalization/periods before Nuka sees the
+// text, so short-input detection relies on word count, not source punctuation.
 
 const WORD = /[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu;
 const TRAILING_SENTENCE_PUNCTUATION = /[\s.!?,;:…]+$/u;
-const EXPLICIT_SENTENCE_END = /[.!?…]/u;
 const QUESTION_OR_EXCLAMATION_END = /[?!]$/u;
 const CYRILLIC_START = /^\p{Script=Cyrillic}/u;
 
@@ -25,9 +26,8 @@ function lowercaseCyrillicStart(text) {
 
 /**
  * Short inline dictation is usually a correction, not a standalone sentence.
- * For 1–3 words without explicit punctuation in the source, remove trailing
- * sentence punctuation and lowercase a Cyrillic first letter. Keep a returned
- * question/exclamation for 2–3 words, preserve source punctuation, and leave
+ * For 1–3 words, remove trailing sentence punctuation and lowercase a Cyrillic
+ * first letter. Keep a returned question/exclamation for 2–3 words and leave
  * longer dictation alone. Latin words keep their model casing so GitHub, Kafka
  * and SMS survive.
  * @param {string} input
@@ -37,7 +37,7 @@ function lowercaseCyrillicStart(text) {
 export function normalizeCleanupText(input, output) {
   const trimmed = output.trim();
   const words = wordCount(input);
-  if (words === 0 || words > 3 || EXPLICIT_SENTENCE_END.test(input)) return trimmed;
+  if (words === 0 || words > 3) return trimmed;
   if (words > 1 && QUESTION_OR_EXCLAMATION_END.test(trimmed)) return trimmed;
   const stripped = trimmed.replace(TRAILING_SENTENCE_PUNCTUATION, "");
   if (!stripped) return trimmed;
