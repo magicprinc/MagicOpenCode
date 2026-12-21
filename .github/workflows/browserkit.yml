@@ -1,0 +1,85 @@
+---
+name: BrowserKit CI
+
+"on":
+  push:
+    branches: [main]
+    paths:
+      - "browser/**"
+      - ".github/workflows/browserkit.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "browser/**"
+      - ".github/workflows/browserkit.yml"
+
+# Read-only workflow: it never publishes packages, creates releases or commits
+# changes. It also never calls real external sites; tests use loopback fixtures.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test BrowserKit on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: browser
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Check out repository
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14.11
+        # actions/setup-python v6.3.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.14.11"
+
+      - name: Set up Node.js 26.15.1
+        # actions/setup-node v7.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26.15.1"
+
+      - name: Install pinned Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.14.0 -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scripts = python -I -B -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $scripts.Trim()
+
+      - name: Install pinned Camoucat browser
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python -m camoucat fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $browser = python -I -B -c "from camoucore.camoucat.pkgman import PKGMAN; print(PKGMAN.browser_path(download_if_missing=False))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $destination = 'C:\Z\browser\engines\camoucat-browser'
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+          if (Test-Path -LiteralPath $destination) {
+            Remove-Item -LiteralPath $destination -Recurse -Force
+          }
+          New-Item -ItemType Junction -Path $destination -Target $browser.Trim() | Out-Null
+          $exe = Join-Path $destination 'camoucat.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Camoucat executable missing: $exe"
+          }
+          Write-Host "Camoucat ready at $exe"
+
+      - name: Run BrowserKit tests
+        shell: pwsh
+        run: |
+          $python = (Get-Command python).Source
+          pwsh -NoProfile -NonInteractive -File scripts/test.ps1 -Python $python
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

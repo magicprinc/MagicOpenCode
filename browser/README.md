@@ -16,7 +16,8 @@
 | `tests/` | Headless-тесты на локальных синтетических страницах; личные профили не используются |
 | `scripts/install.ps1` | Установка Python-зависимостей, проверка окружения и установка skill |
 | `scripts/run.ps1` | Запуск `browserkit.py` из любого каталога |
-| `scripts/test.ps1` | Полный набор тестов |
+| `scripts/test.ps1` | Обёртка для запуска полного набора тестов |
+| `scripts/run_tests.py` | Запуск тестов в изолированном временном каталоге с удержанием lock процессом тестов |
 | `compiled/` | Каталог для будущих собранных JS-артефактов; сейчас их нет |
 | `requirements.txt` | Закреплённые Python-зависимости |
 
@@ -67,11 +68,17 @@ pwsh -NoProfile -File C:/opt/node/MagicOpenCode/browser/scripts/run.ps1 --help
 pwsh -NoProfile -File C:/opt/node/MagicOpenCode/browser/scripts/test.ps1
 ```
 
-Тесты используют настоящие headless Chrome и Camoucat на `127.0.0.1`, временные файлы и синтетические профили. Полный Python-набор включает вызов синтетического CDP-раннера `skills/browser-surfaces/tests/run.mjs`; его можно запустить отдельно командой `node tests/run.mjs` из каталога `skills/browser-surfaces`. Публичные сайты, личные профили и секреты не нужны. Статические проверки из корня репозитория:
+Тесты используют настоящие headless Chrome и Camoucat на `127.0.0.1`, временные файлы и синтетические профили. Полный Python-набор включает вызов синтетического CDP-раннера `skills/browser-surfaces/tests/run.mjs`; его можно запустить отдельно командой `node tests/run.mjs` из каталога `skills/browser-surfaces`. Публичные сайты, личные профили и секреты не нужны.
+
+`scripts/test.ps1` вызывает `scripts/run_tests.py`, который создаёт для запуска отдельный временный корень `browserkit-tests-*` и удерживает его lock-файл на протяжении всего процесса тестов. После завершения корень удаляется. Если предыдущий запуск был прерван и не смог выполнить очистку, следующий запуск удалит его временный корень; каталоги других активных запусков и посторонние временные файлы не затрагиваются. Переменные `TEMP`, `TMP` и `TMPDIR` внутри тестов указывают на этот изолированный корень.
+
+Workflow `.github/workflows/browserkit.yml` запускает эти тесты на GitHub Actions при изменениях в `browser/`: ставит Python 3.14.11, Node.js 26.15.1, закреплённые зависимости и Camoucat, затем вызывает `scripts/test.ps1`. Workflow имеет только право чтения репозитория.
+
+Статические проверки из корня репозитория:
 
 ```powershell
-ruff check --no-cache src/python tests
-ruff format --check --no-cache src/python tests
+ruff check --no-cache src/python tests scripts/run_tests.py
+ruff format --check --no-cache src/python tests scripts/run_tests.py
 pyright --pythonpath C:/Z/py/.venv/Scripts/python.exe src/python/browserkit.py src/python/capture_tools.py
 & C:/Z/py/.venv/Scripts/python.exe -I -B -m mypy --cache-dir=/dev/null --follow-untyped-imports src/python/browserkit.py src/python/capture_tools.py
 ```
