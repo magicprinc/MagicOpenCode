@@ -22,8 +22,8 @@
  * - Actions call OpenCode services: Layout (Settings pages), Commands (built-in commands),
  *   Browser (opens https://google.com), Sessions/Server/Servers (sessions, project folders and
  *   local-machine checks), System (clipboard and file manager), Composer (prompt insertion),
- *   Dialog (utility approval and Mark Session picker), and Process (hidden helpers for Windows
- *   external utilities).
+ *   Dialog (utility approval and Mark Session picker), Process (hidden helpers for Windows
+ *   external utilities), and @opencode/ui (the titlebar session-status badge).
  * - External utilities come from the `utilities` option in OpenCode's own opencode.json(c).
  *   The same list feeds the Go menu and session right-click menus. Project folders are passed
  *   to a fixed PowerShell helper as environment data, never pasted into script source.
@@ -653,174 +653,57 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     // ---------------------------------------------------------------------------------
-    // Contributions and action dispatch
+    // Session status badge in the titlebar
     // ---------------------------------------------------------------------------------
-    // Temporary UI demo in the left sidebar footer. Remove this block and the `ui` require
-    // when the experiment is over.
-    let uiDemoClicks = 0;
-    const uiDemoChanged = ctx.CreateSignal();
-    const UI_DEMO_COLORS = ["status-info", "status-success", "status-warning", "status-danger"];
-    ctx.AddSlot({
-        id: "ui-demo",
-        at: "sidebar.footer",
-        order: 0,
-        render: (view) => {
-            const phase = uiDemoClicks % UI_DEMO_COLORS.length;
-            const color = UI_DEMO_COLORS[phase];
-            const shapes = [
-                { kind: "rect", rect: [1, 1, 258, 94], radius: 14, fill: "surface-2", stroke: "border-weak", strokeWidth: 1 },
-            ];
-            for (let i = 0; i < 3; i += 1) {
-                shapes.push({
-                    kind: "circle",
-                    center: [64, 48],
-                    radius: 16 + i * 10,
-                    stroke: i === phase ? color : "border-weak",
-                    strokeWidth: i === phase ? 3 : 1.5,
-                });
-            }
-            const angle = phase * (Math.PI / 2) + uiDemoClicks * 0.35;
-            for (let i = 0; i < 3; i += 1) {
-                const a = angle + i * 2.1;
-                shapes.push({
-                    kind: "circle",
-                    center: [64 + Math.cos(a) * 26, 48 + Math.sin(a) * 26],
-                    radius: 4,
-                    fill: UI_DEMO_COLORS[(phase + i) % UI_DEMO_COLORS.length],
-                });
-            }
-            shapes.push({ kind: "path", d: "M 136 48 L 156 36 L 176 58 L 198 30 L 226 52", stroke: color, strokeWidth: 2.5, cap: "round", join: "round" });
-            for (let i = 0; i < 8; i += 1) {
-                const h = 8 + ((uiDemoClicks + i * 3) % 5) * 5;
-                shapes.push({ kind: "rect", rect: [140 + i * 11, 84 - h, 6, h], radius: 2, fill: i === phase ? "accent" : "surface-3" });
-            }
-            return view.Memo("ui-demo-card", uiDemoChanged.Version(), () =>
-                ui.col(
-                    { key: "ui-demo-card", w: "full", pad: 12, gap: 8, radius: 12, fill: "surface-1", border: "border-weak", borderWidth: 1 },
-                    [
-                        ui.row({ w: "full", gap: 8, align: "center" }, [
-                            ui.icon("globe", { size: 16, color }),
-                            ui.text("Plugin UI Lab", { size: 13, weight: "semibold", color: "text-strong", grow: 1 }),
-                            ui.badge({ text: `#${uiDemoClicks}`, variant: "accent" }),
-                        ]),
-                        ui.canvas({
-                            key: "ui-demo-canvas",
-                            w: "full",
-                            h: 96,
-                            viewBox: [260, 96],
-                            shapes,
-                            onPointerDown: view.Handler(() => {
-                                uiDemoClicks += 1;
-                                uiDemoChanged.Fire();
-                            }),
-                        }),
-                        ui.progressBar({ value: (uiDemoClicks % 5) * 25, max: 100, height: 6, tone: "accent" }),
-                        ui.row({ w: "full", gap: 6, align: "center" }, [
-                            ui.button({
-                                key: "ui-demo-pulse",
-                                text: "Pulse",
-                                variant: "primary",
-                                size: "small",
-                                onPress: view.Handler(() => {
-                                    uiDemoClicks += 1;
-                                    uiDemoChanged.Fire();
-                                }),
-                            }),
-                            ui.button({
-                                key: "ui-demo-prompt",
-                                text: "Explain options",
-                                variant: "outline",
-                                size: "small",
-                                onPress: view.Handler(() => openTuningPanel()),
-                            }),
-                            ui.spacer(),
-                            ui.text("temporary", { size: 11, color: "text-weaker" }),
-                        ]),
-                    ],
-                ),
-            );
-        },
-    });
+    // OpenCode 2.6.6 reports the routed session's detailed state through Session.status:
+    // busy, waiting-permission, waiting-question, error or idle. Show it where a running
+    // turn's collapsed thinking block cannot, especially while the agent waits for input
+    // or is stopped. The state is deliberately coarse: it does not expose the current
+    // thought, tool or command. Older sessions without `status` fall back to `busy`.
+    // The badge is display-only English + emoji and adds no capability.
+    const SESSION_STATUS_BADGES = {
+        busy: { text: "⏳ Working", help: "The agent is working", variant: "accent" },
+        "waiting-permission": { text: "⏸️ Permission", help: "Waiting for permission", variant: "warning" },
+        "waiting-question": { text: "❓ Question", help: "Waiting for your answer", variant: "warning" },
+        error: { text: "⚠️ Error", help: "The last turn failed", variant: "danger" },
+        idle: { text: "◾ Idle", help: "No turn is running", variant: "neutral" },
+    };
 
-    // Temporary UI markers in every other shell slot, so the possible placements can be seen.
-    function uiLabChip(id, label, color) {
-        return ui.row(
-            { key: `ui-demo-${id}`, pad: 6, gap: 6, align: "center", radius: 8, fill: "surface-2", border: "border-weak", borderWidth: 1 },
-            [ui.icon("globe", { size: 14, color }), ui.text(label, { size: 11, color: "text-weak", noWrap: true }), ui.badge({ text: "UI", variant: "accent" })],
-        );
+    function normalizedSessionStatus(session) {
+        if (typeof session.status === "string" && Object.hasOwn(SESSION_STATUS_BADGES, session.status)) return session.status;
+        return session.busy ? "busy" : "idle";
     }
-    function addUiDemoSlot(id, at, build) {
-        ctx.AddSlot({
-            id: `ui-demo-${id}`,
-            at,
-            order: 0,
-            render: (view) => view.Memo(`ui-demo-${id}`, uiDemoChanged.Version(), () => build(view)),
-        });
+
+    function routedSessionStatus() {
+        const session = Sessions.Routed();
+        return session ? normalizedSessionStatus(session) : "";
     }
-    addUiDemoSlot("titlebar", "titlebar.end", () => ui.badge({ key: "ui-demo-titlebar", text: `UI Lab #${uiDemoClicks}`, icon: "globe", variant: "accent" }));
-    addUiDemoSlot("sidebar-header", "sidebar.header", () =>
-        ui.button({
-            key: "ui-demo-sidebar-header",
-            text: "UI",
-            help: "Temporary UI Lab demo",
-            variant: "outline",
-            size: "small",
-            onPress: () => {
-                uiDemoClicks += 1;
-                uiDemoChanged.Fire();
-            },
-        }),
-    );
-    addUiDemoSlot("sidebar-section", "sidebar.section", () =>
-        ui.col({ key: "ui-demo-sidebar-section", w: "full", pad: 8, gap: 6, radius: 10, fill: "surface-2", border: "border-weak", borderWidth: 1 }, [
-            ui.row({ w: "full", gap: 6, align: "center" }, [
-                ui.icon("globe", { size: 14, color: "status-info" }),
-                ui.text("UI Lab · sidebar.section", { size: 11, color: "text-weak", grow: 1 }),
-                ui.badge({ text: `#${uiDemoClicks}`, variant: "accent" }),
-            ]),
-            ui.progressBar({ value: (uiDemoClicks % 4) * 25, max: 100, height: 4, tone: "success" }),
-        ]),
-    );
-    addUiDemoSlot("window-top", "window.top", () =>
-        ui.row({ key: "ui-demo-window-top", w: "full", h: 26, px: 10, gap: 8, align: "center", fill: "surface-2" }, [
-            ui.icon("globe", { size: 14, color: "status-info" }),
-            ui.text("UI Lab · window.top", { size: 11, color: "text-weak" }),
-            ui.spacer(),
-            ui.badge({ text: `#${uiDemoClicks}`, variant: "accent" }),
-        ]),
-    );
-    addUiDemoSlot("window-bottom", "window.bottom", () =>
-        ui.row({ key: "ui-demo-window-bottom", w: "full", h: 26, px: 10, gap: 8, align: "center", fill: "surface-2" }, [
-            ui.icon("globe", { size: 14, color: "status-warning" }),
-            ui.text("UI Lab · window.bottom", { size: 11, color: "text-weak" }),
-            ui.spacer(),
-            ui.badge({ text: `#${uiDemoClicks}`, variant: "accent" }),
-        ]),
-    );
-    addUiDemoSlot("window-right", "window.right", () =>
-        ui.col({ key: "ui-demo-window-right", w: 40, h: "full", pad: 6, gap: 6, align: "center", justify: "center", fill: "surface-2" }, [
-            ui.icon("globe", { size: 16, color: "status-info" }),
-            ui.badge({ text: "UI", variant: "accent" }),
-            ui.text("Lab", { size: 10, color: "text-weaker" }),
-        ]),
-    );
-    addUiDemoSlot("window-overlay", "window.overlay", () =>
-        ui.row({ key: "ui-demo-window-overlay", pin: { left: 12, bottom: 12 }, pad: 6, gap: 6, align: "center", radius: 8, fill: "surface-2", border: "border-weak", borderWidth: 1 }, [
-            ui.icon("globe", { size: 14, color: "status-warning" }),
-            ui.text("UI Lab · window.overlay", { size: 11, color: "text-weak" }),
-        ]),
-    );
-    addUiDemoSlot("home", "home.main", () => uiLabChip("home", "UI Lab · home.main", "status-success"));
-    addUiDemoSlot("new-session", "new-session.composer.after", () => uiLabChip("new-session", "UI Lab · new-session.composer.after", "status-info"));
-    addUiDemoSlot("session-header", "session.header", () => uiLabChip("session-header", "UI Lab · session.header", "status-warning"));
-    addUiDemoSlot("location-menu", "session.location.menu", () => uiLabChip("location-menu", "UI Lab · session.location.menu", "status-info"));
-    addUiDemoSlot("panel-end", "session.panel.end", () => uiLabChip("panel-end", "UI Lab · session.panel.end", "status-success"));
-    addUiDemoSlot("panel-new", "session.panel.new", () => uiLabChip("panel-new", "UI Lab · session.panel.new", "status-info"));
-    addUiDemoSlot("panel-new-list", "session.panel.new.list", () => uiLabChip("panel-new-list", "UI Lab · session.panel.new.list", "status-success"));
-    addUiDemoSlot("message-footer", "session.message.footer", () => uiLabChip("message-footer", "UI Lab · session.message.footer", "status-warning"));
-    addUiDemoSlot("message-menu", "session.message.menu", () => uiLabChip("message-menu", "UI Lab · session.message.menu", "status-info"));
-    addUiDemoSlot("composer-before", "composer.before", () => uiLabChip("composer-before", "UI Lab · composer.before", "status-success"));
-    addUiDemoSlot("composer-toolbar", "composer.toolbar", () => ui.badge({ key: "ui-demo-composer-toolbar", text: `UI Lab #${uiDemoClicks}`, icon: "globe", variant: "accent" }));
+
+    // Redraw only when the visible state (including "no routed session") changes, not on
+    // every unrelated session update such as streaming token counts.
+    const sessionStatusChanged = ctx.CreateSignal();
+    let lastSessionStatus = routedSessionStatus();
+    function syncSessionStatus() {
+        const nextStatus = routedSessionStatus();
+        if (nextStatus === lastSessionStatus) return;
+        lastSessionStatus = nextStatus;
+        sessionStatusChanged.Fire();
+    }
+    Sessions.Changed.Connect(syncSessionStatus);
+    Sessions.RoutedChanged.Connect(syncSessionStatus);
+
+    ctx.AddSlot({
+        id: "session-status",
+        at: "titlebar.end",
+        order: 0,
+        render: (view) =>
+            view.Memo("session-status", sessionStatusChanged.Version(), () => {
+                const session = Sessions.Routed();
+                if (!session) return null;
+                const badge = SESSION_STATUS_BADGES[normalizedSessionStatus(session)];
+                return ui.badge({ key: "session-status-badge", text: badge.text, help: badge.help, variant: badge.variant });
+            }),
+    });
 
     // Also expose Copy Project Path and Mark Session in OpenCode's command palette.
     ctx.AddCommand({

@@ -78,22 +78,10 @@ function createScriptSignal() {
     };
 }
 
-function uiNode(type, props, children) {
-    return { type, props: props ?? {}, children: children ?? [] };
-}
-
-// The plugin's temporary UI demo uses a small subset of @opencode/ui. These objects keep the
-// props and child nodes so tests can inspect the tree and invoke press handlers without a renderer.
+// The only @opencode/ui node the plugin builds is the titlebar status badge. Keep its props
+// so tests can inspect the rendered text, tooltip and tone without a renderer.
 const fakeUi = {
-    col: (props, children) => uiNode("col", props, children),
-    row: (props, children) => uiNode("row", props, children),
-    text: (content, props) => ({ type: "text", content, props: props ?? {} }),
-    icon: (name, props) => uiNode("icon", { ...props, name }),
-    badge: (props) => uiNode("badge", props),
-    button: (props) => uiNode("button", props),
-    progressBar: (props) => uiNode("progressBar", props),
-    spacer: () => uiNode("spacer"),
-    canvas: (props) => uiNode("canvas", props),
+    badge: (props) => ({ type: "badge", props: props ?? {} }),
 };
 
 function load(relativePath, fakePlugin, fakeUiModule = fakeUi) {
@@ -298,8 +286,10 @@ function createEnvironment(options = {}) {
             composerSetText: [],
             composerFocus: 0,
             registeredCommands: [],
+            sessions: [],
             slots: [],
             slotsVersion: 0,
+            signals: [],
             runAsync: [],
             sessionMenu: [],
             messageMenu: [],
@@ -346,6 +336,8 @@ function createEnvironment(options = {}) {
         const focusChanged = createSignal();
         const disposing = createSignal();
         const routeChanged = createSignal();
+        const sessionsChanged = createSignal();
+        const routedChanged = createSignal();
         const services = {
             Layout: {
                 OpenSettings(...args) {
@@ -428,6 +420,8 @@ function createEnvironment(options = {}) {
                         state.sessions.filter((session) => !wantedServer || wantedServer === "*" || session.serverId === wantedServer),
                     );
                 },
+                Changed: sessionsChanged,
+                RoutedChanged: routedChanged,
             },
             Server: {
                 RequestAsync(method, path, body, requestOptions) {
@@ -497,13 +491,12 @@ function createEnvironment(options = {}) {
                 },
             },
         };
-        const scriptSignals = [];
         factory({
             FocusChanged: focusChanged,
             Disposing: disposing,
             CreateSignal() {
                 const signal = createScriptSignal();
-                scriptSignals.push(signal);
+                calls.signals.push(signal);
                 return signal;
             },
             AddSlot(spec) {
@@ -551,6 +544,16 @@ function createEnvironment(options = {}) {
                     env.activate();
                     routeChanged.fire(copy(state.route));
                 }
+            },
+            emitSessionChanged(routed) {
+                if (routed !== undefined) state.routed = copy(routed);
+                env.activate();
+                sessionsChanged.fire(copy(state.routed));
+            },
+            emitRoutedChanged(routed) {
+                state.routed = copy(routed);
+                env.activate();
+                routedChanged.fire(copy(state.routed));
             },
             renderSlot(id) {
                 const slot = calls.slots.find((entry) => entry.id === id);
@@ -1037,16 +1040,6 @@ test("a SetOwner failure shows one toast and a later route change retries", () =
     assert.deepEqual(win.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡 21 Dec 18:01:05" } }]);
 });
 
-function findUiNode(node, predicate) {
-    if (!node || typeof node !== "object") return null;
-    if (predicate(node)) return node;
-    for (const child of node.children ?? []) {
-        const found = findUiNode(child, predicate);
-        if (found) return found;
-    }
-    return null;
-}
-
 test("Mark Session keeps the chosen emoji while away and clears it on return", async () => {
     const env = createEnvironment();
     const win = env.addWindow({ selectResult: "⭐" });
@@ -1110,59 +1103,72 @@ test("Mark Session can clear a mark and requires an active session", async () =>
     assert.match(home.calls.toasts[0].message, /no active session/);
 });
 
-test("temporary UI demos are registered in every shell slot and the sidebar card is interactive", () => {
+test("only the permanent titlebar session-status badge is registered; temporary UI Lab markers are gone", () => {
     const env = createEnvironment();
-    const win = env.addWindow({ commandHandler: (id) => id !== "dev.knobs" });
-    const expectedSlots = [
-        "window.top",
-        "window.bottom",
-        "window.right",
-        "window.overlay",
-        "titlebar.end",
-        "sidebar.header",
-        "sidebar.section",
-        "sidebar.footer",
-        "home.main",
-        "new-session.composer.after",
-        "session.header",
-        "session.location.menu",
-        "session.panel.end",
-        "session.panel.new",
-        "session.panel.new.list",
-        "session.message.footer",
-        "session.message.menu",
-        "composer.before",
-        "composer.toolbar",
-    ].sort();
-    assert.deepEqual(win.calls.slots.map((slot) => slot.at).sort(), expectedSlots);
-    for (const slot of win.calls.slots) {
-        const rendered = win.renderSlot(slot.id);
-        assert.ok(rendered, `slot ${slot.at} should render a UI node`);
+    const win = env.addWindow();
+    assert.equal(win.calls.signals.length, 1);
+    assert.deepEqual(
+        win.calls.slots.map((slot) => ({ id: slot.id, at: slot.at })),
+        [{ id: "session-status", at: "titlebar.end" }],
+    );
+    const badge = win.renderSlot("session-status");
+    assert.deepEqual(badge, {
+        type: "badge",
+        props: { key: "session-status-badge", text: "◾ Idle", help: "No turn is running", variant: "neutral" },
+    });
+});
+
+test("session status badge tracks working, waiting, error, idle and fallback states live", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const statusSignal = win.calls.signals[0];
+    win.renderSlot("session-status");
+    assert.equal(statusSignal.Version(), 0);
+
+    const cases = [
+        [{ status: "busy", busy: true }, "⏳ Working", "The agent is working", "accent"],
+        [{ status: "waiting-permission", busy: true }, "⏸️ Permission", "Waiting for permission", "warning"],
+        [{ status: "waiting-question", busy: true }, "❓ Question", "Waiting for your answer", "warning"],
+        [{ status: "error", busy: false }, "⚠️ Error", "The last turn failed", "danger"],
+        [{ status: "idle", busy: false }, "◾ Idle", "No turn is running", "neutral"],
+        [{ busy: true }, "⏳ Working", "The agent is working", "accent"],
+        [{ busy: false }, "◾ Idle", "No turn is running", "neutral"],
+        [{ status: "future-state", busy: true }, "⏳ Working", "The agent is working", "accent"],
+    ];
+    for (const [index, [session, text, help, variant]] of cases.entries()) {
+        win.emitSessionChanged({ ...SESSION_A, ...session });
+        assert.equal(statusSignal.Version(), index + 1, `status ${JSON.stringify(session)} should redraw once`);
+        const badge = win.renderSlot("session-status");
+        assert.deepEqual(badge.props, { key: "session-status-badge", text, help, variant });
     }
 
-    const first = win.renderSlot("ui-demo");
-    assert.equal(first.type, "col");
-    const canvas = findUiNode(first, (node) => node.type === "canvas");
-    assert.ok(canvas, "the card should contain a vector canvas");
-    assert.ok(canvas.props.shapes.length > 15, "the canvas should contain a rich set of shapes");
-    assert.equal(canvas.props.h + 0, 96);
-    const badgeBefore = findUiNode(first, (node) => node.type === "badge" && String(node.props.text).startsWith("#"));
-    assert.equal(badgeBefore.props.text, "#0");
+    const beforeDuplicate = statusSignal.Version();
+    win.emitSessionChanged({ ...SESSION_A, status: "future-state", busy: true, title: "Streaming title changed" });
+    assert.equal(statusSignal.Version(), beforeDuplicate, "an unchanged visible status should not redraw");
+});
 
-    const pulse = findUiNode(first, (node) => node.type === "button" && node.props.key === "ui-demo-pulse");
-    assert.ok(pulse);
-    pulse.props.onPress();
+test("routed session changes show, update and hide the session-status badge", () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ routed: { ...SESSION_A, status: "waiting-permission", busy: true } });
+    const statusSignal = win.calls.signals[0];
+    assert.equal(win.renderSlot("session-status").props.text, "⏸️ Permission");
 
-    const second = win.renderSlot("ui-demo");
-    const badgeAfter = findUiNode(second, (node) => node.type === "badge" && String(node.props.text).startsWith("#"));
-    assert.equal(badgeAfter.props.text, "#1");
-    assert.equal(second.type, "col");
+    win.emitRoutedChanged(null);
+    assert.equal(statusSignal.Version(), 1);
+    assert.equal(win.renderSlot("session-status"), null);
 
-    const prompt = findUiNode(second, (node) => node.type === "button" && node.props.key === "ui-demo-prompt");
-    assert.ok(prompt);
-    prompt.props.onPress();
-    assert.equal(win.calls.composerSetText.length, 1);
-    assert.match(win.calls.composerSetText[0], /^Show all OpenCode experimental options/);
+    win.emitRoutedChanged({ ...SESSION_OTHER, status: "error", busy: false });
+    assert.equal(statusSignal.Version(), 2);
+    assert.equal(win.renderSlot("session-status").props.text, "⚠️ Error");
+
+    win.emitRoutedChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(statusSignal.Version(), 3);
+    assert.deepEqual(win.renderSlot("session-status").props, {
+        key: "session-status-badge",
+        text: "◾ Idle",
+        help: "No turn is running",
+        variant: "neutral",
+    });
 });
 
 // ---------------------------------------------------------------------------------------
