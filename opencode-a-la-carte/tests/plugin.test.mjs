@@ -511,7 +511,7 @@ test("default utilities use the four requested launchers and Microsoft Visual St
             ["💡 IntelliJ IDEA", "idea", "", []],
             ["🤖 Code", "vscode", "", []],
             ["🔀 Rebased", "rebased", "", []],
-            ["🪟 Windows Terminal", "wt", "", ["-d", "{folder}"]],
+            ["🖥️ Windows Terminal", "wt", "", ["-d", "{folder}"]],
         ],
     );
 });
@@ -620,7 +620,7 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
             ["go", "utility-0", "💡 IntelliJ IDEA", null],
             ["go", "utility-1", "🤖 Code", null],
             ["go", "utility-2", "🔀 Rebased", null],
-            ["go", "utility-3", "🪟 Windows Terminal", null],
+            ["go", "utility-3", "🖥️ Windows Terminal", null],
             ["go", "copy-project-path", "📋 Copy Project Path", null],
             ["go", "reveal-project-folder", "📂 Reveal Project Folder", null],
         ],
@@ -1208,7 +1208,7 @@ test("session-row utilities open the clicked session workspace, not the routed o
         ["copy-session-id", "Copy Session ID"],
         ["reveal-session-folder", "Reveal Session Folder"],
     ]);
-    assert.deepEqual(ids.slice(2).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🪟 Windows Terminal"]);
+    assert.deepEqual(ids.slice(2).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🖥️ Windows Terminal"]);
     for (let index = 0; index < 4; index += 1) env.clickSessionRow(win, `utility-${index}`, "ses_other");
     await settle();
     assert.equal(win.calls.runAsync.length, 4);
@@ -1402,7 +1402,7 @@ test("exact built-in defaults launch without a prompt, but changed alias argumen
     const changedArgs = createEnvironment({
         pluginOptions: {
             utilities: {
-                "🪟 Windows Terminal": { command: "wt", args: ["-d", "{folder}", "new-tab"] },
+                "🖥️ Windows Terminal": { command: "wt", args: ["-d", "{folder}", "new-tab"] },
             },
         },
     });

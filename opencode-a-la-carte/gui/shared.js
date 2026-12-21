@@ -19,7 +19,7 @@ const DEFAULT_UTILITIES = {
     "💡 IntelliJ IDEA": "idea",
     "🤖 Code": "code",
     "🔀 Rebased": "rebased",
-    "🪟 Windows Terminal": "wt",
+    "🖥️ Windows Terminal": "wt",
 };
 
 // Configuration limits keep a malformed or accidental large object from making an unwieldy menu

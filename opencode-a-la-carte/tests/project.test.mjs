@@ -80,7 +80,7 @@ test("configured utilities example and publishing checklist are present and cons
         "💡 IntelliJ IDEA": "idea",
         "🤖 Code": "code",
         "🔀 Rebased": "rebased",
-        "🪟 Windows Terminal": "wt",
+        "🖥️ Windows Terminal": "wt",
     });
     const manifest = readManifest();
     assert.deepEqual(manifest.capabilities, ["process", "terminal", "embeds"]);

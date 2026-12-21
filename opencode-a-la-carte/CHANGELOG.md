@@ -3,6 +3,7 @@
 ## 1.0.0 — 2026-12-21
 
 - Initial public project under `MagicOpenCode/opencode-a-la-carte` (formerly local plugin `menu-extras`).
+- Default Windows Terminal menu label uses the widely supported `🖥️` emoji instead of `🪟` (which rendered as a missing-glyph box in OpenCode's Windows menu font).
 - Marks the currently routed session in OpenCode's Sessions navigation sidebar with a display-only `[💡]` badge via `Sessions.SetOwner`; the badge moves on route changes, clears on Home/Draft/Automations/Settings, never changes the saved session title or database, and adds no capability or menu item.
 - Adds Edit: ⚙️ Settings, 🧩 Extensions, 🔎 Find in Session, 🔍 Search Sessions, 🧪 Experimental Settings; View: 💻 Terminal, 🌐 Browser, ⌨️ Command Palette, ⏱️ Automations, 🎛️ Experimental Tuning Panel; Go: 🏠 Home, ⚡ Quick Open, external utilities, 📋 Copy Project Path, 📂 Reveal Project Folder. OpenCode's native File → Settings remains available.
 - Adds View → 📄 Open File and 🧾 Review Changes, plus session-row Copy Session ID and Reveal Session Folder actions.

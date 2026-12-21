@@ -63,7 +63,7 @@ Utilities live beside the plugin entry in OpenCode's own `opencode.json(c)`. Wit
           "💡 IntelliJ IDEA": "idea",
           "🤖 Code": "code",
           "🔀 Rebased": "rebased",
-          "🪟 Windows Terminal": "wt"
+          "🖥️ Windows Terminal": "wt"
         }
       }
     }
