@@ -259,6 +259,7 @@ function createEnvironment(options = {}) {
             revealed: [],
             terminalNew: [],
             browserOpen: [],
+            browserContractOpen: [],
             runAsync: [],
             sessionMenu: [],
             requests: [],
@@ -281,6 +282,8 @@ function createEnvironment(options = {}) {
             browserAvailable: winOptions.browserAvailable ?? true,
             browserResult: Object.hasOwn(winOptions, "browserResult") ? winOptions.browserResult : { id: "tab-1" },
             browserOpenImpl: winOptions.browserOpenImpl ?? (() => Promise.resolve(copy(state.browserResult))),
+            browserContractActive: winOptions.browserContractActive ?? true,
+            browserContractError: winOptions.browserContractError ?? null,
             commandHandler: winOptions.commandHandler ?? (() => true),
             runResult: winOptions.runResult ?? { ok: true, code: 0, stdout: "", stderr: "", timedOut: false },
             runError: winOptions.runError ?? null,
@@ -309,6 +312,20 @@ function createEnvironment(options = {}) {
             },
             Contracts: {
                 Use(id) {
+                    if (id === "browser") {
+                        return {
+                            State: () => (state.browserContractActive && !state.denyServices.has("Browser") ? "active" : "pending"),
+                            Get: () => {
+                                if (!state.browserContractActive || state.denyServices.has("Browser")) return null;
+                                return {
+                                    open(sessionId, url) {
+                                        calls.browserContractOpen.push({ sessionId, url });
+                                        if (state.browserContractError) throw state.browserContractError;
+                                    },
+                                };
+                            },
+                        };
+                    }
                     assert.equal(id, CONTRACT_ID);
                     return {
                         State: () => contract.state,
@@ -926,24 +943,49 @@ test("a SetOwner failure shows one toast and a later route change retries", () =
 // Terminal, Browser, Knobs and new session commands
 // ---------------------------------------------------------------------------------------
 
-test("Terminal.New and Browser.OpenAsync receive the routed session id directly", async () => {
+test("Terminal.New and the browser contract receive the routed session id", async () => {
     const env = createEnvironment();
     const win = env.addWindow();
     env.clickMenubar("terminal", win);
     env.clickMenubar("browser", win);
     await settle();
     assert.deepEqual(win.calls.terminalNew, ["ses_a"]);
-    assert.deepEqual(win.calls.browserOpen, [{ url: "about:blank", sessionId: "ses_a" }]);
+    assert.deepEqual(win.calls.browserContractOpen, [{ sessionId: "ses_a", url: "https://google.com" }]);
+    assert.deepEqual(win.calls.browserOpen, []);
     assert.deepEqual(win.calls.runAsync, []);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("a browser contract failure becomes one error toast and never falls through to synthesized keys", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ browserContractError: new Error("browser.pane.unavailable") });
+    env.clickMenubar("browser", win);
+    await settle();
+    assert.deepEqual(win.calls.browserContractOpen, [{ sessionId: "ses_a", url: "https://google.com" }]);
+    assert.deepEqual(win.calls.browserOpen, []);
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.equal(win.calls.toasts.length, 1);
+    assert.equal(win.calls.toasts[0].kind, "error");
+    assert.match(win.calls.toasts[0].message, /browser\.pane\.unavailable/);
+});
+
+test("pending browser contract falls back to Browser.OpenAsync for the same URL", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ browserContractActive: false });
+    env.clickMenubar("browser", win);
+    await settle();
+    assert.deepEqual(win.calls.browserContractOpen, []);
+    assert.deepEqual(win.calls.browserOpen, [{ url: "https://google.com", sessionId: "ses_a" }]);
+    assert.equal(win.calls.runAsync.length, 0);
     assert.deepEqual(win.calls.toasts, []);
 });
 
 test("Browser null respects the host refusal: no simulated keys and an honest native + menu hint", async () => {
     const env = createEnvironment();
-    const win = env.addWindow({ browserResult: null });
+    const win = env.addWindow({ browserContractActive: false, browserResult: null });
     env.clickMenubar("browser", win);
     await settle();
-    assert.deepEqual(win.calls.browserOpen, [{ url: "about:blank", sessionId: "ses_a" }]);
+    assert.deepEqual(win.calls.browserOpen, [{ url: "https://google.com", sessionId: "ses_a" }]);
     assert.equal(win.calls.runAsync.length, 0);
     assert.equal(win.calls.toasts.length, 1);
     assert.equal(win.calls.toasts[0].kind, "info");
@@ -956,7 +998,7 @@ test("Browser null after the page changes still never synthesizes input or opens
     const pending = new Promise((resolve) => {
         finish = resolve;
     });
-    const win = env.addWindow({ browserOpenImpl: () => pending });
+    const win = env.addWindow({ browserContractActive: false, browserOpenImpl: () => pending });
     env.clickMenubar("browser", win);
     win.state.routed = copy(SESSION_OTHER);
     win.setRoute(ROUTE_B);
@@ -972,7 +1014,7 @@ test("Browser null after the page changes still never synthesizes input or opens
 
 test("Browser null with several OpenCode windows gives the same native + menu hint and no process", async () => {
     const env = createEnvironment();
-    const win = env.addWindow({ browserResult: null, hostWindowCount: 2 });
+    const win = env.addWindow({ browserContractActive: false, browserResult: null, hostWindowCount: 2 });
     env.clickMenubar("browser", win);
     await settle();
     assert.equal(win.calls.runAsync.length, 0);
@@ -984,6 +1026,7 @@ test("Browser success, rejection, unavailable service and non-Windows refusal ar
     const env = createEnvironment();
     const rejected = env.addWindow({
         route: ROUTE_B,
+        browserContractActive: false,
         browserOpenImpl: () => Promise.reject(new Error("engine refused")),
     });
     env.clickMenubar("browser", rejected);
@@ -992,14 +1035,24 @@ test("Browser success, rejection, unavailable service and non-Windows refusal ar
     assert.equal(rejected.calls.toasts.length, 1);
     assert.match(rejected.calls.toasts[0].message, /engine refused/);
 
-    const unavailable = env.addWindow({ route: { ...ROUTE_A, sessionId: "ses_c" }, browserAvailable: false, terminalAvailable: false });
+    const unavailable = env.addWindow({
+        route: { ...ROUTE_A, sessionId: "ses_c" },
+        browserAvailable: false,
+        terminalAvailable: false,
+        browserContractActive: false,
+    });
     env.clickMenubar("browser", unavailable);
     env.clickMenubar("terminal", unavailable);
     assert.equal(unavailable.calls.browserOpen.length, 0);
     assert.equal(unavailable.calls.terminalNew.length, 0);
     assert.equal(unavailable.calls.toasts.length, 2);
 
-    const mac = env.addWindow({ route: { ...ROUTE_A, sessionId: "ses_d" }, platform: "macos", browserResult: null });
+    const mac = env.addWindow({
+        route: { ...ROUTE_A, sessionId: "ses_d" },
+        platform: "macos",
+        browserContractActive: false,
+        browserResult: null,
+    });
     env.clickMenubar("browser", mac);
     await settle();
     assert.equal(mac.calls.runAsync.length, 0);

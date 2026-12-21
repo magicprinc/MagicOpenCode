@@ -37,6 +37,8 @@ const PRODUCT = "opencode-a-la-carte";
 const TUNING_SHORTCUT = "Ctrl+Alt+Shift+K";
 // Display-only sidebar badge for the session currently routed in this window.
 const CURRENT_SESSION_BADGE = "💡";
+// The native browser's contract only accepts http(s) URLs; open a small, predictable page.
+const BROWSER_URL = "https://google.com";
 
 // In-memory name shared by all windows. It is never saved to disk.
 const CLAIM_KEY = "windowClaims";
@@ -470,10 +472,11 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    // Open a blank tab in the routed session's browser panel. OpenAsync is capability-gated
-    // ("embeds") and is fetched lazily. If OpenCode returns null (refuses the third-party call),
-    // the refusal is respected: no operating-system keys are synthesized. The native side panel
-    // entry is the reliable route to the same blank browser tab.
+    // Open the browser page in the routed session's browser panel. The public BrowserContract is
+    // the third-party path and works even when the legacy Browser.OpenAsync call is suppressed
+    // for an attached session. Its URL policy accepts http(s), not about:blank, so the plugin
+    // opens BROWSER_URL through it. If the contract is pending, fall back to Browser.OpenAsync;
+    // no operating-system keys are synthesized when both paths are unavailable.
     function openBrowser() {
         const session = Sessions.Routed();
         if (!session) {
@@ -481,12 +484,18 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
         try {
+            const browserContract = Contracts.Use("browser");
+            const browser = browserContract && typeof browserContract.Get === "function" ? browserContract.Get() : null;
+            if (browser && typeof browser.open === "function") {
+                browser.open(session.id, BROWSER_URL);
+                return;
+            }
             const Browser = ctx.GetService("Browser");
             if (!Browser.Available()) {
                 Toast.Error(PRODUCT, "Browser: not available in this window");
                 return;
             }
-            Browser.OpenAsync({ url: "about:blank", sessionId: session.id }).then(
+            Browser.OpenAsync({ url: BROWSER_URL, sessionId: session.id }).then(
                 (tab) => {
                     if (tab) return;
                     Toast.Info(PRODUCT, "Browser: use + → Browser in the side panel");
