@@ -2,7 +2,7 @@
 
 **Add the actions you want to OpenCode's menus.**
 
-A small, dependency-free **OpenCode Desktop** GUI plugin that adds useful entries to the native menu bar and session right-click menus, and marks the session currently open in the sidebar with a display-only 💡 badge: Settings, Extensions, session search, the command palette, Automations, experimental settings/tuning, Home, Quick Open, right-side Terminal/Browser shortcuts, Open File, Review Changes, Copy Project Path, Reveal Project Folder, and configurable launchers for Visual Studio Code, IntelliJ IDEA, Rebased, Windows Terminal or any other Windows executable you add.
+A small, dependency-free **OpenCode Desktop** GUI plugin that adds useful entries to the native menu bar and session right-click menus and marks visited sessions in the sidebar with a display-only badge: Mark Session emoji marks, Settings, Extensions, session search, the command palette, Automations, experimental settings/tuning, Home, Quick Open, a right-side Browser shortcut, Open File, Review Changes, Copy Project Path, Reveal Project Folder, log-folder actions, and configurable launchers for Visual Studio Code, IntelliJ IDEA, Rebased, Windows Terminal or any other Windows executable you add.
 
 It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It is a community plugin, not an official OpenCode product. Legacy Electron 2.5 GUI bundles are not supported.
 
@@ -13,12 +13,12 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It i
 | Menu | Item | Shortcut | What it does |
 |---|---|---|---|
 | Edit | 📋 Copy Project Path | — | Copies the current project's canonical folder to the clipboard |
+| Edit | 🔖 Mark Session | — | Opens a picker of emoji marks for the current session; the chosen emoji stays on that session when you leave and clears when you return to it. Includes “Clear mark” |
 | Edit | ⚙️ Settings | — | Opens Settings; native File → Settings stays untouched |
 | Edit | 🧩 Extensions | — | Opens Settings on the Extensions page for MCPs, plugins and skills |
 | Edit | 🔎 Find in Session | `mod+f` | Runs the app's Find command |
 | Edit | 🔍 Search Sessions | `mod+shift+f` | Runs the app's session search |
 | Edit | 🧪 Experimental Settings | — | Opens Settings on the experimental page |
-| View | 💻 Terminal | — | Opens a terminal via the same `Terminal.New` call as the side panel's + → Terminal |
 | View | 🌐 Browser | — | Opens `https://google.com` in the routed session's browser pane through the public `BrowserContract`; if that contract is pending, falls back to `Browser.OpenAsync` for the same URL. If OpenCode refuses the fallback (returns null), a toast points to the native **+ → Browser** entry; no keys are synthesized |
 | View | ⌨️ Command Palette | `mod+k` | Runs the app's Command Palette command |
 | View | ⏱️ Automations | — | Opens Automations |
@@ -38,7 +38,11 @@ Plugin menu labels have no trailing ellipsis. OpenCode 2.6.6 has no icon field f
 
 ### Current session badge
 
-The plugin marks each session visited in the current plugin run through OpenCode's public `Sessions.SetOwner` and its display-only badge. The active session shows a lightbulb and the time it became active; after you leave it, the badge changes to a square and the time you left, for example `Session title [💡 21 Dec 18:01:05]` then `Session title [◾ 21 Dec 18:05:27]`. Sessions not visited in this run have no badge. On Home, Draft, Automations and Settings routes there is no active session, so the last session becomes `◾` with the leave time. Times are local and formatted `d MMM HH:mm:ss` in English. The badge is display-only: it does not change the session's saved title, database row or history, adds no capability and disappears when the plugin stops or reloads. OpenCode 2.6.6 has no separate enter/exit session events, so the plugin synchronizes on startup and on every `App.RouteChanged`. The API keys ownership by session id only (not by server); this badge is rendered by the Sessions navigation sidebar and not by the native pinned-session area.
+The plugin marks each session visited in the current plugin run through OpenCode's public `Sessions.SetOwner` and its display-only badge. The active session shows a lightbulb and the time it became active; after you leave it, the badge changes to a square and the time you left, for example `Session title [💡 21 Dec 18:01:05]` then `Session title [◾ 21 Dec 18:05:27]`. Sessions not visited in this run have no badge. On Home, Draft, Automations and Settings routes there is no active session, so the last session becomes `◾` with the leave time. Times are local and formatted `d MMM HH:mm:ss` in English. **Edit → 🔖 Mark Session** opens a selection dialog with several emoji marks (⭐, 🎯, 🔖, 📌, ❗, ✅, 🔥, 💬) and “Clear mark”; a marked session shows `[<emoji> <time>]`, keeps that emoji when you leave, and clears the special mark when you enter it again, restoring the normal 💡 then ◾ badges. The badge is display-only: it does not change the session's saved title, database row or history, adds no capability and disappears when the plugin stops or reloads. OpenCode 2.6.6 has no separate enter/exit session events, so the plugin synchronizes on startup and on every `App.RouteChanged`. The API keys ownership by session id only (not by server); this badge is rendered by the Sessions navigation sidebar and not by the native pinned-session area.
+
+### Temporary UI demo
+
+While the experiment is enabled, a **Plugin UI Lab** card is added to the left sidebar footer (`sidebar.footer`, below the session list): it contains a native vector canvas drawing, a progress bar, a badge and two buttons. Clicking the canvas or **Pulse** changes the drawing/counter; **Explain options** inserts the experimental-options prompt into the active composer. The card lives only while the plugin is loaded and disappears when the plugin is disabled, reloaded, or when this temporary block is removed.
 
 ### Session right-click menu
 
@@ -138,7 +142,7 @@ opencode plugin add opencode-a-la-carte
 
 This adds `"opencode-a-la-carte"` to the `plugins` array in your global configuration (`~/.config/opencode/opencode.json(c)`; on Windows that is `%USERPROFILE%\.config\opencode\opencode.json(c)`). You can also use the object form with options from `config/opencode.example.json`.
 
-On first run, OpenCode Desktop asks you to enable **opencode-a-la-carte** in **Settings → Extensions → Plugins** and lists its source and requested capabilities (`process`, `terminal`, `embeds`). Approve it once; approval is tied to the plugin files' SHA-256, so changed files ask again.
+On first run, OpenCode Desktop asks you to enable **opencode-a-la-carte** in **Settings → Extensions → Plugins** and lists its source and requested capabilities (`process`, `embeds`). Approve it once; approval is tied to the plugin files' SHA-256, so changed files ask again.
 
 ### Manual install (no publish needed)
 
@@ -177,11 +181,12 @@ opencode-desktop --plugin-dir <folder-containing-the-plugin>
 
 ## Permissions and safety
 
-The manifest declares three capabilities:
+The manifest declares two capabilities:
 
 - **`process`** — used only by **Go and session-menu external utilities** (Windows only). A short-lived hidden `pwsh` helper resolves the chosen executable and starts it with the target folder as a separate argument and working directory. The helper validates that the folder exists before starting anything. Errors are shown as toasts; the helper exits after launching. The `Process` service is looked up lazily inside each action, so a denied capability shows a toast and does not break other menu entries.
-- **`terminal`** — required by OpenCode to look up the `Terminal` service used by **View → 💻 Terminal** (`Terminal.New`). The service is looked up lazily inside that action, so a denied capability shows a toast and does not break the rest of the plugin.
 - **`embeds`** — required by OpenCode to look up the `Browser` service and the public `BrowserContract` used by **View → 🌐 Browser**. The action opens `https://google.com` through `BrowserContract.open` (its URL policy accepts `http(s)`, not `about:blank`); when the contract is pending it falls back to `Browser.OpenAsync` for the same URL. If OpenCode returns null for the fallback, the plugin respects that refusal: no `Ctrl+Alt+B` or other keys are synthesized, and a toast tells you to use the side panel's **+ → Browser**.
+
+The plugin no longer declares `terminal` or adds a **View → 💻 Terminal** item; use OpenCode's built-in terminal menu instead.
 
 No `network`, `workspace-write`, `server-write`, `secrets`, `clipboard-read`, `windows` or `shaders` capabilities are requested. The plugin reads OpenCode's plugin options and public APIs (route, sessions, projects), marks only the routed session's sidebar display with `Sessions.SetOwner`, copies text with `System.CopyText`, reveals folders with `System.Reveal`, and does not write files directly, make network requests, or collect telemetry. Menu clicks travel between the app and window halves through the in-process contract `opencode-a-la-carte`.
 
@@ -195,7 +200,7 @@ No `network`, `workspace-write`, `server-write`, `secrets`, `clipboard-read`, `w
 ## How it works
 
 - `gui/app.js` (`plugin.defineApp`) runs once per process. It registers the Edit/View/Go/Help menu items, reads the `utilities` options for the Go launchers, and publishes `{ epoch, seq, action, utilityKey? }` through `Contracts.Provide("opencode-a-la-carte", …)`. `epoch` changes on reload; `seq` increases per click; `utilityKey` is the complete normalized definition fingerprint for configured utilities.
-- `gui/init.js` (`plugin.defineWindow`) runs once per window. It tracks `ctx.FocusChanged`, starting with focus unknown, and on a newer contract value schedules one `task.defer` check. When both are pending, OpenCode sorts the contract change before the focus signal; the deferred check normally sees the updated focus value, though later-batch delivery remains the documented limitation above. Only the focused window proceeds; an in-memory shared claim ensures the click runs at most once. With multiple windows, unknown focus never acts. It syncs the visited-session badges on startup and through `App.RouteChanged`, registers the Command Palette entry for **Copy Project Path**, dispatches menu actions to `Layout`, `Commands`, `Sessions`, `Composer`, `Server`/`Servers`, `System`, `App.LogsDir`, lazily looked-up `Process`, `Terminal` or `Browser`, and registers the `session.row` items. User-facing errors go through `Toast`. Configured utilities are confirmed through `Dialog.ConfirmAsync` and remembered in local `Store.Value`; the active-server locality check is repeated when the dialog resolves.
+- `gui/init.js` (`plugin.defineWindow`) runs once per window. It tracks `ctx.FocusChanged`, starting with focus unknown, and on a newer contract value schedules one `task.defer` check. When both are pending, OpenCode sorts the contract change before the focus signal; the deferred check normally sees the updated focus value, though later-batch delivery remains the documented limitation above. Only the focused window proceeds; an in-memory shared claim ensures the click runs at most once. With multiple windows, unknown focus never acts. It syncs the visited-session badges and emoji marks on startup and through `App.RouteChanged`, opens the Mark Session picker through `Dialog.SelectAsync`, registers the Command Palette entry for **Copy Project Path** and the temporary `sidebar.footer` UI demo through `@opencode/ui`, dispatches menu actions to `Layout`, `Commands`, `Sessions`, `Composer`, `Server`/`Servers`, `System`, `App.LogsDir`, lazily looked-up `Process` or `Browser`, and registers the `session.row` items. User-facing errors go through `Toast`. Configured utilities are confirmed through `Dialog.ConfirmAsync` and remembered in local `Store.Value`; the active-server locality check is repeated when the dialog resolves.
 - `gui/shared.js` is host-independent: it validates the `utilities` option, expands `{folder}` arguments, and holds the fixed PowerShell launcher text. No user data is inserted into that text.
 
 Both plugin halves and the shared helper are plain CommonJS JavaScript loaded directly by OpenCode Desktop's Psychoscript runtime; there is no build step at runtime and no native code.
@@ -239,7 +244,7 @@ pnpm run lint                                     # eslint + biome
 pnpm run build                                    # check + lint + test, dist/opencode-a-la-carte/ + zip
 ```
 
-The test suite covers the exact menu layout, configuration defaults/replacement/removal, invalid and duplicate entries, complete-definition utility fingerprints, explicit one-time approval for literal executables, deferred focus selection across two windows, unknown initial focus, a shared single-execution claim, stale events and app-half reloads, missing/throwing commands, lazy capability-gated services including `Process`, BrowserContract opening `https://google.com` with fallback/error/null behavior and Terminal behavior, Knobs direct-command and composer-prompt behavior without key synthesis, canonical project vs session workspace folders, local-server option provenance, cross-server duplicate session ids, remote path refusal, argument data boundaries, Copy Project Path (menu and Command Palette), Help menu log path copy/reveal, Copy Session ID, Reveal folders, Open File and Review Changes, and current-session badge placement/clearing across routes, windows and failures. One Windows integration test runs the real PowerShell launcher with an inert recorder to verify exact argv and working directory for Unicode, quotes and metacharacters. `pnpm run build` also runs `scripts/verify-artifacts.mjs` (requires PowerShell 7 `Expand-Archive` on Windows or Python 3 `zipfile` elsewhere), which asserts the exact package file list and independently extracts the actual ZIP, comparing every byte with `gui/`.
+The test suite covers the exact menu layout, configuration defaults/replacement/removal, invalid and duplicate entries, complete-definition utility fingerprints, explicit one-time approval for literal executables, deferred focus selection across two windows, unknown initial focus, a shared single-execution claim, stale events and app-half reloads, missing/throwing commands, lazy capability-gated services including `Process`, BrowserContract opening `https://google.com` with fallback/error/null behavior, Knobs direct-command and composer-prompt behavior without key synthesis, canonical project vs session workspace folders, local-server option provenance, cross-server duplicate session ids, remote path refusal, argument data boundaries, Copy Project Path (menu and Command Palette), Help menu log path copy/reveal, Copy Session ID, Reveal folders, Open File and Review Changes, Mark Session emoji/clear behavior, the temporary interactive sidebar UI demo, and timestamped visited-session badges across routes, windows and failures. One Windows integration test runs the real PowerShell launcher with an inert recorder to verify exact argv and working directory for Unicode, quotes and metacharacters. `pnpm run build` also runs `scripts/verify-artifacts.mjs` (requires PowerShell 7 `Expand-Archive` on Windows or Python 3 `zipfile` elsewhere), which asserts the exact package file list and independently extracts the actual ZIP, comparing every byte with `gui/`.
 
 ## Uninstall
 

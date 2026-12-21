@@ -64,16 +64,23 @@ module.exports = plugin.defineApp((ctx) => {
 
     // ---------------------------------------------------------------------------------
     // Edit menu. OpenCode appends plugin items after its built-in rows, so registering
-    // Copy Project Path first makes it lead the plugin's Edit entries, followed by Settings,
-    // Extensions, Find, Search Sessions and Experimental Settings. Settings and Extensions
-    // have no trailing ellipsis. Settings has no shortcut because the native File → Settings
-    // already owns that keybinding. Settings and Extensions open OpenCode's own pages.
+    // Copy Project Path first makes it lead the plugin's Edit entries, followed by Mark
+    // Session, Settings, Extensions, Find, Search Sessions and Experimental Settings.
+    // Settings and Extensions have no trailing ellipsis. Settings has no shortcut because
+    // the native File → Settings already owns that keybinding. Settings and Extensions open
+    // OpenCode's own pages.
     // ---------------------------------------------------------------------------------
     ctx.AddMenubarItem({
         menu: "edit",
         id: "copy-project-path",
         label: "📋 Copy Project Path",
         run: () => fire("copy-project-path"),
+    });
+    ctx.AddMenubarItem({
+        menu: "edit",
+        id: "mark-session",
+        label: "🔖 Mark Session",
+        run: () => fire("mark-session"),
     });
     ctx.AddMenubarItem({
         menu: "edit",
@@ -109,18 +116,12 @@ module.exports = plugin.defineApp((ctx) => {
     });
 
     // ---------------------------------------------------------------------------------
-    // View menu. Terminal, Browser, Command Palette, Automations and Experimental Tuning
-    // Panel keep their original order. Open File and Review Changes expose session actions
-    // that otherwise live only in the side panel's + menu, command palette or shortcuts.
-    // The tuning-panel item has no `bind`: OpenCode's own View → Developer Tools already
-    // owns the Knobs shortcut, and a second accelerator would shadow it.
+    // View menu. Browser, Command Palette, Automations and Experimental Tuning Panel keep
+    // their original order. Open File and Review Changes expose session actions that
+    // otherwise live only in the side panel's + menu, command palette or shortcuts. The
+    // tuning-panel item has no `bind`: OpenCode's own View → Developer Tools already owns
+    // the Knobs shortcut, and a second accelerator would shadow it.
     // ---------------------------------------------------------------------------------
-    ctx.AddMenubarItem({
-        menu: "view",
-        id: "terminal",
-        label: "💻 Terminal",
-        run: () => fire("terminal"),
-    });
     ctx.AddMenubarItem({
         menu: "view",
         id: "browser",

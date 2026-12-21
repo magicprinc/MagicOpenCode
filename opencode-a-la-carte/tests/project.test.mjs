@@ -32,7 +32,7 @@ test("project check accepts the manifest, package metadata, README install docs 
     assert.equal(result.manifest.contract, "1.22");
     assert.equal(result.packageJson.name, "opencode-a-la-carte");
     assert.equal(result.packageJson.exports["./gui-experimental"], "./gui/plugin.toml");
-    assert.deepEqual(result.manifest.capabilities, ["process", "terminal", "embeds"]);
+    assert.deepEqual(result.manifest.capabilities, ["process", "embeds"]);
 });
 
 // Users must be able to find the plugin tagline and every supported installation path:
@@ -83,7 +83,7 @@ test("configured utilities example and publishing checklist are present and cons
         "🖥️ Windows Terminal": "wt",
     });
     const manifest = readManifest();
-    assert.deepEqual(manifest.capabilities, ["process", "terminal", "embeds"]);
+    assert.deepEqual(manifest.capabilities, ["process", "embeds"]);
     const publishing = readFileSync(join(root, "docs/PUBLISHING.md"), "utf8");
     assert.match(publishing, /pnpm publish --access public/);
     assert.match(publishing, /pnpm pack --dry-run/);

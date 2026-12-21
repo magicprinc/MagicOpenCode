@@ -20,15 +20,17 @@
  *   contract "opencode-a-la-carte". Each window ignores old clicks and clicks in old epochs.
  * - The focused window runs the action after `task.defer`; unfocused windows do nothing.
  * - Actions call OpenCode services: Layout (Settings pages), Commands (built-in commands),
- *   Terminal (new terminal), Browser (blank browser tab), Sessions/Server/Servers (sessions,
- *   project folders and local-machine checks), System (clipboard and file manager), and Process
- *   (hidden helpers for Windows apps and fallback shortcuts).
+ *   Browser (opens https://google.com), Sessions/Server/Servers (sessions, project folders and
+ *   local-machine checks), System (clipboard and file manager), Composer (prompt insertion),
+ *   Dialog (utility approval and Mark Session picker), and Process (hidden helpers for Windows
+ *   external utilities).
  * - External utilities come from the `utilities` option in OpenCode's own opencode.json(c).
  *   The same list feeds the Go menu and session right-click menus. Project folders are passed
  *   to a fixed PowerShell helper as environment data, never pasted into script source.
  * - If a helper or command fails, the action shows an error toast instead of failing silently.
  */
 const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
 const { readUtilityConfig, utilityArguments, utilityKey, UTILITY_LAUNCH_SCRIPT } = require("./shared");
 
 // Shared contract name and display name used in toasts.
@@ -38,6 +40,18 @@ const PRODUCT = "opencode-a-la-carte";
 const ACTIVE_SESSION_MARK = "💡";
 const LEFT_SESSION_MARK = "◾";
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// Emoji choices offered by Edit → Mark Session. A marked session keeps its emoji when left
+// until the user returns to it, which clears the special mark and restores the normal badge.
+const SESSION_MARK_OPTIONS = [
+    { value: "⭐", label: "⭐ Star", description: "Important session" },
+    { value: "🎯", label: "🎯 Target", description: "Focus session" },
+    { value: "🔖", label: "🔖 Bookmark", description: "Come back later" },
+    { value: "📌", label: "📌 Pin", description: "Keep in mind" },
+    { value: "❗", label: "❗ Important", description: "Needs attention" },
+    { value: "✅", label: "✅ Done", description: "Finished" },
+    { value: "🔥", label: "🔥 Hot", description: "Active work" },
+    { value: "💬", label: "💬 Discuss", description: "Discussion" },
+];
 // The native browser's contract only accepts http(s) URLs; open a small, predictable page.
 const BROWSER_URL = "https://google.com";
 // Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
@@ -52,9 +66,9 @@ const CLAIM_KEY = "windowClaims";
 
 // defineWindow registers this callback once for every OpenCode window.
 module.exports = plugin.defineWindow((ctx) => {
-    // Ordinary, non-privileged services. Terminal, Browser and Process are capability-gated,
-    // so they are looked up only inside the actions that need them (a denied lookup must not
-    // break the whole window or unrelated menu entries).
+    // Ordinary, non-privileged services. Browser and Process are capability-gated, so they are
+    // looked up only inside the actions that need them (a denied lookup must not break the whole
+    // window or unrelated menu entries).
     const Layout = ctx.GetService("Layout");
     const Commands = ctx.GetService("Commands");
     const Contracts = ctx.GetService("Contracts");
@@ -83,10 +97,13 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // OpenCode has no separate enter/exit session events; each route change is one transition.
     // The routed session gets "💡 <time became active>"; when left it changes to
-    // "◾ <time left>" and stays marked for this plugin run. Sessions never visited get no badge.
-    // The mark is display-only (OpenCode appends it after the sidebar title) and never changes
-    // the saved session title. Settings, Home, Drafts and Automations have no active session.
+    // "◾ <time left>" and stays marked for this plugin run. A session marked with a chosen
+    // emoji keeps that emoji when left; entering it again clears the mark and shows 💡.
+    // Sessions never visited get no badge. The mark is display-only (OpenCode appends it after
+    // the sidebar title) and never changes the saved session title. Settings, Home, Drafts and
+    // Automations have no active session.
     let activeSessionId = "";
+    const markedSessions = new Map();
 
     function setSessionBadge(sessionId, badge) {
         try {
@@ -115,13 +132,56 @@ module.exports = plugin.defineWindow((ctx) => {
         const previousId = activeSessionId;
         let ok = true;
         if (previousId) {
-            ok = setSessionBadge(previousId, `${LEFT_SESSION_MARK} ${stamp}`) && ok;
+            const mark = markedSessions.get(previousId) || LEFT_SESSION_MARK;
+            ok = setSessionBadge(previousId, `${mark} ${stamp}`) && ok;
         }
         if (nextId) {
+            // Entering a marked session consumes its special mark and restores the active bulb.
+            markedSessions.delete(nextId);
             ok = setSessionBadge(nextId, `${ACTIVE_SESSION_MARK} ${stamp}`) && ok;
         }
         // Keep the previous active id when an update fails so a later route change retries it.
         if (ok) activeSessionId = nextId;
+    }
+
+    // Edit → Mark Session: choose a special emoji for the routed session, or clear it.
+    async function markCurrentSession() {
+        let sessionId = "";
+        try {
+            const route = App.Route();
+            if (route?.kind !== "session" || typeof route.sessionId !== "string" || !route.sessionId) {
+                Toast.Error(PRODUCT, "Mark Session: no active session");
+                return;
+            }
+            sessionId = route.sessionId;
+            let dialog;
+            try {
+                dialog = ctx.GetService("Dialog");
+            } catch (error) {
+                throw new Error(`could not open the mark picker: ${errorText(error)}`);
+            }
+            const options = [
+                ...SESSION_MARK_OPTIONS,
+                { value: "", label: "Clear mark", description: "Remove the special emoji and use the normal badge" },
+            ];
+            const picked = await dialog.SelectAsync({
+                title: "Mark Session",
+                body: "Choose an emoji for the current session. It stays on the session when you leave and clears when you return.",
+                options,
+                value: markedSessions.get(sessionId) || SESSION_MARK_OPTIONS[0].value,
+            });
+            if (picked === null || picked === undefined) return;
+            const stamp = formatBadgeTime(System.Now());
+            if (picked === "") {
+                markedSessions.delete(sessionId);
+                setSessionBadge(sessionId, sessionId === activeSessionId ? `${ACTIVE_SESSION_MARK} ${stamp}` : `${LEFT_SESSION_MARK} ${stamp}`);
+            } else {
+                markedSessions.set(sessionId, picked);
+                setSessionBadge(sessionId, `${picked} ${stamp}`);
+            }
+        } catch (error) {
+            Toast.Error(PRODUCT, `Mark Session: ${errorText(error)}`);
+        }
     }
 
     App.RouteChanged.Connect(syncCurrentSessionBadge);
@@ -495,28 +555,8 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     // ---------------------------------------------------------------------------------
-    // Terminal, Browser, Knobs and built-in commands
+    // Browser, Knobs and built-in commands
     // ---------------------------------------------------------------------------------
-    // Open a terminal in the routed session. Terminal.New is the same operation the side panel's
-    // + → Terminal uses. The service is fetched lazily because it needs the "terminal" capability.
-    function openTerminal() {
-        const session = Sessions.Routed();
-        if (!session) {
-            Toast.Error(PRODUCT, "Terminal: no active session");
-            return;
-        }
-        try {
-            const Terminal = ctx.GetService("Terminal");
-            if (!Terminal.Available()) {
-                Toast.Error(PRODUCT, "Terminal: not available in this window");
-                return;
-            }
-            Terminal.New(session.id);
-        } catch (error) {
-            Toast.Error(PRODUCT, `Terminal: ${errorText(error)}`);
-        }
-    }
-
     // Open the browser page in the routed session's browser panel. The public BrowserContract is
     // the third-party path and works even when the legacy Browser.OpenAsync call is suppressed
     // for an attached session. Its URL policy accepts http(s), not about:blank, so the plugin
@@ -586,6 +626,93 @@ module.exports = plugin.defineWindow((ctx) => {
     // ---------------------------------------------------------------------------------
     // Contributions and action dispatch
     // ---------------------------------------------------------------------------------
+    // Temporary UI demo in the left sidebar footer. Remove this block and the `ui` require
+    // when the experiment is over.
+    let uiDemoClicks = 0;
+    const uiDemoChanged = ctx.CreateSignal();
+    const UI_DEMO_COLORS = ["status-info", "status-success", "status-warning", "status-danger"];
+    ctx.AddSlot({
+        id: "ui-demo",
+        at: "sidebar.footer",
+        order: 0,
+        render: (view) => {
+            const phase = uiDemoClicks % UI_DEMO_COLORS.length;
+            const color = UI_DEMO_COLORS[phase];
+            const shapes = [
+                { kind: "rect", rect: [1, 1, 258, 94], radius: 14, fill: "surface-2", stroke: "border-weak", strokeWidth: 1 },
+            ];
+            for (let i = 0; i < 3; i += 1) {
+                shapes.push({
+                    kind: "circle",
+                    center: [64, 48],
+                    radius: 16 + i * 10,
+                    stroke: i === phase ? color : "border-weak",
+                    strokeWidth: i === phase ? 3 : 1.5,
+                });
+            }
+            const angle = phase * (Math.PI / 2) + uiDemoClicks * 0.35;
+            for (let i = 0; i < 3; i += 1) {
+                const a = angle + i * 2.1;
+                shapes.push({
+                    kind: "circle",
+                    center: [64 + Math.cos(a) * 26, 48 + Math.sin(a) * 26],
+                    radius: 4,
+                    fill: UI_DEMO_COLORS[(phase + i) % UI_DEMO_COLORS.length],
+                });
+            }
+            shapes.push({ kind: "path", d: "M 136 48 L 156 36 L 176 58 L 198 30 L 226 52", stroke: color, strokeWidth: 2.5, cap: "round", join: "round" });
+            for (let i = 0; i < 8; i += 1) {
+                const h = 8 + ((uiDemoClicks + i * 3) % 5) * 5;
+                shapes.push({ kind: "rect", rect: [140 + i * 11, 84 - h, 6, h], radius: 2, fill: i === phase ? "accent" : "surface-3" });
+            }
+            return view.Memo("ui-demo-card", uiDemoChanged.Version(), () =>
+                ui.col(
+                    { key: "ui-demo-card", w: "full", pad: 12, gap: 8, radius: 12, fill: "surface-1", border: "border-weak", borderWidth: 1 },
+                    [
+                        ui.row({ w: "full", gap: 8, align: "center" }, [
+                            ui.icon("globe", { size: 16, color }),
+                            ui.text("Plugin UI Lab", { size: 13, weight: "semibold", color: "text-strong", grow: 1 }),
+                            ui.badge({ text: `#${uiDemoClicks}`, variant: "accent" }),
+                        ]),
+                        ui.canvas({
+                            key: "ui-demo-canvas",
+                            w: "full",
+                            h: 96,
+                            viewBox: [260, 96],
+                            shapes,
+                            onPointerDown: view.Handler(() => {
+                                uiDemoClicks += 1;
+                                uiDemoChanged.Fire();
+                            }),
+                        }),
+                        ui.progressBar({ value: (uiDemoClicks % 5) * 25, max: 100, height: 6, tone: "accent" }),
+                        ui.row({ w: "full", gap: 6, align: "center" }, [
+                            ui.button({
+                                key: "ui-demo-pulse",
+                                text: "Pulse",
+                                variant: "primary",
+                                size: "small",
+                                onPress: view.Handler(() => {
+                                    uiDemoClicks += 1;
+                                    uiDemoChanged.Fire();
+                                }),
+                            }),
+                            ui.button({
+                                key: "ui-demo-prompt",
+                                text: "Explain options",
+                                variant: "outline",
+                                size: "small",
+                                onPress: view.Handler(() => openTuningPanel()),
+                            }),
+                            ui.spacer(),
+                            ui.text("temporary", { size: 11, color: "text-weaker" }),
+                        ]),
+                    ],
+                ),
+            );
+        },
+    });
+
     // Also expose Copy Project Path in OpenCode's command palette.
     ctx.AddCommand({
         id: "copy-project-path",
@@ -640,11 +767,11 @@ module.exports = plugin.defineWindow((ctx) => {
             case "experimental-settings":
                 Layout.OpenSettings("experimental");
                 break;
-            case "terminal":
-                openTerminal();
-                break;
             case "browser":
                 openBrowser();
+                break;
+            case "mark-session":
+                markCurrentSession();
                 break;
             case "command-palette":
                 runCommand("commands", "Command Palette");

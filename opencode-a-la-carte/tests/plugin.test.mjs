@@ -61,10 +61,46 @@ function createSignal() {
     };
 }
 
-function load(relativePath, fakePlugin) {
+function createScriptSignal() {
+    const handlers = [];
+    let version = 0;
+    return {
+        Connect(handler) {
+            handlers.push(handler);
+        },
+        Fire(...args) {
+            version += 1;
+            for (const handler of handlers.slice()) handler(...args);
+        },
+        Version() {
+            return version;
+        },
+    };
+}
+
+function uiNode(type, props, children) {
+    return { type, props: props ?? {}, children: children ?? [] };
+}
+
+// The plugin's temporary UI demo uses a small subset of @opencode/ui. These objects keep the
+// props and child nodes so tests can inspect the tree and invoke press handlers without a renderer.
+const fakeUi = {
+    col: (props, children) => uiNode("col", props, children),
+    row: (props, children) => uiNode("row", props, children),
+    text: (content, props) => ({ type: "text", content, props: props ?? {} }),
+    icon: (name, props) => uiNode("icon", { ...props, name }),
+    badge: (props) => uiNode("badge", props),
+    button: (props) => uiNode("button", props),
+    progressBar: (props) => uiNode("progressBar", props),
+    spacer: () => uiNode("spacer"),
+    canvas: (props) => uiNode("canvas", props),
+};
+
+function load(relativePath, fakePlugin, fakeUiModule = fakeUi) {
     const originalLoad = Module._load;
     Module._load = function (request, parent, isMain) {
         if (request === "@opencode/plugin") return fakePlugin;
+        if (request === "@opencode/ui") return fakeUiModule;
         return originalLoad.call(this, request, parent, isMain);
     };
     try {
@@ -257,17 +293,19 @@ function createEnvironment(options = {}) {
             toasts: [],
             copied: [],
             revealed: [],
-            terminalNew: [],
             browserOpen: [],
             browserContractOpen: [],
             composerSetText: [],
             composerFocus: 0,
             registeredCommands: [],
+            slots: [],
+            slotsVersion: 0,
             runAsync: [],
             sessionMenu: [],
             requests: [],
             deniedRequests: [],
             dialogs: [],
+            selects: [],
             owners: [],
         };
         const state = {
@@ -281,7 +319,6 @@ function createEnvironment(options = {}) {
             servers: winOptions.servers ?? env.servers,
             projectResponse: winOptions.projectResponse ?? env.projectResponse,
             pluginOptions: winOptions.pluginOptions ?? env.pluginOptions,
-            terminalAvailable: winOptions.terminalAvailable ?? true,
             browserAvailable: winOptions.browserAvailable ?? true,
             browserResult: Object.hasOwn(winOptions, "browserResult") ? winOptions.browserResult : { id: "tab-1" },
             browserOpenImpl: winOptions.browserOpenImpl ?? (() => Promise.resolve(copy(state.browserResult))),
@@ -299,6 +336,9 @@ function createEnvironment(options = {}) {
             confirmResult: winOptions.confirmResult ?? true,
             dialogError: winOptions.dialogError ?? null,
             dialogImpl: winOptions.dialogImpl ?? null,
+            selectResult: Object.hasOwn(winOptions, "selectResult") ? winOptions.selectResult : null,
+            selectError: winOptions.selectError ?? null,
+            selectImpl: winOptions.selectImpl ?? null,
             ownerError: winOptions.ownerError ?? null,
             denyServices: new Set(winOptions.denyServices ?? []),
         };
@@ -420,6 +460,12 @@ function createEnvironment(options = {}) {
                     if (state.dialogError) return Promise.reject(state.dialogError);
                     return Promise.resolve(state.confirmResult);
                 },
+                SelectAsync(spec) {
+                    calls.selects.push(copy(spec));
+                    if (state.selectImpl) return state.selectImpl(spec);
+                    if (state.selectError) return Promise.reject(state.selectError);
+                    return Promise.resolve(copy(state.selectResult));
+                },
             },
             Process: {
                 RunAsync(spec) {
@@ -427,10 +473,6 @@ function createEnvironment(options = {}) {
                     if (state.runError) return Promise.reject(state.runError);
                     return Promise.resolve(copy(state.runResult));
                 },
-            },
-            Terminal: {
-                Available: () => state.terminalAvailable,
-                New: (sessionId) => calls.terminalNew.push(sessionId),
             },
             Browser: {
                 Available: () => state.browserAvailable,
@@ -454,9 +496,18 @@ function createEnvironment(options = {}) {
                 },
             },
         };
+        const scriptSignals = [];
         factory({
             FocusChanged: focusChanged,
             Disposing: disposing,
+            CreateSignal() {
+                const signal = createScriptSignal();
+                scriptSignals.push(signal);
+                return signal;
+            },
+            AddSlot(spec) {
+                calls.slots.push(spec);
+            },
             AddMenuItem(spec) {
                 calls.sessionMenu.push(spec);
             },
@@ -498,6 +549,23 @@ function createEnvironment(options = {}) {
                     env.activate();
                     routeChanged.fire(copy(state.route));
                 }
+            },
+            renderSlot(id) {
+                const slot = calls.slots.find((entry) => entry.id === id);
+                assert.ok(slot, `slot ${id} should be registered`);
+                calls.slotsVersion += 1;
+                return slot.render(
+                    {
+                        Memo(_key, version, build) {
+                            calls.slotsVersion = version;
+                            return build();
+                        },
+                        Handler(callback) {
+                            return callback;
+                        },
+                    },
+                    { server: "local", directory: "C:\\worktrees\\demo" },
+                );
             },
         };
         env.windows.push(window);
@@ -630,12 +698,12 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
         env.appItems.map((item) => [item.menu, item.id, item.label, item.bind ?? null]),
         [
             ["edit", "copy-project-path", "📋 Copy Project Path", null],
+            ["edit", "mark-session", "🔖 Mark Session", null],
             ["edit", "settings", "⚙️ Settings", null],
             ["edit", "extensions", "🧩 Extensions", null],
             ["edit", "find-session", "🔎 Find in Session", "mod+f"],
             ["edit", "search-sessions", "🔍 Search Sessions", "mod+shift+f"],
             ["edit", "experimental-settings", "🧪 Experimental Settings", null],
-            ["view", "terminal", "💻 Terminal", null],
             ["view", "browser", "🌐 Browser", null],
             ["view", "command-palette", "⌨️ Command Palette", "mod+k"],
             ["view", "automations", "⏱️ Automations", null],
@@ -718,23 +786,21 @@ test("non-Windows platforms do not show unusable external utility entries at all
 // Focused-window execution, duplicate events and provider reloads
 // ---------------------------------------------------------------------------------------
 
-test("lazy capability-gated service lookup keeps unrelated actions working when Terminal, Browser and Process are denied", async () => {
+test("lazy capability-gated service lookup keeps unrelated actions working when Browser and Process are denied", async () => {
     const env = createEnvironment();
-    const win = env.addWindow({ denyServices: ["Terminal", "Browser", "Process"] });
+    const win = env.addWindow({ denyServices: ["Browser", "Process"] });
     assert.deepEqual(win.calls.deniedRequests, []);
 
     env.clickMenubar("settings", win);
     assert.deepEqual(win.calls.settings, [[]]);
 
-    env.clickMenubar("terminal", win);
     env.clickMenubar("browser", win);
     env.clickMenubar("utility-0", win);
     await settle();
-    assert.deepEqual(win.calls.deniedRequests, ["Terminal", "Browser", "Process"]);
-    assert.equal(win.calls.terminalNew.length, 0);
+    assert.deepEqual(win.calls.deniedRequests, ["Browser", "Process"]);
     assert.equal(win.calls.browserOpen.length, 0);
     assert.equal(win.calls.runAsync.length, 0);
-    assert.equal(win.calls.toasts.length, 3);
+    assert.equal(win.calls.toasts.length, 2);
     assert.ok(win.calls.toasts.every((toast) => toast.kind === "error" && /required capability/.test(toast.message)));
     assert.deepEqual(win.calls.settings, [[]]);
 });
@@ -969,17 +1035,113 @@ test("a SetOwner failure shows one toast and a later route change retries", () =
     assert.deepEqual(win.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡 21 Dec 18:01:05" } }]);
 });
 
+function findUiNode(node, predicate) {
+    if (!node || typeof node !== "object") return null;
+    if (predicate(node)) return node;
+    for (const child of node.children ?? []) {
+        const found = findUiNode(child, predicate);
+        if (found) return found;
+    }
+    return null;
+}
+
+test("Mark Session keeps the chosen emoji while away and clears it on return", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ selectResult: "⭐" });
+    env.clickMenubar("mark-session", win);
+    await settle();
+    assert.equal(win.calls.selects.length, 1);
+    assert.equal(win.calls.selects[0].title, "Mark Session");
+    assert.ok(win.calls.selects[0].options.filter((option) => option.value !== "").length >= 6);
+    assert.ok(win.calls.selects[0].options.some((option) => option.value === "⭐"));
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "⭐ 21 Dec 18:01:05" } });
+
+    win.state.now = new Date(2026, 11, 21, 18, 5, 27).getTime();
+    win.setRoute(ROUTE_B);
+    assert.deepEqual(win.calls.owners.slice(-2), [
+        { sessionId: "ses_a", spec: { badge: "⭐ 21 Dec 18:05:27" } },
+        { sessionId: "ses_b", spec: { badge: "💡 21 Dec 18:05:27" } },
+    ]);
+
+    win.state.now = new Date(2026, 11, 21, 18, 7, 9).getTime();
+    win.setRoute(ROUTE_A);
+    assert.deepEqual(win.calls.owners.slice(-2), [
+        { sessionId: "ses_b", spec: { badge: "◾ 21 Dec 18:07:09" } },
+        { sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:07:09" } },
+    ]);
+
+    win.state.now = new Date(2026, 11, 21, 18, 8, 0).getTime();
+    win.setRoute(ROUTE_B);
+    assert.deepEqual(win.calls.owners.slice(-2), [
+        { sessionId: "ses_a", spec: { badge: "◾ 21 Dec 18:08:00" } },
+        { sessionId: "ses_b", spec: { badge: "💡 21 Dec 18:08:00" } },
+    ]);
+});
+
+test("Mark Session can clear a mark and requires an active session", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ selectResult: "🎯" });
+    env.clickMenubar("mark-session", win);
+    await settle();
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "🎯 21 Dec 18:01:05" } });
+
+    win.state.selectResult = "";
+    win.state.now = new Date(2026, 11, 21, 18, 2, 3).getTime();
+    env.clickMenubar("mark-session", win);
+    await settle();
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:02:03" } });
+
+    win.state.now = new Date(2026, 11, 21, 18, 3, 4).getTime();
+    win.setRoute(ROUTE_B);
+    assert.deepEqual(win.calls.owners.at(-2), { sessionId: "ses_a", spec: { badge: "◾ 21 Dec 18:03:04" } });
+
+    const home = env.addWindow({
+        route: { kind: "home", server: "local", sessionId: null, directory: "C:\\worktrees\\demo", settingsPage: null },
+    });
+    env.clickMenubar("mark-session", home);
+    await settle();
+    assert.deepEqual(home.calls.selects, []);
+    assert.equal(home.calls.toasts.length, 1);
+    assert.match(home.calls.toasts[0].message, /no active session/);
+});
+
+test("temporary sidebar UI demo renders an interactive card and its buttons work", () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ commandHandler: (id) => id !== "dev.knobs" });
+    const first = win.renderSlot("ui-demo");
+    assert.equal(first.type, "col");
+    const canvas = findUiNode(first, (node) => node.type === "canvas");
+    assert.ok(canvas, "the card should contain a vector canvas");
+    assert.ok(canvas.props.shapes.length > 15, "the canvas should contain a rich set of shapes");
+    assert.equal(canvas.props.h + 0, 96);
+    const badgeBefore = findUiNode(first, (node) => node.type === "badge" && String(node.props.text).startsWith("#"));
+    assert.equal(badgeBefore.props.text, "#0");
+
+    const pulse = findUiNode(first, (node) => node.type === "button" && node.props.key === "ui-demo-pulse");
+    assert.ok(pulse);
+    pulse.props.onPress();
+
+    const second = win.renderSlot("ui-demo");
+    const badgeAfter = findUiNode(second, (node) => node.type === "badge" && String(node.props.text).startsWith("#"));
+    assert.equal(badgeAfter.props.text, "#1");
+    assert.equal(second.type, "col");
+
+    const prompt = findUiNode(second, (node) => node.type === "button" && node.props.key === "ui-demo-prompt");
+    assert.ok(prompt);
+    prompt.props.onPress();
+    assert.equal(win.calls.composerSetText.length, 1);
+    assert.match(win.calls.composerSetText[0], /^Show all OpenCode experimental options/);
+});
+
 // ---------------------------------------------------------------------------------------
-// Terminal, Browser, Knobs and new session commands
+// Browser, Knobs and new session commands
 // ---------------------------------------------------------------------------------------
 
-test("Terminal.New and the browser contract receive the routed session id", async () => {
+test("the browser contract receives the routed session id", async () => {
     const env = createEnvironment();
     const win = env.addWindow();
-    env.clickMenubar("terminal", win);
     env.clickMenubar("browser", win);
     await settle();
-    assert.deepEqual(win.calls.terminalNew, ["ses_a"]);
     assert.deepEqual(win.calls.browserContractOpen, [{ sessionId: "ses_a", url: "https://google.com" }]);
     assert.deepEqual(win.calls.browserOpen, []);
     assert.deepEqual(win.calls.runAsync, []);
@@ -1035,7 +1197,6 @@ test("Browser null after the page changes still never synthesizes input or opens
     finish(null);
     await settle();
     assert.equal(win.calls.runAsync.length, 0);
-    assert.equal(win.calls.terminalNew.length, 0);
     assert.equal(win.calls.browserOpen.length, 1);
     assert.equal(win.calls.toasts.length, 1);
     assert.equal(win.calls.toasts[0].kind, "info");
@@ -1068,14 +1229,11 @@ test("Browser success, rejection, unavailable service and non-Windows refusal ar
     const unavailable = env.addWindow({
         route: { ...ROUTE_A, sessionId: "ses_c" },
         browserAvailable: false,
-        terminalAvailable: false,
         browserContractActive: false,
     });
     env.clickMenubar("browser", unavailable);
-    env.clickMenubar("terminal", unavailable);
     assert.equal(unavailable.calls.browserOpen.length, 0);
-    assert.equal(unavailable.calls.terminalNew.length, 0);
-    assert.equal(unavailable.calls.toasts.length, 2);
+    assert.equal(unavailable.calls.toasts.length, 1);
 
     const mac = env.addWindow({
         route: { ...ROUTE_A, sessionId: "ses_d" },

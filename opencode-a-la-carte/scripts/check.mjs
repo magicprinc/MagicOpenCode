@@ -125,11 +125,10 @@ export function checkProject() {
     // A short or missing description makes the plugin hard to identify in OpenCode's UI.
     if (!manifest.description || manifest.description.length < 10) throw new Error("plugin.toml description is missing or too short");
     // Capabilities are deliberately limited to these three documented features:
-    // "process" for the tuning-panel shortcut and external app launchers, "terminal" for the
-    // right-side Terminal panel, and "embeds" for the right-side Browser panel. Reject any
-    // accidental extra capability.
-    if (JSON.stringify(manifest.capabilities) !== JSON.stringify(["process", "terminal", "embeds"])) {
-        throw new Error("plugin.toml capabilities must be exactly [\"process\", \"terminal\", \"embeds\"]");
+    // "process" for external app launchers and "embeds" for the right-side Browser panel.
+    // Reject any accidental extra capability.
+    if (JSON.stringify(manifest.capabilities) !== JSON.stringify(["process", "embeds"])) {
+        throw new Error("plugin.toml capabilities must be exactly [\"process\", \"embeds\"]");
     }
 
     // Check the package metadata. The "./gui-experimental" export is how OpenCode
