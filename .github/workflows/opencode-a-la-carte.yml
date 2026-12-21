@@ -1,6 +1,7 @@
+---
 name: opencode-a-la-carte CI
 
-on:
+"on":
   push:
     branches: [main]
     paths:
@@ -12,7 +13,8 @@ on:
       - "opencode-a-la-carte/**"
       - ".github/workflows/opencode-a-la-carte.yml"
 
-# Read-only workflow: it never publishes packages, creates releases or commits changes.
+# Read-only workflow: it never publishes packages, creates releases or commits
+# changes.
 permissions:
   contents: read
 
@@ -26,12 +28,14 @@ jobs:
         working-directory: opencode-a-la-carte
     steps:
       - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        # actions/setup-node v7.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "26.15.1"
           cache: npm

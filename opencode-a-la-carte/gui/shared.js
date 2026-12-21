@@ -176,10 +176,16 @@ const UTILITY_LAUNCH_SCRIPT = [
     "if ([string]::IsNullOrWhiteSpace($dir) -or -not (Test-Path -LiteralPath $dir -PathType Container)) { throw 'The project folder does not exist' }",
     "$exe = $null",
     "if ($preset -eq 'idea' -or $preset -eq 'rebased') {",
+    // PATH comes first, so a user-installed launcher (including JetBrains Toolbox shell
+    // scripts exposing idea64.exe/idea.exe) wins over Start Menu shortcuts and fixed folders.
+    "$names = if ($preset -eq 'idea') { @('idea64.exe', 'idea.exe', 'idea.com') } else { @('rebased64.exe', 'rebased.exe', 'rebased.com') }",
+    "foreach ($name in $names) { $cmd = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) { $exe = $cmd.Source; break } }",
+    "if (-not $exe) {",
     "$shell = New-Object -ComObject WScript.Shell",
     "$roots = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))",
     "$filter = if ($preset -eq 'idea') { 'IntelliJ IDEA*.lnk' } else { 'Rebased*.lnk' }",
     "foreach ($lnk in @(Get-ChildItem -Path $roots -Recurse -Filter $filter -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) { $target = $shell.CreateShortcut($lnk.FullName).TargetPath; if ($target -and (Test-Path -LiteralPath $target -PathType Leaf)) { $exe = $target; break } }",
+    "}",
     "if (-not $exe -and $preset -eq 'idea') { $exe = Get-ChildItem -Path (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'JetBrains') -Directory -Filter 'IntelliJ IDEA*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'bin\\idea64.exe' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1 }",
     "if (-not $exe -and $preset -eq 'rebased') { $candidate = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'detachhead\\Rebased\\bin\\rebased64.exe'; if (Test-Path -LiteralPath $candidate -PathType Leaf) { $exe = $candidate } }",
     "if (-not $exe) { $name = if ($preset -eq 'idea') { 'IntelliJ IDEA' } else { 'Rebased' }; throw ($name + ' is not installed') }",

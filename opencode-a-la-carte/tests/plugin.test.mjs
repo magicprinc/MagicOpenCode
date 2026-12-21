@@ -21,7 +21,17 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+    copyFileSync,
+    existsSync,
+    linkSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import Module, { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,6 +133,20 @@ const DEFAULT_SERVERS = Object.freeze({
 // Let all already-started promise chains settle (no timers or host delays are involved).
 async function settle() {
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
+}
+
+// Windows can keep a just-finished fixture process's working directory locked for a moment.
+// Retry removing test-owned temp folders without hiding a persistent cleanup failure.
+async function removeDirectoriesWithRetry(directories) {
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+        try {
+            for (const directory of directories) rmSync(directory, { recursive: true, force: true });
+            return;
+        } catch (error) {
+            if (attempt === 59) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+    }
 }
 
 function createEnvironment(options = {}) {
@@ -1334,6 +1358,66 @@ test(
             assert.equal(realpathSync.native(recorded.cwd).toLowerCase(), realpathSync.native(root).toLowerCase());
         } finally {
             rmSync(root, { recursive: true, force: true });
+        }
+    },
+);
+
+test(
+    "the real PowerShell helper resolves idea64.exe and rebased64.exe from PATH before shortcuts",
+    { skip: process.platform !== "win32" ? "Windows-only PATH lookup integration test" : false },
+    async () => {
+        const root = mkdtempSync(join(tmpdir(), "alc-path-"));
+        const bin = join(root, "bin");
+        const project = join(root, "work");
+        const hookDir = mkdtempSync(join(tmpdir(), "alc-hook-"));
+        mkdirSync(bin);
+        mkdirSync(project);
+        try {
+            const hook = join(hookDir, "record.cjs");
+            writeFileSync(
+                hook,
+                "require('node:fs').writeFileSync(process.env.ALC_RECORD, JSON.stringify({ cwd: process.cwd() })); process.exit(0);\n",
+            );
+            // Rename hard links (or copies on another volume) of this Node binary to the names
+            // the helper searches for. NODE_OPTIONS loads the recorder before Node tries to run
+            // the folder as a script, so this stays a harmless executable fixture.
+            for (const name of ["idea64.exe", "rebased64.exe"]) {
+                const target = join(bin, name);
+                try {
+                    linkSync(process.execPath, target);
+                } catch {
+                    copyFileSync(process.execPath, target);
+                }
+            }
+            for (const preset of ["idea", "rebased"]) {
+                const out = join(root, `${preset}.json`);
+                const env = { ...process.env };
+                const originalPath = env.Path ?? env.PATH ?? "";
+                delete env.PATH;
+                delete env.Path;
+                env.Path = `${bin};${originalPath}`;
+                env.NODE_OPTIONS = `--require=${hook}`;
+                env.ALC_RECORD = out;
+                env.OPENCODE_A_LA_CARTE_DIR = project;
+                env.OPENCODE_A_LA_CARTE_PRESET = preset;
+                env.OPENCODE_A_LA_CARTE_COMMAND = "";
+                env.OPENCODE_A_LA_CARTE_ARGS = JSON.stringify([project]);
+                const result = spawnSync(
+                    "pwsh",
+                    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", UTILITY_LAUNCH_SCRIPT],
+                    { encoding: "utf8", timeout: 15000, env },
+                );
+                assert.equal(result.status, 0, result.stderr);
+                let recorded = null;
+                for (let i = 0; i < 200 && !recorded; i += 1) {
+                    if (existsSync(out)) recorded = JSON.parse(readFileSync(out, "utf8"));
+                    if (!recorded) await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+                assert.ok(recorded, `${preset} should start the PATH executable asynchronously`);
+                assert.equal(realpathSync.native(recorded.cwd).toLowerCase(), realpathSync.native(project).toLowerCase());
+            }
+        } finally {
+            await removeDirectoriesWithRetry([root, hookDir]);
         }
     },
 );
