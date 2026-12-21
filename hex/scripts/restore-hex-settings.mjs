@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Restore the Nuka-related Hex settings from config/hex/settings.template.json:
+// Restore the Nuka-related Hex settings from hex/settings.template.json:
 // the 124 global replacements, the active nuka-voice transformation, disabled
 // built-in voice prompt, dictation style/flags and the Right Shift / Ctrl+Num 1
 // hotkeys. Other personal Hex settings, API tokens and the chosen local ASR model
@@ -10,7 +10,7 @@
 // and reads the result back to verify replacements and transformations.
 //
 // Usage:
-//   node scripts/restore-hex-settings.mjs [--template <file>] [--settings-file <file>] [--hex-bin <hex.com>] [--dry-run]
+//   node hex/scripts/restore-hex-settings.mjs [--template <file>] [--settings-file <file>] [--hex-bin <hex.com>] [--dry-run]
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { copyFile, readFile } from "node:fs/promises";
@@ -19,7 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const NUKA_ROOT = resolve(SCRIPT_DIR, "..");
+const HEX_ROOT = resolve(SCRIPT_DIR, "..");
 export const SECRET_KEY_PATTERN = /(token|secret|password|passwd|api[_-]?key|authorization|bearer|cookie)/iu;
 export const REQUIRED_KEYS = Object.freeze([
   "dictation_processing.default_mode",
@@ -90,7 +90,7 @@ function parseArgs(argv) {
   const hexDir = appData ? join(appData, "hex") : join(homedir(), ".config", "hex");
   const defaultHexBin = appData && existsSync(join(appData, "hex", "bin", "hex.com")) ? join(appData, "hex", "bin", "hex.com") : "hex";
   const options = {
-    template: join(NUKA_ROOT, "config", "hex", "settings.template.json"),
+    template: join(HEX_ROOT, "settings.template.json"),
     settingsFile: join(hexDir, "settings.json"),
     hexBin: defaultHexBin,
     dryRun: false,
@@ -152,7 +152,7 @@ function readLiveMode(hexBin) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log("Usage: node scripts/restore-hex-settings.mjs [--template <file>] [--settings-file <file>] [--hex-bin <hex.com>] [--dry-run]");
+    console.log("Usage: node hex/scripts/restore-hex-settings.mjs [--template <file>] [--settings-file <file>] [--hex-bin <hex.com>] [--dry-run]");
     return;
   }
   const template = JSON.parse(await readFile(options.template, "utf8"));

@@ -9,7 +9,7 @@
 // verifies SHA-256 hashes of every copied module.
 //
 // Usage:
-//   node scripts/deploy-hex.mjs [--config-dir <dir>] [--node <node.exe>] [--dry-run]
+//   node hex/scripts/deploy-hex.mjs [--config-dir <dir>] [--node <node.exe>] [--dry-run]
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -18,7 +18,8 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const NUKA_ROOT = resolve(SCRIPT_DIR, "..");
+const HEX_ROOT = resolve(SCRIPT_DIR, "..");
+const REPO_ROOT = resolve(HEX_ROOT, "..");
 export const DEFAULT_NODE = "C:\\Program Files\\nodejs\\node.exe";
 
 /** @returns {string} Default Hex personal-config directory for the current user. */
@@ -83,8 +84,8 @@ function parseArgs(argv) {
 
 /** @param {string} configDir @param {string} node @param {boolean} dryRun */
 async function deploy(configDir, node, dryRun) {
-  const sourceLauncher = join(NUKA_ROOT, "app", "hex", "hex.config.js");
-  const sourceHelper = join(NUKA_ROOT, "app", "nuka");
+  const sourceLauncher = join(HEX_ROOT, "hex.config.js");
+  const sourceHelper = join(REPO_ROOT, "nuka", "app", "nuka");
   const targetLauncher = join(configDir, "hex.config.js");
   const targetHelper = join(configDir, "nuka");
   const helperEntry = join(targetHelper, "bridge.mjs");
@@ -118,14 +119,14 @@ async function deploy(configDir, node, dryRun) {
   }
   await writeFile(targetLauncher, launcherText, "utf8");
   console.log(`Deployed launcher and ${files.length} helper files; SHA-256 verified.`);
-  console.log("Next: restore Hex settings with scripts/restore-hex-settings.mjs, then run `hex commands check`.");
+  console.log("Next: restore Hex settings with hex/scripts/restore-hex-settings.mjs, then run `hex commands check`.");
   return { files: files.length, targetLauncher, targetHelper };
 }
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log("Usage: node scripts/deploy-hex.mjs [--config-dir <dir>] [--node <node.exe>] [--dry-run]");
+    console.log("Usage: node hex/scripts/deploy-hex.mjs [--config-dir <dir>] [--node <node.exe>] [--dry-run]");
     return;
   }
   await deploy(options.configDir, options.node, options.dryRun);

@@ -4,8 +4,8 @@
 // any failure keeps Hex's local text as the safe fallback.
 //
 // This file is also the launcher template: HELPER points at the current clone
-// of this repository so code lives in one place. scripts/deploy-hex.mjs rewrites
-// NODE and HELPER when installing a portable copy into ~/.config/hex/nuka.
+// of this repository so code lives in one place. hex/scripts/deploy-hex.mjs
+// rewrites NODE and HELPER when installing a portable copy into ~/.config/hex/nuka.
 import { defineHexConfig } from "@hex/commands";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";

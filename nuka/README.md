@@ -105,7 +105,7 @@ flowchart LR
     N --> O
 ```
 
-- **Hex** runs the QuickJS launcher in `app/hex/hex.config.js`, which starts Node with JSON on stdin (fixed executable and arguments, no shell, no dictated text in process arguments).
+- **Hex** runs the QuickJS launcher in [`../hex/hex.config.js`](../hex/hex.config.js), which starts Node with JSON on stdin (fixed executable and arguments, no shell, no dictated text in process arguments). See the [Hex integration README](../hex/README.md) for launcher, settings template and restore details.
 - **OpenCode** is never launched or restarted by Nuka. `opencode.mjs` discovers the already-running loopback service once per helper and shares one end-to-end deadline across discovery, optional `POST /api/websearch` calls, and a single `POST /api/experimental/generate/text`. No agent session or shell/file tool is created.
 - **Web-grounded commands.** `отвечай` normalizes the dictated question into a search query in local code, sends up to 5 bounded sources and the local date/weekday/time/timezone as JSON data to Sol High, and filters citations afterwards so only supplied source URLs remain; if search fails or finds nothing, the model answers from its own knowledge. `анекдот` runs two searches in parallel (a `site:anekdot.ru` query and a broad «анекдот …» query), filters results to a curated allowlist of popular Russian joke sites, deduplicates mirror pages by canonical source ID, strips link markup (Markdown inline/image/reference links with nested labels or relative destinations, HTML anchors/images, URL and email autolinks, bare URLs and email addresses) from candidate text and from both joke and thought replies, interleaves and bounds candidates, and asks Sol High for `{"kind":"joke"|"thought","text":"…"}`. A `joke` reply is accepted only when it matches candidate text verbatim (ignoring punctuation and case) with a meaningful length; the returned text is the matched source excerpt, never the model's Markdown wrapper or a link. Otherwise the command fails closed. A `thought` reply is accepted as the fallback after link stripping and a final link-markup guard. `что от меня хотят?` also receives the local date/weekday/time/timezone for relative deadlines.
 - **Budgets:** the Node helper gets 27 s, its parent `execFile` 29 s, and the Hex transform 30 s. Each web search is capped at 6 s and reserves up to 10 s of the remaining shared deadline for generation, so one stalled search cannot starve the other candidate or the fallback answer.
@@ -134,9 +134,8 @@ flowchart LR
 ## Repository layout
 
 ```text
+../hex/                       Hex-side launcher, settings template, deploy/restore scripts and tests
 app/
-  hex/
-    hex.config.js            Hex QuickJS launcher template
   nuka/
     bridge.mjs               stdin JSON → command → stdout JSON entrypoint
     routing/
@@ -157,16 +156,9 @@ app/
       inbox.mjs              Task JSON validation, kernel lease, unique anchor, INBOX append
 config/
   README.md                  Safe configuration assets overview
-  hex/
-    README.md                Hex settings explanation
-    settings.template.json   124 replacements, nuka-voice, hotkeys, style flags (no secrets)
   opencode/
     README.md                How to merge without losing personal OpenCode config
     opencode.template.json   DeepSeek reasoning variants + websearch selection
-scripts/
-  README.md                  Deployment and restore instructions
-  deploy-hex.mjs             Copy launcher/helper to Hex config, rewrite paths, verify hashes
-  restore-hex-settings.mjs   Back up settings, apply template, verify readback
 eval/
   README.md                  Synthetic-only prompt evaluation rules
   synthetic-cases.mjs        Observable invariants for the main commands
@@ -177,7 +169,7 @@ tests/
   argument-web.test.mjs      Clipboard, URL rules, SSRF, redirects, limits, worker, IP pinning
   joke.test.mjs              Joke queries, site allowlist, candidate bounds, search/fallback flow
   research.test.mjs          Answer query, source bounds, citation filtering and buffer flows
-  config.test.mjs            Settings/OpenCode templates, secret-key checks, deploy/restore dry-runs
+  config.test.mjs            OpenCode template and secret-key checks
   eval.test.mjs              Synthetic eval fixture integrity and offline runner checks
   prompt-injection.test.mjs  JSON prompt boundaries, no re-routing, citation/link guards, no secret leaks
 eslint.config.mjs            Dependency-free ESLint rules
@@ -222,23 +214,23 @@ For DeepSeek, the local OpenCode config should expose all four reasoning variant
    ```powershell
    pnpm add -g --save-exact --ignore-scripts turndown@7.2.5 linkedom@0.18.15 ipaddr.js@2.5.0
    ```
-2. Deploy the launcher and helper modules. Copy or let the script copy the Hex QuickJS launcher (`app/hex/hex.config.js`) and the `app/nuka/` helper tree into `%USERPROFILE%\.config\hex\`:
+2. Deploy the launcher and helper modules. From the repository root (`C:\opt\node\MagicOpenCode`), copy or let the script copy the Hex QuickJS launcher (`hex/hex.config.js`) and the `nuka/app/nuka/` helper tree into `%USERPROFILE%\.config\hex\`:
 
    ```powershell
-   node scripts/deploy-hex.mjs --dry-run   # preview paths and file count
-   node scripts/deploy-hex.mjs             # backup launcher, copy, rewrite NODE/HELPER, verify SHA-256
+   node hex/scripts/deploy-hex.mjs --dry-run   # preview paths and file count
+   node hex/scripts/deploy-hex.mjs             # backup launcher, copy, rewrite NODE/HELPER, verify SHA-256
    ```
 
-   The script rewrites `NODE` and `HELPER` for your machine. If you prefer to keep code only in this clone, point `HELPER` in `%USERPROFILE%\.config\hex\hex.config.js` at `app\nuka\bridge.mjs` inside the clone instead of copying the helper tree (this is what the checked-in launcher template does).
+   The script rewrites `NODE` and `HELPER` for your machine. If you prefer to keep code only in this clone, point `HELPER` in `%USERPROFILE%\.config\hex\hex.config.js` at `nuka\app\nuka\bridge.mjs` inside the clone instead of copying the helper tree (this is what the checked-in launcher template does).
 
 3. Restore Hex settings:
 
    ```powershell
-   node scripts/restore-hex-settings.mjs --dry-run   # validate the 124-rule template only
-   node scripts/restore-hex-settings.mjs             # backup settings.json, apply, verify readback
+   node hex/scripts/restore-hex-settings.mjs --dry-run   # validate the 124-rule template only
+   node hex/scripts/restore-hex-settings.mjs             # backup settings.json, apply, verify readback
    ```
 
-   The template in `config/hex/settings.template.json` enables `nuka-voice` for Global, disables `labs.voice_prompt`, keeps `Verbatim` + spoken formatting/symbols, sets Right Shift and Ctrl+NumPad 1, and restores the global replacements. It does not contain API keys or overwrite unrelated settings. See [config/hex/README.md](config/hex/README.md).
+   The template in `hex/settings.template.json` enables `nuka-voice` for Global, disables `labs.voice_prompt`, keeps `Verbatim` + spoken formatting/symbols, sets Right Shift and Ctrl+NumPad 1, and restores the global replacements. It does not contain API keys or overwrite unrelated settings. See the [Hex integration README](../hex/README.md).
 
 4. Merge OpenCode settings: merge `providers.deepseek` and `websearch` from [config/opencode/opencode.template.json](config/opencode/opencode.template.json) into `%USERPROFILE%\.config\opencode\opencode.json` (back it up first; keep your personal agents, plugins, permissions, MCP servers and credentials). Configure the OpenAI/Sol provider and a web-search provider key in OpenCode — credentials are never stored in this repository. See [config/opencode/README.md](config/opencode/README.md).
 
@@ -251,7 +243,7 @@ The default task file is `C:\DOC_APR\ya\PLAN\INBOX.md`; change `INBOX_PATH` in `
 
 ### Restoring from Git on a clean machine
 
-Everything needed to restore Nuka is either installed separately (Hex, OpenCode, Node.js, PowerShell 7, global pnpm packages), kept in this repository (`app/`, `config/`, `scripts/`), or supplied by you as local credentials/data. API keys, OAuth tokens, OpenCode MCP `Authorization` headers, Hex's generated `local-api.json` and the `INBOX.md` contents are intentionally not in Git.
+Everything needed to restore Nuka is either installed separately (Hex, OpenCode, Node.js, PowerShell 7, global pnpm packages), kept in this repository (`nuka/app/`, `nuka/config/`, `hex/`), or supplied by you as local credentials/data. API keys, OAuth tokens, OpenCode MCP `Authorization` headers, Hex's generated `local-api.json` and the `INBOX.md` contents are intentionally not in Git.
 
 ## Development
 
