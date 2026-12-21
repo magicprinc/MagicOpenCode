@@ -21,7 +21,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1329,8 +1329,9 @@ test(
             assert.ok(recorded, "the recorder process should have written record.json");
             const childArgs = Array.isArray(recorded.args) ? recorded.args : [recorded.args];
             assert.deepEqual(childArgs, ["--flag", root, "--text", weird]);
-            // Get-Location reports the same folder (PowerShell may normalize separators or case).
-            assert.equal(recorded.cwd.toLowerCase(), root.toLowerCase());
+            // Get-Location reports the same folder. Resolve both sides to their canonical long
+            // path: hosted Windows runners can hand Node an 8.3 short temp path (RUNNER~1).
+            assert.equal(realpathSync.native(recorded.cwd).toLowerCase(), realpathSync.native(root).toLowerCase());
         } finally {
             rmSync(root, { recursive: true, force: true });
         }
