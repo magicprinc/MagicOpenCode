@@ -3,7 +3,8 @@
 ## 1.0.0 — 2026-12-21
 
 - Initial public project under `MagicOpenCode/opencode-a-la-carte` (formerly local plugin `menu-extras`).
-- Moves 📋 Copy Project Path from Go to Edit before ⚙️ Settings; Go keeps Reveal Project Folder after utilities.
+- Moves 📋 Copy Project Path from Go to Edit before ⚙️ Settings; Go keeps Reveal Project Folder after utilities. The same action is also registered in OpenCode's Command Palette (`Ctrl+K`).
+- Adds Help → 📋 Copy Logs Path and 📂 Reveal OpenCode Logs using `App.LogsDir()`.
 - Removes success confirmation toasts for Copy Project Path, Reveal Project Folder, Copy Session ID and Reveal Session Folder; error toasts remain.
 - Default Windows Terminal menu label uses the widely supported `🖥️` emoji instead of `🪟` (which rendered as a missing-glyph box in OpenCode's Windows menu font).
 - Marks sessions visited in the current run in OpenCode's Sessions navigation sidebar via `Sessions.SetOwner`: the active session shows `[💡 d MMM HH:mm:ss]` with its activation time, a left session changes to `[◾ d MMM HH:mm:ss]` with the leave time, and untouched sessions have no badge. Display-only; never changes the saved session title or database, and adds no capability or menu item.

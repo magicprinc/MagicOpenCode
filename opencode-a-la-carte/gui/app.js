@@ -199,4 +199,20 @@ module.exports = plugin.defineApp((ctx) => {
         label: "📂 Reveal Project Folder",
         run: () => fire("reveal-project-folder"),
     });
+
+    // ---------------------------------------------------------------------------------
+    // Help menu: quick access to OpenCode's own logs folder for troubleshooting.
+    // ---------------------------------------------------------------------------------
+    ctx.AddMenubarItem({
+        menu: "help",
+        id: "copy-logs-path",
+        label: "📋 Copy Logs Path",
+        run: () => fire("copy-logs-path"),
+    });
+    ctx.AddMenubarItem({
+        menu: "help",
+        id: "reveal-logs-folder",
+        label: "📂 Reveal OpenCode Logs",
+        run: () => fire("reveal-logs-folder"),
+    });
 });

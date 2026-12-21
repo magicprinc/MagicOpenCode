@@ -262,6 +262,7 @@ function createEnvironment(options = {}) {
             browserContractOpen: [],
             composerSetText: [],
             composerFocus: 0,
+            registeredCommands: [],
             runAsync: [],
             sessionMenu: [],
             requests: [],
@@ -288,6 +289,7 @@ function createEnvironment(options = {}) {
             browserContractError: winOptions.browserContractError ?? null,
             composerActive: winOptions.composerActive ?? true,
             composerText: winOptions.composerText ?? "",
+            logsDir: Object.hasOwn(winOptions, "logsDir") ? winOptions.logsDir : "C:\\logs\\opencode",
             now: winOptions.now ?? new Date(2026, 11, 21, 18, 1, 5).getTime(),
             commandHandler: winOptions.commandHandler ?? (() => true),
             runResult: winOptions.runResult ?? { ok: true, code: 0, stdout: "", stderr: "", timedOut: false },
@@ -362,6 +364,7 @@ function createEnvironment(options = {}) {
                 RouteChanged: routeChanged,
                 PluginOptions: () => copy(state.pluginOptions),
                 HostWindowCount: () => state.hostWindowCount,
+                LogsDir: () => state.logsDir,
             },
             Sessions: {
                 Routed: () => copy(state.routed),
@@ -456,6 +459,9 @@ function createEnvironment(options = {}) {
             Disposing: disposing,
             AddMenuItem(spec) {
                 calls.sessionMenu.push(spec);
+            },
+            AddCommand(spec) {
+                calls.registeredCommands.push(spec);
             },
             GetService(name) {
                 if (state.denyServices.has(name)) {
@@ -643,6 +649,8 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
             ["go", "utility-2", "🔀 Rebased", null],
             ["go", "utility-3", "🖥️ Windows Terminal", null],
             ["go", "reveal-project-folder", "📂 Reveal Project Folder", null],
+            ["help", "copy-logs-path", "📋 Copy Logs Path", null],
+            ["help", "reveal-logs-folder", "📂 Reveal OpenCode Logs", null],
         ],
     );
     assert.equal(env.appItems.filter((item) => item.bind === "mod+alt+shift+k").length, 0);
@@ -660,7 +668,7 @@ test("app menu clicks publish a fresh epoch, increasing sequence and action with
     assert.equal(original.seq, 0);
     assert.deepEqual(
         published.map((value) => value.seq),
-        Array.from({ length: 20 }, (_, index) => index + 1),
+        Array.from({ length: 22 }, (_, index) => index + 1),
     );
     assert.ok(published.every((value) => value.epoch === env.appEpoch && Object.hasOwn(value, "target") === false));
     const utilityClicks = published.slice(15, 19);
@@ -1491,6 +1499,39 @@ test("a stale Go menu definition cannot launch a different utility that now occu
     assert.equal(changedWindow.calls.runAsync.length, 0);
     assert.equal(changedWindow.calls.toasts.length, 1);
     assert.match(changedWindow.calls.toasts[0].message, /no longer configured/);
+});
+
+test("Copy Project Path is registered in the command palette and copies silently", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "copy-project-path");
+    assert.ok(command, "copy-project-path command should be registered");
+    assert.equal(command.title, "Copy Project Path");
+    assert.equal(command.group, "Go");
+    command.run();
+    await settle();
+    assert.deepEqual(win.calls.copied, ["C:\\projects\\demo"]);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Help menu copies and reveals the OpenCode logs folder and reports missing paths", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ logsDir: "C:\\logs\\opencode" });
+    env.clickMenubar("copy-logs-path", win);
+    env.clickMenubar("reveal-logs-folder", win);
+    await settle();
+    assert.deepEqual(win.calls.copied, ["C:\\logs\\opencode"]);
+    assert.deepEqual(win.calls.revealed, ["C:\\logs\\opencode"]);
+    assert.deepEqual(win.calls.toasts, []);
+
+    const missing = env.addWindow({ logsDir: null });
+    env.clickMenubar("copy-logs-path", missing);
+    env.clickMenubar("reveal-logs-folder", missing);
+    await settle();
+    assert.deepEqual(missing.calls.copied, []);
+    assert.deepEqual(missing.calls.revealed, []);
+    assert.equal(missing.calls.toasts.length, 2);
+    assert.ok(missing.calls.toasts.every((toast) => toast.kind === "error" && /log folder/.test(toast.message)));
 });
 
 test("Copy Session ID copies exactly the clicked id and Reveal Session Folder uses that session's folder", () => {

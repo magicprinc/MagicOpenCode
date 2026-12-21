@@ -469,6 +469,31 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    // Help-menu log actions. App.LogsDir() returns OpenCode's current logs folder or null.
+    function logsDirectory() {
+        const directory = App.LogsDir();
+        if (typeof directory !== "string" || !directory.trim()) {
+            throw new Error("OpenCode log folder is not available");
+        }
+        return directory.trim();
+    }
+
+    function copyLogsPath() {
+        try {
+            System.CopyText(logsDirectory());
+        } catch (error) {
+            Toast.Error(PRODUCT, `Copy Logs Path: ${errorText(error)}`);
+        }
+    }
+
+    function revealLogsFolder() {
+        try {
+            System.Reveal(logsDirectory());
+        } catch (error) {
+            Toast.Error(PRODUCT, `Reveal OpenCode Logs: ${errorText(error)}`);
+        }
+    }
+
     // ---------------------------------------------------------------------------------
     // Terminal, Browser, Knobs and built-in commands
     // ---------------------------------------------------------------------------------
@@ -561,6 +586,17 @@ module.exports = plugin.defineWindow((ctx) => {
     // ---------------------------------------------------------------------------------
     // Contributions and action dispatch
     // ---------------------------------------------------------------------------------
+    // Also expose Copy Project Path in OpenCode's command palette.
+    ctx.AddCommand({
+        id: "copy-project-path",
+        title: "Copy Project Path",
+        description: "Copy the current project folder to the clipboard",
+        keywords: "copy project folder path clipboard go",
+        group: "Go",
+        order: 700,
+        run: () => copyProjectPath(),
+    });
+
     // Right-click menu entries for session rows. OpenCode calls `run` with the clicked session
     // id. The id-wide utilities are configured once and shared with the Go menu.
     ctx.AddMenuItem({
@@ -636,6 +672,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 break;
             case "reveal-project-folder":
                 revealProjectFolder();
+                break;
+            case "copy-logs-path":
+                copyLogsPath();
+                break;
+            case "reveal-logs-folder":
+                revealLogsFolder();
                 break;
             case "utility":
                 openProjectUtility(typeof value.utilityKey === "string" ? value.utilityKey : "");
