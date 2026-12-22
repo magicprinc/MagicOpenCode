@@ -1152,7 +1152,7 @@ test("macOS shows its system terminal and omits configured Windows utilities", (
     const mac = env.addWindow();
     assert.deepEqual(
         mac.calls.sessionMenu.map((item) => item.title),
-        ["Copy Session ID", "📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "🖥️ Terminal"],
+        ["📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "🆕 New Session Here", "🔍 Search Messages", "📋 Copy Session Title", "🖥️ Terminal"],
     );
 });
 
@@ -3229,13 +3229,15 @@ test("session-row utilities open the clicked session workspace, not the routed o
     const env = createEnvironment();
     const win = env.addWindow();
     const ids = win.calls.sessionMenu.map((item) => [item.id, item.title]);
-    assert.deepEqual(ids.slice(0, 4), [
-        ["copy-session-id", "Copy Session ID"],
+    assert.deepEqual(ids.slice(0, 6), [
         ["session-row-copy-project-path", "📋 Copy Project Path"],
         ["reveal-session-folder", "📂 Reveal Session Folder"],
         ["session-row-mark-session", "🔖 Mark Session"],
+        ["session-row-new-session", "🆕 New Session Here"],
+        ["session-row-search-messages", "🔍 Search Messages"],
+        ["session-row-copy-title", "📋 Copy Session Title"],
     ]);
-    assert.deepEqual(ids.slice(4).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🖥️ Windows Terminal"]);
+    assert.deepEqual(ids.slice(6).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🖥️ Windows Terminal"]);
     for (let index = 0; index < 4; index += 1) env.clickSessionRow(win, `utility-${index}`, "ses_other");
     await settle();
     assert.equal(win.calls.runAsync.length, 4);
@@ -3281,6 +3283,191 @@ test("session-row Copy Project Path copies the clicked session's canonical proje
     await settle();
     assert.deepEqual(win.calls.copied, ["D:\\canonical\\other"]);
     assert.deepEqual(win.calls.toasts, []);
+});
+
+test("session-row actions keep a stable order without duplicating OpenCode's native Copy Session ID", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    assert.deepEqual(win.calls.sessionMenu.map((item) => [item.id, item.order]), [
+        ["session-row-copy-project-path", 0],
+        ["reveal-session-folder", 10],
+        ["session-row-mark-session", 20],
+        ["session-row-new-session", 30],
+        ["session-row-search-messages", 40],
+        ["session-row-copy-title", 50],
+        ["utility-0", 70],
+        ["utility-1", 71],
+        ["utility-2", 72],
+        ["utility-3", 73],
+    ]);
+    assert.equal(win.calls.sessionMenu.some((item) => item.id === "copy-session-id" || item.title === "Copy Session ID"), false);
+    // The separate message menu's session copy stays: it acts on the clicked message's session.
+    const messageSessionCopy = win.calls.messageMenu.find((item) => item.id === "copy-message-session-id");
+    assert.equal(messageSessionCopy.title, "🧵 Copy Session ID");
+    assert.equal(messageSessionCopy.order, 20);
+});
+
+test("session-row New Session Here drafts in the clicked session folder on its server", async () => {
+    const remote = { ...SESSION_OTHER, id: "ses_remote", serverId: "ssh", directory: "/remote/work with space" };
+    const relative = { ...SESSION_OTHER, id: "ses_relative", directory: "relative\\folder" };
+    const empty = { ...SESSION_OTHER, id: "ses_empty", directory: "   " };
+    const env = createEnvironment({ sessions: [SESSION_A, SESSION_OTHER, remote, relative, empty] });
+    const win = env.addWindow();
+    env.clickSessionRow(win, "session-row-new-session", SESSION_OTHER.id);
+    await settle();
+    assert.deepEqual(win.calls.drafts, [{ serverKey: "local", directory: "D:\\projects\\O'Brien" }]);
+    assert.equal(win.state.route.sessionId, SESSION_A.id);
+
+    env.clickSessionRow(win, "session-row-new-session", remote.id);
+    await settle();
+    assert.deepEqual(win.calls.drafts.at(-1), { serverKey: "ssh", directory: "/remote/work with space" });
+
+    env.clickSessionRow(win, "session-row-new-session", relative.id);
+    await settle();
+    assert.equal(win.calls.drafts.length, 2);
+    assert.equal(win.calls.toasts.at(-1).message, "New Session Here: the folder path is not absolute");
+
+    env.clickSessionRow(win, "session-row-new-session", empty.id);
+    await settle();
+    assert.equal(win.calls.drafts.length, 2);
+    assert.equal(win.calls.toasts.at(-1).message, "New Session Here: this session has no workspace folder");
+
+    env.clickSessionRow(win, "session-row-new-session", "ses_missing");
+    await settle();
+    assert.equal(win.calls.drafts.length, 2);
+    assert.equal(win.calls.toasts.at(-1).message, "New Session Here: this session is not available on a connected server");
+});
+
+test("session-row New Session Here rejects an id shared by two connected servers", async () => {
+    const peer = { ...SESSION_OTHER, serverId: "ssh", directory: "/remote/other" };
+    const env = createEnvironment({ sessions: [SESSION_A, SESSION_OTHER, peer] });
+    const win = env.addWindow();
+    env.clickSessionRow(win, "session-row-new-session", SESSION_OTHER.id);
+    await settle();
+    assert.deepEqual(win.calls.drafts, []);
+    assert.equal(
+        win.calls.toasts.at(-1).message,
+        "New Session Here: this session id exists on more than one server; open it from its server to choose it",
+    );
+});
+
+test("session-row Copy Session Title copies the clicked title exactly and reports missing or ambiguous titles", () => {
+    const title = "  Fix \"quotes\" & тест  ";
+    const titled = { ...SESSION_OTHER, id: "ses_titled", title };
+    const untitled = { ...SESSION_OTHER, id: "ses_untitled", title: "   " };
+    const env = createEnvironment({ sessions: [SESSION_A, titled, untitled] });
+    const win = env.addWindow();
+    env.clickSessionRow(win, "session-row-copy-title", titled.id);
+    assert.deepEqual(win.calls.copied, [title]);
+    assert.deepEqual(win.calls.toasts, []);
+
+    env.clickSessionRow(win, "session-row-copy-title", untitled.id);
+    assert.deepEqual(win.calls.copied, [title]);
+    assert.equal(win.calls.toasts.at(-1).message, "Copy Session Title: this session has no title");
+
+    const duplicate = createEnvironment({
+        sessions: [SESSION_A, titled, { ...titled, serverId: "ssh", directory: "/remote/other" }],
+    });
+    const ambiguous = duplicate.addWindow();
+    duplicate.clickSessionRow(ambiguous, "session-row-copy-title", titled.id);
+    assert.deepEqual(ambiguous.calls.copied, []);
+    assert.match(ambiguous.calls.toasts.at(-1).message, /Copy Session Title: this session id exists on more than one server/);
+});
+
+test("session-row Search Messages searches the clicked session while the command searches the routed session", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const clickedTurn = {
+        id: "other1",
+        messageId: "other1",
+        role: "assistant",
+        text: "Clicked session answer",
+        timestamp: new Date(2026, 11, 21, 22, 43, 5).getTime(),
+        steps: 1,
+        completed: true,
+    };
+    const routedTurn = {
+        id: "routed1",
+        messageId: "routed1",
+        role: "assistant",
+        text: "Routed session answer",
+        timestamp: new Date(2026, 11, 21, 22, 44, 6).getTime(),
+        steps: 1,
+        completed: true,
+    };
+    win.setTurns([routedTurn], SESSION_A.id);
+    win.setTurns([clickedTurn], SESSION_OTHER.id);
+
+    env.clickSessionRow(win, "session-row-search-messages", SESSION_OTHER.id);
+    let dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(dialog.options[0].props.key, "message-search-result-other1");
+    dialog.options[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: SESSION_OTHER.id, messageId: "other1" }]);
+    assert.equal(win.state.openDialog, null);
+
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(dialog.options[0].props.key, "message-search-result-routed1");
+});
+
+test("session-row Search Messages rejects missing, ambiguous, or stale clicked sessions without searching or jumping", () => {
+    const peer = { ...SESSION_OTHER, serverId: "ssh", directory: "/remote/other" };
+    const env = createEnvironment({ sessions: [SESSION_A, SESSION_OTHER] });
+    const win = env.addWindow();
+
+    env.clickSessionRow(win, "session-row-search-messages", "   ");
+    assert.equal(win.state.openDialog, null);
+    assert.equal(win.calls.toasts.at(-1).message, "Search Messages: no session was selected");
+
+    env.clickSessionRow(win, "session-row-search-messages", "ses_missing");
+    assert.equal(win.state.openDialog, null);
+    assert.equal(win.calls.toasts.at(-1).message, "Search Messages: this session is not available on a connected server");
+
+    win.state.sessions.push(peer);
+    env.clickSessionRow(win, "session-row-search-messages", SESSION_OTHER.id);
+    assert.equal(win.state.openDialog, null);
+    assert.equal(
+        win.calls.toasts.at(-1).message,
+        "Search Messages: this session id exists on more than one server; open it from its server to choose it",
+    );
+    assert.equal(win.calls.timelineTurns.includes(SESSION_OTHER.id), false);
+
+    win.state.sessions.pop();
+    win.setTurns([
+        {
+            id: "other1",
+            messageId: "other1",
+            role: "assistant",
+            text: "Clicked session answer",
+            timestamp: new Date(2026, 11, 21, 22, 43, 5).getTime(),
+            steps: 1,
+            completed: true,
+        },
+    ], SESSION_OTHER.id);
+    env.clickSessionRow(win, "session-row-search-messages", SESSION_OTHER.id);
+    const dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+
+    // The dialog's target becomes ambiguous before the result is chosen.
+    win.state.sessions.push(peer);
+    dialog.options[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, []);
+    assert.equal(win.state.openDialog, "message-search");
+    assert.match(win.calls.toasts.at(-1).message, /Search Messages: this session id exists on more than one server/);
+
+    // Or the target disappears before the result is chosen.
+    win.state.sessions.pop();
+    win.state.sessions.splice(win.state.sessions.findIndex((session) => session.id === SESSION_OTHER.id), 1);
+    dialog.options[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, []);
+    assert.equal(win.state.openDialog, "message-search");
+    assert.equal(
+        win.calls.toasts.at(-1).message,
+        "Search Messages: this session is not available on a connected server",
+    );
 });
 
 test("system terminal uses the Go project or clicked workspace on macOS and Linux", async () => {
@@ -3436,7 +3623,7 @@ test("configured utilities feed Go and session menus, preserve args, and skip in
     const win = env.addWindow();
     assert.deepEqual(
         win.calls.sessionMenu.map((item) => item.title),
-        ["Copy Session ID", "📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "My Editor"],
+        ["📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "🆕 New Session Here", "🔍 Search Messages", "📋 Copy Session Title", "My Editor"],
     );
     assert.equal(win.calls.toasts.length, 1);
     assert.match(win.calls.toasts[0].message, /Utilities configuration: Utility "Broken"/);
@@ -3460,7 +3647,14 @@ test("removing every utility removes all Go and session-row utility items", () =
     const env = createEnvironment({ pluginOptions: { utilities: {} } });
     assert.equal(env.appItems.some((item) => item.id.startsWith("utility-")), false);
     const win = env.addWindow();
-    assert.deepEqual(win.calls.sessionMenu.map((item) => item.title), ["Copy Session ID", "📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session"]);
+    assert.deepEqual(win.calls.sessionMenu.map((item) => item.title), [
+        "📋 Copy Project Path",
+        "📂 Reveal Session Folder",
+        "🔖 Mark Session",
+        "🆕 New Session Here",
+        "🔍 Search Messages",
+        "📋 Copy Session Title",
+    ]);
 });
 
 test("a remote active-server configuration cannot choose a local executable for Go or session-row utilities", async () => {
@@ -3742,20 +3936,15 @@ test("Help menu copies and reveals the OpenCode logs folder and reports missing 
     assert.ok(missing.calls.toasts.every((toast) => toast.kind === "error" && /log folder/.test(toast.message)));
 });
 
-test("Copy Session ID copies exactly the clicked id and Reveal Session Folder uses that session's folder", () => {
+test("Reveal Session Folder uses the clicked session's folder and the row menu omits Copy Session ID", () => {
     const env = createEnvironment();
     const win = env.addWindow();
-    env.clickSessionRow(win, "copy-session-id", "ses_other");
+    assert.equal(win.calls.sessionMenu.some((item) => item.id === "copy-session-id" || item.title === "Copy Session ID"), false);
     env.clickSessionRow(win, "reveal-session-folder", "ses_other");
-    assert.deepEqual(win.calls.copied, ["ses_other"]);
     assert.deepEqual(win.calls.revealed, ["D:\\projects\\O'Brien"]);
+    assert.deepEqual(win.calls.copied, []);
     assert.deepEqual(win.calls.toasts, []);
-
-    env.clickSessionRow(win, "copy-session-id", "   ");
-    assert.equal(win.calls.toasts.length, 1);
-    assert.equal(win.calls.toasts[0].kind, "error");
 });
-
 // ---------------------------------------------------------------------------------------
 // Real PowerShell helper (Windows): folder and arguments stay data
 // ---------------------------------------------------------------------------------------

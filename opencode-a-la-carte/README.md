@@ -88,7 +88,7 @@ OpenCode Desktop's native Find (`Ctrl+F`) scans transcript message bodies, not p
 
 ### Searching messages and favorites
 
-The Command Palette action **Search Messages** (`mod+alt+shift+m`) opens a search dialog over the loaded assistant turns of the routed session. Every whitespace-separated term must match the turn's `#number`, local timestamp (including `HH:mm:ss`, such as `22:43`), plain-text summary or Message ID. Results are newest first (up to 100), show the time, summary, Message ID and favorite heart, and pressing one closes the dialog and jumps to that turn through `Timeline.ScrollToMessage(sessionId, messageId)`. It searches only turns currently loaded by Desktop, not the whole server history, and it is a separate plugin dialog rather than native Find.
+The Command Palette action **Search Messages** (`mod+alt+shift+m`) opens a search dialog over the loaded assistant turns of the routed session; the **🔍 Search Messages** session-row action uses the clicked session instead. Every whitespace-separated term must match the turn's `#number`, local timestamp (including `HH:mm:ss`, such as `22:43`), plain-text summary or Message ID. Results are newest first (up to 100), show the time, summary, Message ID and favorite heart, and pressing one closes the dialog and jumps to that turn through `Timeline.ScrollToMessage(sessionId, messageId)` (switching to the clicked session when it is not the routed one). It searches only turns currently loaded by Desktop, not the whole server history, and it is a separate plugin dialog rather than native Find.
 
 Favorites are stored in the plugin's `Store.Value("favoriteMessages", …)` keyed by session and message ID, so they persist across reloads and appear in both the footer and search results. Clearing OpenCode's plugin data removes them.
 
@@ -121,10 +121,12 @@ The public `session.row` menu hook adds these entries to session rows (sidebar, 
 
 | Item | What it does |
 |---|---|
-| Copy Session ID | Copies the clicked session's id |
 | 📋 Copy Project Path | Copies the clicked session's canonical project folder |
 | 📂 Reveal Session Folder | Shows the clicked session's workspace folder in the file manager |
 | 🔖 Mark Session | Opens the emoji picker for the clicked session, including unvisited sessions; the mark is keyed by session ID, so every row with that ID shows it |
+| 🆕 New Session Here | Opens a new session draft in the clicked session's workspace folder on its server (local or remote), without switching away first; requires a unique clicked session id across connected servers |
+| 🔍 Search Messages | Opens the message search dialog over the clicked session's loaded assistant turns; choosing a result switches to that session and scrolls to the turn |
+| 📋 Copy Session Title | Copies the clicked session's title exactly; a blank title or an id shared by two connected servers reports an error |
 | 🖥️ Terminal | Opens the clicked session's workspace folder in the system terminal on macOS or Linux |
 | configured utilities | Launches an external app in the clicked session's workspace folder; defaults to IntelliJ IDEA, Code (Visual Studio Code), Rebased and Windows Terminal |
 
@@ -203,7 +205,7 @@ Notes:
 ### Which folder is used?
 
 - **Edit → Copy Project Path and Go → utility / Reveal Project Folder:** the current project's folder. For a session, the plugin asks OpenCode for the project list (`GET /api/project`) and uses the canonical folder of the session's project. On Home or a draft page it uses the current folder shown by OpenCode. If there is no project folder, or it is on a remote server, the action shows an error and launches nothing.
-- **Session right-click → utility / Copy Project Path / Reveal Session Folder / Terminal:** the clicked session's workspace or project folder. OpenCode gives the row hook only a session id, so the plugin checks every connected server; if the same id exists on more than one server, folder actions refuse rather than choosing a session by mistake. **Mark Session** is different: it marks the shared ID, so every row with that ID receives the same display badge.
+- **Session right-click → New Session Here / Copy Session Title / Search Messages / utility / Copy Project Path / Reveal Session Folder / Terminal:** the clicked session's workspace or project folder. OpenCode gives the row hook only a session id, so the plugin checks every connected server; if the same id exists on more than one server, these actions refuse rather than choosing a session by mistake. **Search Messages** resolves the clicked session before opening and again before jumping, so a target that disappears or becomes ambiguous while the dialog is open shows an error toast and does not scroll. **Mark Session** is different: it marks the shared ID, so every row with that ID receives the same display badge. New Session Here validates local folders as absolute paths and remote folders only against empty/control-character paths. These actions do not require the clicked session to be the routed one. OpenCode's native **Copy** submenu already provides **Session ID**, **Session title** and **Project ID**, so the plugin's session-row menu omits a duplicate **Copy Session ID**; the separate message-menu action **🧵 Copy Session ID** remains.
 - Remote sessions and remote projects are never mapped to a local path.
 
 ## Installation

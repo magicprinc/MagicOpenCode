@@ -136,6 +136,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Composer = ctx.GetService("Composer");
     const Timeline = ctx.GetService("Timeline");
     const searchEditor = ctx.CreateEditor("");
+    let messageSearchSessionId = "";
     // Shared value published by the app half, plus a Changed notification.
     const menu = Contracts.Use(CONTRACT_ID);
 
@@ -379,7 +380,9 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function openMessageSearchResult(sessionId, messageId) {
         try {
-            if (!Timeline.ScrollToMessage(sessionId, messageId)) {
+            // Recheck the target on jump: the clicked row may have become ambiguous or disappeared.
+            const target = findClickedSession(sessionId);
+            if (!Timeline.ScrollToMessage(target.id, messageId)) {
                 throw new Error("message is not available in the loaded timeline");
             }
             ctx.GetService("Dialog").Close();
@@ -390,7 +393,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function renderMessageSearchDialog(view) {
         const session = Sessions.Routed();
-        const sessionId = session?.id || "";
+        const sessionId = messageSearchSessionId || session?.id || "";
         return view.Memo(
             "message-search-dialog",
             `${searchEditor.Version()}:${favoriteMessages.Version()}:${sessionId}`,
@@ -505,9 +508,19 @@ module.exports = plugin.defineWindow((ctx) => {
         );
     }
 
-    function openMessageSearch() {
+    function openMessageSearch(sessionId) {
         try {
-            if (!Sessions.Routed()) throw new Error("no active session");
+            // A session-row click passes the clicked id and must resolve it uniquely across
+            // connected servers; the Command Palette action passes no argument and uses the
+            // routed session.
+            let target;
+            if (arguments.length > 0) {
+                target = findClickedSession(sessionId).id;
+            } else {
+                target = Sessions.Routed()?.id || "";
+                if (!target) throw new Error("no active session");
+            }
+            messageSearchSessionId = target;
             searchEditor.SetText("");
             ctx.GetService("Dialog").Open(MESSAGE_SEARCH_DIALOG_ID);
         } catch (error) {
@@ -1350,6 +1363,31 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    function copySessionTitle(sessionId) {
+        try {
+            const session = findClickedSession(sessionId);
+            const title = typeof session.title === "string" ? session.title : "";
+            if (!title.trim()) throw new Error("this session has no title");
+            System.CopyText(title);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Copy Session Title: ${errorText(error)}`);
+        }
+    }
+
+    function newSessionInClickedFolder(sessionId) {
+        try {
+            const session = findClickedSession(sessionId);
+            const directory = draftFolder(
+                session.directory,
+                "this session has no workspace folder",
+                isLocalServer(session.serverId),
+            );
+            Layout.OpenDraft({ serverKey: session.serverId, directory });
+        } catch (error) {
+            Toast.Error(PRODUCT, `New Session Here: ${errorText(error)}`);
+        }
+    }
+
     function openSessionTerminal(sessionId) {
         try {
             return openSystemTerminal(clickedSessionFolder(sessionId));
@@ -2135,31 +2173,50 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     // Right-click menu entries for session rows. OpenCode calls `run` with the clicked session
-    // id. The id-wide utilities are configured once and shared with the Go menu.
-    ctx.AddMenuItem({
-        id: "copy-session-id",
-        menu: "session.row",
-        title: "Copy Session ID",
-        run: (sessionId) => copySessionId(sessionId),
-    });
+    // id. The id-wide utilities are configured once and shared with the Go menu. OpenCode's
+    // native Copy submenu already copies the session id, so this menu does not duplicate it.
     // Keep row menu ids distinct from the command ids above so every contribution has an unambiguous id.
     ctx.AddMenuItem({
         id: "session-row-copy-project-path",
         menu: "session.row",
         title: "📋 Copy Project Path",
+        order: 0,
         run: (sessionId) => withDirectory("Copy Project Path", clickedProjectDirectory(sessionId), (directory) => System.CopyText(directory)),
     });
     ctx.AddMenuItem({
         id: "reveal-session-folder",
         menu: "session.row",
         title: "📂 Reveal Session Folder",
+        order: 10,
         run: (sessionId) => revealSessionFolder(sessionId),
     });
     ctx.AddMenuItem({
         id: "session-row-mark-session",
         menu: "session.row",
         title: "🔖 Mark Session",
+        order: 20,
         run: (sessionId) => markClickedSession(sessionId),
+    });
+    ctx.AddMenuItem({
+        id: "session-row-new-session",
+        menu: "session.row",
+        title: "🆕 New Session Here",
+        order: 30,
+        run: (sessionId) => newSessionInClickedFolder(sessionId),
+    });
+    ctx.AddMenuItem({
+        id: "session-row-search-messages",
+        menu: "session.row",
+        title: "🔍 Search Messages",
+        order: 40,
+        run: (sessionId) => openMessageSearch(sessionId),
+    });
+    ctx.AddMenuItem({
+        id: "session-row-copy-title",
+        menu: "session.row",
+        title: "📋 Copy Session Title",
+        order: 50,
+        run: (sessionId) => copySessionTitle(sessionId),
     });
     ctx.AddMenuItem({
         id: "copy-message-id",
@@ -2187,6 +2244,7 @@ module.exports = plugin.defineWindow((ctx) => {
             id: `utility-${index}`,
             menu: "session.row",
             title: entry.label,
+            order: 70 + index,
             run: (sessionId) => openSessionUtility(entry, sessionId),
         });
     }
@@ -2195,6 +2253,7 @@ module.exports = plugin.defineWindow((ctx) => {
             id: "system-terminal",
             menu: "session.row",
             title: "🖥️ Terminal",
+            order: 60,
             run: (sessionId) => openSessionTerminal(sessionId),
         });
     }
