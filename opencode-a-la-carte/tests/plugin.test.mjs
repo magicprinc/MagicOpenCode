@@ -1634,7 +1634,7 @@ test("message footer shows a per-turn tinted band, centered summary, metadata, a
     const band = uiKey(footer, "message-footer-band");
     assert.equal(band.type, "box");
     assert.equal(band.props.fill, "avatar-green");
-    assert.equal(band.props.opacity, 0.07);
+    assert.equal(band.props.opacity, 0.05);
     assert.equal(band.props.pin.top, 0);
     assert.equal(band.props.pin.left, 0);
     assert.equal(band.props.pin.right, 0);
@@ -1728,7 +1728,7 @@ test("message footer tolerates missing turn data, Timeline failures, and absent 
     assert.equal(uiKey(footer, "message-status").props.help, "Status: in progress");
     assert.equal(uiKey(footer, "message-favorite-icon").content, "♡");
     assert.equal(uiKey(footer, "message-id").content, "msg_unknown");
-    assert.equal(uiKey(footer, "message-footer-band").props.opacity, 0.07);
+    assert.equal(uiKey(footer, "message-footer-band").props.opacity, 0.05);
     assert.match(footer.props.help, /Status: in progress/);
     assert.doesNotMatch(footer.props.help, /Model:|Tokens:|Cost:/);
     assert.equal(win.renderSlot("session.message.footer", { sessionId: "ses_a" }), null);

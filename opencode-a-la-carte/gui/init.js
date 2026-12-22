@@ -107,7 +107,7 @@ const MESSAGE_BAND_COLORS = Object.freeze([
     "accent",
     "status-info",
 ]);
-const MESSAGE_BAND_OPACITY = 0.07;
+const MESSAGE_BAND_OPACITY = 0.05;
 // Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
 const EXPERIMENTAL_OPTIONS_PROMPT =
     "Show all OpenCode experimental options in English as a table: option name, what it does, " +
