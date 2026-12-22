@@ -13,7 +13,7 @@ The UI is intentionally minimal: no configuration, no network, no filesystem acc
 
 ## What this is not (important)
 
-OpenCode 2.6.6's plugin API exposes `Timeline.Turns`, `Timeline.ActiveMessage`, `Timeline.ActiveMessageChanged`, `Timeline.ScrollToMessage` and `ui.canvas` with pointer events. It does **not** expose scroll offset, rendered row heights, viewport fraction, row classification, or a scrollbar replacement slot. The native scrollbar is drawn by Rune in Rust (`session-view/src/jump.rs`).
+OpenCode 2.6.6's plugin API exposes `Timeline.Turns`, `Timeline.ActiveMessage`, `Timeline.ActiveMessageChanged`, `Timeline.ScrollToMessage` and `ui.canvas` with pointer events. It does **not** expose scroll offset, rendered row heights, viewport fraction, row classification, or a scrollbar replacement slot. The native scrollbar is drawn by Rune (`session-view/src/jump.rs`).
 
 Therefore this MVP is a **turn-order outline**, not a pixel-accurate minimap or virtual scrollbar:
 - each slice is an **equal turn-order slice**, not proportional to rendered height;
@@ -22,7 +22,7 @@ Therefore this MVP is a **turn-order outline**, not a pixel-accurate minimap or 
 - **tool (teal) and error (red)** colors are reserved in the palette/model for future verified host marks, but are **not inferred** from `steps` or `completed` because those fields do not identify tools or failures;
 - only loaded/visible timeline turns are represented; unloaded history is not invented.
 
-A true minimap (colored verified rows, proportional viewport window, click/drag scrubbing, hidden native scrollbar) needs a native Rune/OpenCode change. The standalone Rust crate below is a small rehearsal of that geometry, not a sidecar loaded by this plugin.
+A true minimap (colored verified rows, proportional viewport window, click/drag scrubbing, hidden native scrollbar) needs a native Rune/OpenCode change; this plugin stays a JavaScript-side turn-order outline.
 
 ## Design references
 
@@ -68,32 +68,17 @@ plugin_MiniMap/
 │   └── plugin.test.mjs   # UI contract tests with mocked OpenCode APIs
 ├── config/opencode.example.json
 ├── scripts/check.mjs     # manifest/syntax check
-├── native/minimap-core/  # standalone Rust geometry exercise (not loaded by the plugin)
-├── rust-toolchain.toml   # pins Rust 1.100.1 for the exercise
 └── plugin.schema.json
 ```
 
 ## Development and verification
 
-Requirements: Node.js 20+ (tested with Node 26), and Rust 1.100.1 for the optional native exercise.
+Requirements: Node.js 20+ (tested with Node 26).
 
 ```powershell
 npm test
 npm run check
 ```
-
-Rust exercise (std-only, `#![forbid(unsafe_code)]`, no dependencies):
-
-```powershell
-cd native/minimap-core
-cargo fmt --all -- --check
-cargo check --locked -j 2
-cargo clippy --locked --all-targets -j 2 -- -D warnings
-cargo nextest run --locked --build-jobs 2 --test-threads 2
-cargo deny --locked check
-```
-
-The Rust crate models what a native Rune patch would need: equal turn-order slices, bounded aggregation (≤256), hit testing, active-anchor lookup, and synthetic viewport/thumb bounds and drag mapping. It is a standalone exercise and deliberately has no executable integration with the JS plugin.
 
 ## Native next step (not in this MVP)
 

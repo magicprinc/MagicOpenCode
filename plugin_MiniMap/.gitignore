@@ -1,4 +1,3 @@
-/native/minimap-core/target/
 /node_modules/
 /dist/
 *.tgz
