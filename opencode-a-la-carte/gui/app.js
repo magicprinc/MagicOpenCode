@@ -116,17 +116,23 @@ module.exports = plugin.defineApp((ctx) => {
     });
 
     // ---------------------------------------------------------------------------------
-    // View menu. Browser, Command Palette, Automations and Experimental Tuning Panel keep
-    // their original order. Open File and Review Changes expose session actions that
+    // View menu. Browse Google/DeepSeek, Command Palette, Automations and Experimental Tuning
+    // Panel keep their positions. Open File and Review Changes expose session actions that
     // otherwise live only in the side panel's + menu, command palette or shortcuts. The
     // tuning-panel item has no `bind`: OpenCode's own View → Developer Tools already owns
     // the Knobs shortcut, and a second accelerator would shadow it.
     // ---------------------------------------------------------------------------------
     ctx.AddMenubarItem({
         menu: "view",
-        id: "browser",
-        label: "🌐 Browser",
-        run: () => fire("browser"),
+        id: "browse-google",
+        label: "🌐 Browse Google",
+        run: () => fire("browse-google"),
+    });
+    ctx.AddMenubarItem({
+        menu: "view",
+        id: "browse-deepseek",
+        label: "🐋 Browse DeepSeek",
+        run: () => fire("browse-deepseek"),
     });
     ctx.AddMenubarItem({
         menu: "view",

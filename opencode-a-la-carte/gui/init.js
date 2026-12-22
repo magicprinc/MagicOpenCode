@@ -20,7 +20,7 @@
  *   contract "opencode-a-la-carte". Each window ignores old clicks and clicks in old epochs.
  * - The focused window runs the action after `task.defer`; unfocused windows do nothing.
  * - Actions call OpenCode services: Layout (Settings pages), Commands (built-in commands),
- *   Browser (opens https://google.com), Sessions/Server/Servers (sessions, project folders and
+ *   Browser (Browse Google/DeepSeek URLs), Sessions/Server/Servers (sessions, project folders and
  *   local-machine checks), System (clipboard and file manager), Composer (prompt insertion),
  *   Dialog (utility approval and Mark Session picker), Process (hidden helpers for Windows
  *   external utilities), and @opencode/ui (the titlebar session-status badge).
@@ -84,8 +84,11 @@ const MARK_DIALOG_ID = "mark-session";
 // The host SelectAsync list caps its scroll area at 220 points. This dialog owns its list height:
 // 640 points makes the whole card roughly twice as tall as that picker while staying under 900.
 const MARK_DIALOG_LIST_HEIGHT = 640;
-// The native browser's contract only accepts http(s) URLs; open a small, predictable page.
-const BROWSER_URL = "https://google.com";
+// The native browser's contract only accepts http(s) URLs; open explicit, predictable pages.
+const BROWSE_URLS = Object.freeze({
+    google: "https://google.com",
+    deepseek: "https://chat.deepseek.com",
+});
 // Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
 const EXPERIMENTAL_OPTIONS_PROMPT =
     "Show all OpenCode experimental options in English as a table: option name, what it does, " +
@@ -757,38 +760,38 @@ module.exports = plugin.defineWindow((ctx) => {
     // ---------------------------------------------------------------------------------
     // Browser, Knobs and built-in commands
     // ---------------------------------------------------------------------------------
-    // Open the browser page in the routed session's browser panel. The public BrowserContract is
+    // Open a URL in the routed session's browser panel. The public BrowserContract is
     // the third-party path and works even when the legacy Browser.OpenAsync call is suppressed
     // for an attached session. Its URL policy accepts http(s), not about:blank, so the plugin
-    // opens BROWSER_URL through it. If the contract is pending, fall back to Browser.OpenAsync;
+    // opens an explicit URL through it. If the contract is pending, fall back to Browser.OpenAsync;
     // no operating-system keys are synthesized when both paths are unavailable.
-    function openBrowser() {
+    function openBrowser(url, label) {
         const session = Sessions.Routed();
         if (!session) {
-            Toast.Error(PRODUCT, "Browser: no active session");
+            Toast.Error(PRODUCT, `${label}: no active session`);
             return;
         }
         try {
             const browserContract = Contracts.Use("browser");
             const browser = browserContract && typeof browserContract.Get === "function" ? browserContract.Get() : null;
             if (browser && typeof browser.open === "function") {
-                browser.open(session.id, BROWSER_URL);
+                browser.open(session.id, url);
                 return;
             }
             const Browser = ctx.GetService("Browser");
             if (!Browser.Available()) {
-                Toast.Error(PRODUCT, "Browser: not available in this window");
+                Toast.Error(PRODUCT, `${label}: not available in this window`);
                 return;
             }
-            Browser.OpenAsync({ url: BROWSER_URL, sessionId: session.id }).then(
+            Browser.OpenAsync({ url, sessionId: session.id }).then(
                 (tab) => {
                     if (tab) return;
-                    Toast.Info(PRODUCT, "Browser: use + → Browser in the side panel");
+                    Toast.Info(PRODUCT, `${label}: use + → Browser in the side panel`);
                 },
-                (error) => Toast.Error(PRODUCT, `Browser: ${errorText(error)}`),
+                (error) => Toast.Error(PRODUCT, `${label}: ${errorText(error)}`),
             );
         } catch (error) {
-            Toast.Error(PRODUCT, `Browser: ${errorText(error)}`);
+            Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
         }
     }
 
@@ -1241,14 +1244,24 @@ module.exports = plugin.defineWindow((ctx) => {
     });
     // Shortcuts use free mod+alt+shift combinations; OpenCode 2.6.6 reserves k/r/w in that family.
     ctx.AddCommand({
-        id: "open-browser",
-        title: "Open Browser",
-        description: "Open the browser in the current session",
-        keywords: "browser web internet view",
+        id: "browse-google",
+        title: "Browse Google",
+        description: "Open google.com in the current session browser",
+        keywords: "browser google web internet view",
         group: "View",
         order: 720,
         bind: "mod+alt+shift+b",
-        run: () => openBrowser(),
+        run: () => openBrowser(BROWSE_URLS.google, "Browse Google"),
+    });
+    ctx.AddCommand({
+        id: "browse-deepseek",
+        title: "Browse DeepSeek",
+        description: "Open chat.deepseek.com in the current session browser",
+        keywords: "browser deepseek chat web internet view",
+        group: "View",
+        order: 721,
+        bind: "mod+alt+shift+d",
+        run: () => openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek"),
     });
     ctx.AddCommand({
         id: "context-and-cost",
@@ -1385,8 +1398,11 @@ module.exports = plugin.defineWindow((ctx) => {
             case "experimental-settings":
                 Layout.OpenSettings("experimental");
                 break;
-            case "browser":
-                openBrowser();
+            case "browse-google":
+                openBrowser(BROWSE_URLS.google, "Browse Google");
+                break;
+            case "browse-deepseek":
+                openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek");
                 break;
             case "mark-session":
                 markCurrentSession();

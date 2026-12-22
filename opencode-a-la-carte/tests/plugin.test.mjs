@@ -823,7 +823,8 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
             ["edit", "find-session", "🔎 Find in Session", "mod+f"],
             ["edit", "search-sessions", "🔍 Search Sessions", "mod+shift+f"],
             ["edit", "experimental-settings", "🧪 Experimental Settings", null],
-            ["view", "browser", "🌐 Browser", null],
+            ["view", "browse-google", "🌐 Browse Google", null],
+            ["view", "browse-deepseek", "🐋 Browse DeepSeek", null],
             ["view", "command-palette", "⌨️ Command Palette", "mod+k"],
             ["view", "automations", "⏱️ Automations", null],
             ["view", "experimental-knobs", "🎛️ Experimental Tuning Panel", null],
@@ -914,7 +915,7 @@ test("lazy capability-gated service lookup keeps unrelated actions working when 
     env.clickMenubar("settings", win);
     assert.deepEqual(win.calls.settings, [[]]);
 
-    env.clickMenubar("browser", win);
+    env.clickMenubar("browse-google", win);
     env.clickMenubar("utility-0", win);
     await settle();
     assert.deepEqual(win.calls.deniedRequests, ["Browser", "Process"]);
@@ -1959,12 +1960,16 @@ test("late activity respects waiting, error, idle and missing routes before thei
 // Browser, Knobs and new session commands
 // ---------------------------------------------------------------------------------------
 
-test("the browser contract receives the routed session id", async () => {
+test("the browser contract receives the routed session id for Google and DeepSeek", async () => {
     const env = createEnvironment();
     const win = env.addWindow();
-    env.clickMenubar("browser", win);
+    env.clickMenubar("browse-google", win);
+    env.clickMenubar("browse-deepseek", win);
     await settle();
-    assert.deepEqual(win.calls.browserContractOpen, [{ sessionId: "ses_a", url: "https://google.com" }]);
+    assert.deepEqual(win.calls.browserContractOpen, [
+        { sessionId: "ses_a", url: "https://google.com" },
+        { sessionId: "ses_a", url: "https://chat.deepseek.com" },
+    ]);
     assert.deepEqual(win.calls.browserOpen, []);
     assert.deepEqual(win.calls.runAsync, []);
     assert.deepEqual(win.calls.toasts, []);
@@ -1973,7 +1978,7 @@ test("the browser contract receives the routed session id", async () => {
 test("a browser contract failure becomes one error toast and never falls through to synthesized keys", async () => {
     const env = createEnvironment();
     const win = env.addWindow({ browserContractError: new Error("browser.pane.unavailable") });
-    env.clickMenubar("browser", win);
+    env.clickMenubar("browse-google", win);
     await settle();
     assert.deepEqual(win.calls.browserContractOpen, [{ sessionId: "ses_a", url: "https://google.com" }]);
     assert.deepEqual(win.calls.browserOpen, []);
@@ -1986,7 +1991,7 @@ test("a browser contract failure becomes one error toast and never falls through
 test("pending browser contract falls back to Browser.OpenAsync for the same URL", async () => {
     const env = createEnvironment();
     const win = env.addWindow({ browserContractActive: false });
-    env.clickMenubar("browser", win);
+    env.clickMenubar("browse-google", win);
     await settle();
     assert.deepEqual(win.calls.browserContractOpen, []);
     assert.deepEqual(win.calls.browserOpen, [{ url: "https://google.com", sessionId: "ses_a" }]);
@@ -1997,7 +2002,7 @@ test("pending browser contract falls back to Browser.OpenAsync for the same URL"
 test("Browser null respects the host refusal: no simulated keys and an honest native + menu hint", async () => {
     const env = createEnvironment();
     const win = env.addWindow({ browserContractActive: false, browserResult: null });
-    env.clickMenubar("browser", win);
+    env.clickMenubar("browse-google", win);
     await settle();
     assert.deepEqual(win.calls.browserOpen, [{ url: "https://google.com", sessionId: "ses_a" }]);
     assert.equal(win.calls.runAsync.length, 0);
@@ -2013,7 +2018,7 @@ test("Browser null after the page changes still never synthesizes input or opens
         finish = resolve;
     });
     const win = env.addWindow({ browserContractActive: false, browserOpenImpl: () => pending });
-    env.clickMenubar("browser", win);
+    env.clickMenubar("browse-google", win);
     win.state.routed = copy(SESSION_OTHER);
     win.setRoute(ROUTE_B);
     finish(null);
@@ -2028,7 +2033,7 @@ test("Browser null after the page changes still never synthesizes input or opens
 test("Browser null with several OpenCode windows gives the same native + menu hint and no process", async () => {
     const env = createEnvironment();
     const win = env.addWindow({ browserContractActive: false, browserResult: null, hostWindowCount: 2 });
-    env.clickMenubar("browser", win);
+    env.clickMenubar("browse-google", win);
     await settle();
     assert.equal(win.calls.runAsync.length, 0);
     assert.equal(win.calls.toasts.length, 1);
@@ -2042,7 +2047,7 @@ test("Browser success, rejection, unavailable service and non-Windows refusal ar
         browserContractActive: false,
         browserOpenImpl: () => Promise.reject(new Error("engine refused")),
     });
-    env.clickMenubar("browser", rejected);
+    env.clickMenubar("browse-google", rejected);
     await settle();
     assert.equal(rejected.calls.runAsync.length, 0);
     assert.equal(rejected.calls.toasts.length, 1);
@@ -2053,7 +2058,7 @@ test("Browser success, rejection, unavailable service and non-Windows refusal ar
         browserAvailable: false,
         browserContractActive: false,
     });
-    env.clickMenubar("browser", unavailable);
+    env.clickMenubar("browse-google", unavailable);
     assert.equal(unavailable.calls.browserOpen.length, 0);
     assert.equal(unavailable.calls.toasts.length, 1);
 
@@ -2063,7 +2068,7 @@ test("Browser success, rejection, unavailable service and non-Windows refusal ar
         browserContractActive: false,
         browserResult: null,
     });
-    env.clickMenubar("browser", mac);
+    env.clickMenubar("browse-google", mac);
     await settle();
     assert.equal(mac.calls.runAsync.length, 0);
     assert.match(mac.calls.toasts[0].message, /\+ → Browser/);
@@ -2592,7 +2597,8 @@ test("remaining plugin actions are registered in the command palette with unique
         [
             ["copy-project-path", "Copy Project Path", "Go", null],
             ["mark-session", "Mark Session", "Session", null],
-            ["open-browser", "Open Browser", "View", "mod+alt+shift+b"],
+            ["browse-google", "Browse Google", "View", "mod+alt+shift+b"],
+            ["browse-deepseek", "Browse DeepSeek", "View", "mod+alt+shift+d"],
             ["context-and-cost", "Context & Cost", "View", "mod+alt+shift+c"],
             ["explain-experimental-options", "Explain Experimental Options", "View", "mod+alt+shift+e"],
             ["reveal-project-folder", "Reveal Project Folder", "Go", "mod+alt+shift+p"],
@@ -2604,9 +2610,13 @@ test("remaining plugin actions are registered in the command palette with unique
     assert.equal(new Set(binds).size, binds.length);
     const command = (id) => win.calls.registeredCommands.find((entry) => entry.id === id);
 
-    command("open-browser").run();
+    command("browse-google").run();
+    command("browse-deepseek").run();
     await settle();
-    assert.deepEqual(win.calls.browserContractOpen, [{ sessionId: "ses_a", url: "https://google.com" }]);
+    assert.deepEqual(win.calls.browserContractOpen, [
+        { sessionId: "ses_a", url: "https://google.com" },
+        { sessionId: "ses_a", url: "https://chat.deepseek.com" },
+    ]);
     command("context-and-cost").run();
     assert.deepEqual(win.calls.panels, ["context:main"]);
     command("explain-experimental-options").run();
