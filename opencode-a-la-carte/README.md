@@ -69,7 +69,15 @@ Waiting-question and waiting-permission pause the quiet timer but preserve obser
 
 ### Timeline message menu
 
-The public `session.message` hook adds one item to a timeline message's action/context menu: **Copy Message ID** copies the message id silently. Native **Copy message** already copies the message's plain text, so a separate Copy Message Text item is not needed. Errors (no message id) use an error toast.
+The public `session.message` hook adds these items to a timeline message's action/context menu:
+
+| Item | What it does |
+|---|---|
+| Copy Message ID | Copies the clicked message's id silently |
+| Copy Session ID | Copies the message's session id silently |
+| Insert Message Text into Composer | Inserts the message's plain text into the active composer at the caret and focuses it |
+
+Native **Copy message** already copies the message's plain text, so a separate Copy Message Text item is not needed. Errors such as a missing id, empty message text, or no active composer use an error toast.
 
 ### Session right-click menu
 
@@ -232,7 +240,7 @@ No `network`, `workspace-write`, `server-write`, `secrets`, `clipboard-read`, `w
 ## How it works
 
 - `gui/app.js` (`plugin.defineApp`) runs once per process. It registers the Edit/View/Go/Help menu items, reads the `utilities` options for the Go launchers, and publishes `{ epoch, seq, action, utilityKey? }` through `Contracts.Provide("opencode-a-la-carte", …)`. `epoch` changes on reload; `seq` increases per click; `utilityKey` is the complete normalized definition fingerprint for configured utilities.
-- `gui/init.js` (`plugin.defineWindow`) runs once per window. It tracks `ctx.FocusChanged`, starting with focus unknown, and on a newer contract value schedules one `task.defer` check. When both are pending, OpenCode sorts the contract change before the focus signal; the deferred check normally sees the updated focus value, though later-batch delivery remains the documented limitation above. Only the focused window proceeds; an in-memory shared claim ensures the click runs at most once. With multiple windows, unknown focus never acts. It syncs the visited-session badges and emoji marks on startup and through `App.RouteChanged`, opens the Mark Session picker through `Dialog.SelectAsync`, registers Command Palette entries for **Copy Project Path** and **Mark Session**, registers the permanent titlebar session-status badge through `@opencode/ui`, dispatches menu actions to `Layout`, `Commands`, `Sessions`, `Composer`, `Server`/`Servers`, `System`, `App.LogsDir`, lazily looked-up `Process` or `Browser`, and registers the `session.row` and `session.message` items. User-facing errors go through `Toast`. Configured utilities are confirmed through `Dialog.ConfirmAsync` and remembered in local `Store.Value`; the active-server locality check is repeated when the dialog resolves.
+- `gui/init.js` (`plugin.defineWindow`) runs once per window. It tracks `ctx.FocusChanged`, starting with focus unknown, and on a newer contract value schedules one `task.defer` check. When both are pending, OpenCode sorts the contract change before the focus signal; the deferred check normally sees the updated focus value, though later-batch delivery remains the documented limitation above. Only the focused window proceeds; an in-memory shared claim ensures the click runs at most once. With multiple windows, unknown focus never acts. It syncs the visited-session badges and emoji marks on startup and through `App.RouteChanged`, opens the Mark Session picker through its `AddDialog` modal, registers Command Palette entries for **Copy Project Path** and **Mark Session**, registers the permanent titlebar session-status badge through `@opencode/ui`, dispatches menu actions to `Layout`, `Commands`, `Sessions`, `Composer`, `Server`/`Servers`, `System`, `App.LogsDir`, lazily looked-up `Process` or `Browser`, and registers the `session.row` and `session.message` items. User-facing errors go through `Toast`. Configured utilities are confirmed through `Dialog.ConfirmAsync` and remembered in local `Store.Value`; the active-server locality check is repeated when the dialog resolves.
 - `gui/shared.js` is host-independent: it validates the `utilities` option, expands `{folder}` arguments, and holds the fixed PowerShell launcher text. No user data is inserted into that text.
 
 Both plugin halves and the shared helper are plain CommonJS JavaScript loaded directly by OpenCode Desktop's Psychoscript runtime; there is no build step at runtime and no native code.

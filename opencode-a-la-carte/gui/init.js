@@ -703,6 +703,23 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    // Timeline message menu actions use the context's session id and plain text body.
+    function copyMessageSessionId(_messageId, context) {
+        copySessionId(context && context.sessionId);
+    }
+
+    function insertMessageText(_messageId, context) {
+        try {
+            const text = context && typeof context.text === "string" ? context.text : "";
+            if (!text.trim()) throw new Error("the message has no text");
+            if (!Composer.Active()) throw new Error("no active composer");
+            Composer.InsertText(text);
+            Composer.Focus();
+        } catch (error) {
+            Toast.Error(PRODUCT, `Insert Message Text into Composer: ${errorText(error)}`);
+        }
+    }
+
     // Reveal the clicked session's workspace folder in the system file manager.
     function revealSessionFolder(sessionId) {
         try {
@@ -1243,6 +1260,20 @@ module.exports = plugin.defineWindow((ctx) => {
         menu: "session.message",
         title: "Copy Message ID",
         run: (messageId, context) => copyMessageId(messageId, context),
+    });
+    ctx.AddMenuItem({
+        id: "copy-message-session-id",
+        menu: "session.message",
+        title: "Copy Session ID",
+        order: 10,
+        run: (messageId, context) => copyMessageSessionId(messageId, context),
+    });
+    ctx.AddMenuItem({
+        id: "insert-message-text",
+        menu: "session.message",
+        title: "Insert Message Text into Composer",
+        order: 20,
+        run: (messageId, context) => insertMessageText(messageId, context),
     });
     for (let index = 0; index < utilities.length; index += 1) {
         const entry = utilities[index];

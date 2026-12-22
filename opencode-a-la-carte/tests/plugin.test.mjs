@@ -2600,6 +2600,39 @@ test("Copy Message ID copies the clicked id or context id silently and reports a
     assert.match(win.calls.toasts[0].message, /no message was selected/);
 });
 
+test("Timeline message menu copies the session id and inserts message text", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ composerText: "Draft: " });
+    assert.deepEqual(win.calls.messageMenu.map((entry) => [entry.id, entry.title, entry.order]), [
+        ["copy-message-id", "Copy Message ID", undefined],
+        ["copy-message-session-id", "Copy Session ID", 10],
+        ["insert-message-text", "Insert Message Text into Composer", 20],
+    ]);
+    assert.equal(win.calls.messageMenu.filter((entry) => entry.title === "Copy Message ID").length, 1);
+    assert.equal(win.calls.messageMenu.some((entry) => /Project Path/.test(entry.title)), false);
+    const context = { sessionId: SESSION_A.id, messageId: "msg_1", role: "assistant", text: "  line1\nline2  " };
+    const item = (id) => win.calls.messageMenu.find((entry) => entry.id === id);
+
+    item("copy-message-session-id").run("msg_1", context);
+    item("insert-message-text").run("msg_1", context);
+    assert.deepEqual(win.calls.copied, ["ses_a"]);
+    assert.equal(win.state.composerText, "Draft:   line1\nline2  ");
+    assert.equal(win.calls.composerFocus, 1);
+    assert.deepEqual(win.calls.toasts, []);
+
+    item("copy-message-session-id").run("msg_1", {});
+    item("insert-message-text").run("msg_1", { sessionId: SESSION_A.id, text: "   " });
+    assert.equal(win.calls.toasts.length, 2);
+    const toastMessages = win.calls.toasts.map((toast) => toast.message);
+    assert.ok(toastMessages.some((message) => /Copy Session ID: no session was selected/.test(message)));
+    assert.ok(toastMessages.some((message) => /Insert Message Text into Composer: the message has no text/.test(message)));
+
+    const noComposer = env.addWindow({ composerActive: false });
+    noComposer.calls.messageMenu.find((entry) => entry.id === "insert-message-text").run("msg_1", context);
+    assert.equal(noComposer.calls.toasts.length, 1);
+    assert.match(noComposer.calls.toasts[0].message, /Insert Message Text into Composer: no active composer/);
+});
+
 test("Help menu copies and reveals the OpenCode logs folder and reports missing paths", async () => {
     const env = createEnvironment();
     const win = env.addWindow({ logsDir: "C:\\logs\\opencode" });
