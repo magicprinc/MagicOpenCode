@@ -864,6 +864,7 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
             ["edit", "experimental-settings", "🧪 Experimental Settings", null],
             ["view", "browse-google", "🌐 Browse Google", null],
             ["view", "browse-deepseek", "🐋 Browse DeepSeek", null],
+            ["view", "browse-opencode", "🌐 Browse OpenCode", null],
             ["view", "command-palette", "⌨️ Command Palette", "mod+k"],
             ["view", "automations", "⏱️ Automations", null],
             ["view", "experimental-knobs", "🎛️ Experimental Tuning Panel", null],
@@ -1999,15 +2000,17 @@ test("late activity respects waiting, error, idle and missing routes before thei
 // Browser, Knobs and new session commands
 // ---------------------------------------------------------------------------------------
 
-test("the browser contract receives the routed session id for Google and DeepSeek", async () => {
+test("the browser contract receives the routed session id for Google, DeepSeek and OpenCode", async () => {
     const env = createEnvironment();
     const win = env.addWindow();
     env.clickMenubar("browse-google", win);
     env.clickMenubar("browse-deepseek", win);
+    env.clickMenubar("browse-opencode", win);
     await settle();
     assert.deepEqual(win.calls.browserContractOpen, [
         { sessionId: "ses_a", url: "https://google.com" },
         { sessionId: "ses_a", url: "https://chat.deepseek.com" },
+        { sessionId: "ses_a", url: "https://app.opencode.ai/" },
     ]);
     assert.deepEqual(win.calls.browserOpen, []);
     assert.deepEqual(win.calls.runAsync, []);
@@ -2666,6 +2669,7 @@ test("remaining plugin actions are registered in the command palette with unique
             ["mark-session", "Mark Session", "Session", null],
             ["browse-google", "Browse Google", "View", "mod+alt+shift+b"],
             ["browse-deepseek", "Browse DeepSeek", "View", "mod+alt+shift+d"],
+            ["browse-opencode", "Browse OpenCode", "View", "mod+alt+shift+h"],
             ["context-and-cost", "Context & Cost", "View", "mod+alt+shift+c"],
             ["explain-experimental-options", "Explain Experimental Options", "View", "mod+alt+shift+e"],
             ["reveal-project-folder", "Reveal Project Folder", "Go", "mod+alt+shift+p"],
@@ -2679,10 +2683,12 @@ test("remaining plugin actions are registered in the command palette with unique
 
     command("browse-google").run();
     command("browse-deepseek").run();
+    command("browse-opencode").run();
     await settle();
     assert.deepEqual(win.calls.browserContractOpen, [
         { sessionId: "ses_a", url: "https://google.com" },
         { sessionId: "ses_a", url: "https://chat.deepseek.com" },
+        { sessionId: "ses_a", url: "https://app.opencode.ai/" },
     ]);
     command("context-and-cost").run();
     assert.deepEqual(win.calls.panels, ["context:main"]);

@@ -88,6 +88,7 @@ const MARK_DIALOG_LIST_HEIGHT = 640;
 const BROWSE_URLS = Object.freeze({
     google: "https://google.com",
     deepseek: "https://chat.deepseek.com",
+    opencode: "https://app.opencode.ai/",
 });
 // Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
 const EXPERIMENTAL_OPTIONS_PROMPT =
@@ -1274,6 +1275,16 @@ module.exports = plugin.defineWindow((ctx) => {
         run: () => openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek"),
     });
     ctx.AddCommand({
+        id: "browse-opencode",
+        title: "Browse OpenCode",
+        description: "Open the OpenCode web app in the current session browser",
+        keywords: "browser opencode web app internet view",
+        group: "View",
+        order: 722,
+        bind: "mod+alt+shift+h",
+        run: () => openBrowser(BROWSE_URLS.opencode, "Browse OpenCode"),
+    });
+    ctx.AddCommand({
         id: "context-and-cost",
         title: "Context & Cost",
         description: "Open the Context panel for the current session",
@@ -1413,6 +1424,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 break;
             case "browse-deepseek":
                 openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek");
+                break;
+            case "browse-opencode":
+                openBrowser(BROWSE_URLS.opencode, "Browse OpenCode");
                 break;
             case "mark-session":
                 markCurrentSession();

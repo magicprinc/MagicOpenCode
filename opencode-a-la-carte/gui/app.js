@@ -136,6 +136,12 @@ module.exports = plugin.defineApp((ctx) => {
     });
     ctx.AddMenubarItem({
         menu: "view",
+        id: "browse-opencode",
+        label: "🌐 Browse OpenCode",
+        run: () => fire("browse-opencode"),
+    });
+    ctx.AddMenubarItem({
+        menu: "view",
         id: "command-palette",
         label: "⌨️ Command Palette",
         bind: "mod+k",
