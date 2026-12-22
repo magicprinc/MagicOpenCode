@@ -73,9 +73,9 @@ The public `session.message` hook adds these items to a timeline message's actio
 
 | Item | What it does |
 |---|---|
-| Copy Message ID | Copies the clicked message's id silently |
-| Copy Session ID | Copies the message's session id silently |
-| Insert Message Text into Composer | Inserts the message's plain text into the active composer at the caret and focuses it |
+| 💬 Copy Message ID | Copies the clicked message's id silently |
+| ✍️ Insert Message Text into Composer | Inserts the message's plain text into the active composer at the caret and focuses it |
+| 🧵 Copy Session ID | Copies the message's session id silently |
 
 Native **Copy message** already copies the message's plain text, so a separate Copy Message Text item is not needed. Errors such as a missing id, empty message text, or no active composer use an error toast.
 

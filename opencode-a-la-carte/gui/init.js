@@ -1258,22 +1258,22 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddMenuItem({
         id: "copy-message-id",
         menu: "session.message",
-        title: "Copy Message ID",
+        title: "💬 Copy Message ID",
         run: (messageId, context) => copyMessageId(messageId, context),
-    });
-    ctx.AddMenuItem({
-        id: "copy-message-session-id",
-        menu: "session.message",
-        title: "Copy Session ID",
-        order: 10,
-        run: (messageId, context) => copyMessageSessionId(messageId, context),
     });
     ctx.AddMenuItem({
         id: "insert-message-text",
         menu: "session.message",
-        title: "Insert Message Text into Composer",
-        order: 20,
+        title: "✍️ Insert Message Text into Composer",
+        order: 10,
         run: (messageId, context) => insertMessageText(messageId, context),
+    });
+    ctx.AddMenuItem({
+        id: "copy-message-session-id",
+        menu: "session.message",
+        title: "🧵 Copy Session ID",
+        order: 20,
+        run: (messageId, context) => copyMessageSessionId(messageId, context),
     });
     for (let index = 0; index < utilities.length; index += 1) {
         const entry = utilities[index];

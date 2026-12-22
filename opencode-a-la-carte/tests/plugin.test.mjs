@@ -2587,7 +2587,7 @@ test("Copy Message ID copies the clicked id or context id silently and reports a
     const item = win.calls.messageMenu.find((entry) => entry.id === "copy-message-id");
     assert.ok(item, "copy-message-id item should be registered in session.message");
     assert.equal(item.menu, "session.message");
-    assert.equal(item.title, "Copy Message ID");
+    assert.equal(item.title, "💬 Copy Message ID");
 
     item.run("msg_1", { sessionId: "ses_a", messageId: "msg_1", role: "assistant", text: "hello" });
     item.run("", { sessionId: "ses_a", messageId: " msg_2 ", role: "user", text: "hi" });
@@ -2604,11 +2604,11 @@ test("Timeline message menu copies the session id and inserts message text", asy
     const env = createEnvironment();
     const win = env.addWindow({ composerText: "Draft: " });
     assert.deepEqual(win.calls.messageMenu.map((entry) => [entry.id, entry.title, entry.order]), [
-        ["copy-message-id", "Copy Message ID", undefined],
-        ["copy-message-session-id", "Copy Session ID", 10],
-        ["insert-message-text", "Insert Message Text into Composer", 20],
+        ["copy-message-id", "💬 Copy Message ID", undefined],
+        ["insert-message-text", "✍️ Insert Message Text into Composer", 10],
+        ["copy-message-session-id", "🧵 Copy Session ID", 20],
     ]);
-    assert.equal(win.calls.messageMenu.filter((entry) => entry.title === "Copy Message ID").length, 1);
+    assert.equal(win.calls.messageMenu.filter((entry) => entry.title.endsWith("Copy Message ID")).length, 1);
     assert.equal(win.calls.messageMenu.some((entry) => /Project Path/.test(entry.title)), false);
     const context = { sessionId: SESSION_A.id, messageId: "msg_1", role: "assistant", text: "  line1\nline2  " };
     const item = (id) => win.calls.messageMenu.find((entry) => entry.id === id);
