@@ -1152,7 +1152,7 @@ test("macOS shows its system terminal and omits configured Windows utilities", (
     const mac = env.addWindow();
     assert.deepEqual(
         mac.calls.sessionMenu.map((item) => item.title),
-        ["📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "🆕 New Session Here", "🔍 Search Messages", "📋 Copy Session Title", "🖥️ Terminal"],
+        ["📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "🆕 New Session Here", "🔍 Search Messages", "🖥️ Terminal"],
     );
 });
 
@@ -3234,15 +3234,14 @@ test("session-row utilities open the clicked session workspace, not the routed o
     const env = createEnvironment();
     const win = env.addWindow();
     const ids = win.calls.sessionMenu.map((item) => [item.id, item.title]);
-    assert.deepEqual(ids.slice(0, 6), [
+    assert.deepEqual(ids.slice(0, 5), [
         ["session-row-copy-project-path", "📋 Copy Project Path"],
         ["reveal-session-folder", "📂 Reveal Session Folder"],
         ["session-row-mark-session", "🔖 Mark Session"],
         ["session-row-new-session", "🆕 New Session Here"],
         ["session-row-search-messages", "🔍 Search Messages"],
-        ["session-row-copy-title", "📋 Copy Session Title"],
     ]);
-    assert.deepEqual(ids.slice(6).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🖥️ Windows Terminal"]);
+    assert.deepEqual(ids.slice(5).map((item) => item[1]), ["💡 IntelliJ IDEA", "🤖 Code", "🔀 Rebased", "🖥️ Windows Terminal"]);
     for (let index = 0; index < 4; index += 1) env.clickSessionRow(win, `utility-${index}`, "ses_other");
     await settle();
     assert.equal(win.calls.runAsync.length, 4);
@@ -3290,7 +3289,7 @@ test("session-row Copy Project Path copies the clicked session's canonical proje
     assert.deepEqual(win.calls.toasts, []);
 });
 
-test("session-row actions keep a stable order without duplicating OpenCode's native Copy Session ID", () => {
+test("session-row actions keep a stable order without duplicating OpenCode's native Copy entries", () => {
     const env = createEnvironment();
     const win = env.addWindow();
     assert.deepEqual(win.calls.sessionMenu.map((item) => [item.id, item.order]), [
@@ -3299,13 +3298,15 @@ test("session-row actions keep a stable order without duplicating OpenCode's nat
         ["session-row-mark-session", 20],
         ["session-row-new-session", 30],
         ["session-row-search-messages", 40],
-        ["session-row-copy-title", 50],
-        ["utility-0", 70],
-        ["utility-1", 71],
-        ["utility-2", 72],
-        ["utility-3", 73],
+        ["utility-0", 60],
+        ["utility-1", 61],
+        ["utility-2", 62],
+        ["utility-3", 63],
     ]);
-    assert.equal(win.calls.sessionMenu.some((item) => item.id === "copy-session-id" || item.title === "Copy Session ID"), false);
+    assert.equal(
+        win.calls.sessionMenu.some((item) => item.id === "copy-session-id" || item.id === "session-row-copy-title" || item.title === "Copy Session ID" || item.title === "Copy Session Title"),
+        false,
+    );
     // The separate message menu's session copy stays: it acts on the clicked message's session.
     const messageSessionCopy = win.calls.messageMenu.find((item) => item.id === "copy-message-session-id");
     assert.equal(messageSessionCopy.title, "🧵 Copy Session ID");
@@ -3354,29 +3355,6 @@ test("session-row New Session Here rejects an id shared by two connected servers
         win.calls.toasts.at(-1).message,
         "New Session Here: this session id exists on more than one server; open it from its server to choose it",
     );
-});
-
-test("session-row Copy Session Title copies the clicked title exactly and reports missing or ambiguous titles", () => {
-    const title = "  Fix \"quotes\" & тест  ";
-    const titled = { ...SESSION_OTHER, id: "ses_titled", title };
-    const untitled = { ...SESSION_OTHER, id: "ses_untitled", title: "   " };
-    const env = createEnvironment({ sessions: [SESSION_A, titled, untitled] });
-    const win = env.addWindow();
-    env.clickSessionRow(win, "session-row-copy-title", titled.id);
-    assert.deepEqual(win.calls.copied, [title]);
-    assert.deepEqual(win.calls.toasts, []);
-
-    env.clickSessionRow(win, "session-row-copy-title", untitled.id);
-    assert.deepEqual(win.calls.copied, [title]);
-    assert.equal(win.calls.toasts.at(-1).message, "Copy Session Title: this session has no title");
-
-    const duplicate = createEnvironment({
-        sessions: [SESSION_A, titled, { ...titled, serverId: "ssh", directory: "/remote/other" }],
-    });
-    const ambiguous = duplicate.addWindow();
-    duplicate.clickSessionRow(ambiguous, "session-row-copy-title", titled.id);
-    assert.deepEqual(ambiguous.calls.copied, []);
-    assert.match(ambiguous.calls.toasts.at(-1).message, /Copy Session Title: this session id exists on more than one server/);
 });
 
 test("session-row Search Messages searches the clicked session while the command searches the routed session", () => {
@@ -3628,7 +3606,7 @@ test("configured utilities feed Go and session menus, preserve args, and skip in
     const win = env.addWindow();
     assert.deepEqual(
         win.calls.sessionMenu.map((item) => item.title),
-        ["📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "🆕 New Session Here", "🔍 Search Messages", "📋 Copy Session Title", "My Editor"],
+        ["📋 Copy Project Path", "📂 Reveal Session Folder", "🔖 Mark Session", "🆕 New Session Here", "🔍 Search Messages", "My Editor"],
     );
     assert.equal(win.calls.toasts.length, 1);
     assert.match(win.calls.toasts[0].message, /Utilities configuration: Utility "Broken"/);
@@ -3658,7 +3636,6 @@ test("removing every utility removes all Go and session-row utility items", () =
         "🔖 Mark Session",
         "🆕 New Session Here",
         "🔍 Search Messages",
-        "📋 Copy Session Title",
     ]);
 });
 

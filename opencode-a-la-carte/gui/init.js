@@ -1365,17 +1365,6 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function copySessionTitle(sessionId) {
-        try {
-            const session = findClickedSession(sessionId);
-            const title = typeof session.title === "string" ? session.title : "";
-            if (!title.trim()) throw new Error("this session has no title");
-            System.CopyText(title);
-        } catch (error) {
-            Toast.Error(PRODUCT, `Copy Session Title: ${errorText(error)}`);
-        }
-    }
-
     function newSessionInClickedFolder(sessionId) {
         try {
             const session = findClickedSession(sessionId);
@@ -2176,8 +2165,9 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Right-click menu entries for session rows. OpenCode calls `run` with the clicked session
     // id. The id-wide utilities are configured once and shared with the Go menu. OpenCode's
-    // native Copy submenu already copies the session id, so this menu does not duplicate it.
-    // Keep row menu ids distinct from the command ids above so every contribution has an unambiguous id.
+    // native Copy submenu already provides Session ID and Session title, so this menu does not
+    // duplicate those entries. Keep row menu ids distinct from the command ids above so every
+    // contribution has an unambiguous id.
     ctx.AddMenuItem({
         id: "session-row-copy-project-path",
         menu: "session.row",
@@ -2214,13 +2204,6 @@ module.exports = plugin.defineWindow((ctx) => {
         run: (sessionId) => openMessageSearch(sessionId),
     });
     ctx.AddMenuItem({
-        id: "session-row-copy-title",
-        menu: "session.row",
-        title: "📋 Copy Session Title",
-        order: 50,
-        run: (sessionId) => copySessionTitle(sessionId),
-    });
-    ctx.AddMenuItem({
         id: "copy-message-id",
         menu: "session.message",
         title: "💬 Copy Message ID",
@@ -2246,7 +2229,7 @@ module.exports = plugin.defineWindow((ctx) => {
             id: `utility-${index}`,
             menu: "session.row",
             title: entry.label,
-            order: 70 + index,
+            order: 60 + index,
             run: (sessionId) => openSessionUtility(entry, sessionId),
         });
     }
@@ -2255,7 +2238,7 @@ module.exports = plugin.defineWindow((ctx) => {
             id: "system-terminal",
             menu: "session.row",
             title: "🖥️ Terminal",
-            order: 60,
+            order: 50,
             run: (sessionId) => openSessionTerminal(sessionId),
         });
     }
