@@ -73,7 +73,7 @@ Use **Search → Replace** with **Hex values** enabled:
   00 00 DC 43 00 00 2E 44 00 00 16 45
   ```
 
-Use **Replace all**. HxD should report **1 replacement** — exactly one match in 2.6.7. Only the last four bytes change: `952.0` (`00 00 6E 44`) becomes `2400.0` (`00 00 16 45`). If you prefer the older ~2× width, use `00 00 DC 43 00 00 2E 44 00 00 EE 44` (`1904.0`) instead.
+Use **Replace all**. HxD should report **1 replacement** — exactly one match in 2.6.7. Only the last four bytes change: `952.0` (`00 00 6E 44`) becomes `2400.0` (`00 00 16 45`).
 
 If the editor reports anything other than **1 replacement**, do **not** save. Close the file without saving and check your version/hash.
 
