@@ -470,12 +470,14 @@ module.exports = plugin.defineWindow((ctx) => {
               ? { id: routed.id, serverId: routed.serverId || activeSessionServerKey() }
               : null;
         const sessionId = target?.id || "";
+        const activeServer = activeSessionServerKey();
+        const targetIsActive = !target || normalizedServerKey(target.serverId) === activeServer;
         return view.Memo(
             "message-search-dialog",
-            `${searchEditor.Version()}:${favoriteMessages.Version()}:${sessionId}:${target?.serverId || ""}`,
+            `${searchEditor.Version()}:${favoriteMessages.Version()}:${sessionId}:${target?.serverId || ""}:${activeServer}:${targetIsActive ? "active" : "parked"}`,
             () => {
                 const query = searchEditor.Text();
-                const results = sessionId ? messageSearchResults(sessionId, query) : [];
+                const results = sessionId && targetIsActive ? messageSearchResults(sessionId, query) : [];
                 const favorites = favoriteMap();
                 const rows = results.map((result) => {
                     const favorite = isFavoriteMessage(favorites, sessionId, result.messageId);
@@ -557,9 +559,11 @@ module.exports = plugin.defineWindow((ctx) => {
                             w: "full",
                         }),
                         ui.text(
-                            sessionId
-                                ? `${results.length} match${results.length === 1 ? "" : "es"} in loaded assistant turns`
-                                : "Open a session to search its loaded turns.",
+                            !targetIsActive
+                                ? "This session is on another server."
+                                : sessionId
+                                  ? `${results.length} match${results.length === 1 ? "" : "es"} in loaded assistant turns`
+                                  : "Open a session to search its loaded turns.",
                             { key: "message-search-count", size: 12, color: "text-weak" },
                         ),
                         results.length > 0
@@ -577,7 +581,11 @@ module.exports = plugin.defineWindow((ctx) => {
                                   rows,
                               )
                             : ui.text(
-                                  sessionId ? "No matching assistant turns." : "Open a session to search.",
+                                  !targetIsActive
+                                      ? "Open this session on its server first, then run Search Messages again."
+                                      : sessionId
+                                        ? "No matching assistant turns."
+                                        : "Open a session to search.",
                                   { key: "message-search-empty", size: 13, color: "text-weak", py: 12 },
                               ),
                     ]),
@@ -590,14 +598,12 @@ module.exports = plugin.defineWindow((ctx) => {
         try {
             // A session-row click passes the clicked id and must resolve it uniquely across
             // connected servers; the Command Palette action passes no session id and uses the
-            // routed session. The timeline API reads the window's active server, so a clicked
-            // row parked on another server must be opened there first.
+            // routed session. During the row callback Desktop has temporarily checked out the
+            // clicked row's server, so the active-server check waits for the dialog render and
+            // is repeated before jumping.
             let target;
             if (useClickedSession) {
                 const clicked = findClickedSession(sessionId);
-                if (normalizedServerKey(clicked.serverId) !== activeSessionServerKey()) {
-                    throw new Error("open this session on its server before searching its messages");
-                }
                 target = { id: clicked.id, serverId: clicked.serverId };
             } else {
                 const routed = Sessions.Routed();
@@ -2080,6 +2086,7 @@ module.exports = plugin.defineWindow((ctx) => {
     Sessions.Changed.Connect(refreshSessionStatus);
     Sessions.RoutedChanged.Connect(refreshSessionStatus);
     App.RouteChanged.Connect(refreshSessionStatus);
+    Timeline.Changed.Connect(refreshSessionStatus);
     Composer.Submitted.Connect(notePromptSubmitted);
     ctx.Disposing.Connect(() => {
         activityDisposed = true;

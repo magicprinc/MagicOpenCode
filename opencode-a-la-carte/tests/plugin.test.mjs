@@ -440,6 +440,7 @@ function createEnvironment(options = {}) {
         const routedChanged = createSignal();
         const composerSubmitted = createSignal();
         const serverConnected = createSignal();
+        const timelineChanged = createSignal();
         const serverEvents = new Map();
         const slotMemos = new Map();
         const services = {
@@ -667,6 +668,7 @@ function createEnvironment(options = {}) {
                     calls.scrolledMessages.push({ sessionId, messageId });
                     return state.scrollResult;
                 },
+                Changed: timelineChanged,
             },
         };
         let searchEditor;
@@ -774,6 +776,10 @@ function createEnvironment(options = {}) {
                 state.routed = copy(routed);
                 env.activate();
                 routedChanged.fire(copy(state.routed));
+            },
+            emitTimelineChanged() {
+                env.activate();
+                timelineChanged.fire();
             },
             setTurns(turns, sessionId = state.route?.sessionId ?? "ses_a") {
                 state.turns[sessionId] = copy(turns);
@@ -2692,12 +2698,12 @@ test("transcript-derived activity settles to Idle when a snapshot later complete
     warned.timers.advance(120_000);
     assert.equal(warned.renderSlot("session-status").props.text, "🦥 No activity · 2m+");
     assert.equal(warned.timers.pending.size, 0);
-    // Another idle snapshot while the tail is still incomplete keeps the warning.
-    warned.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    // A turns refresh while the tail is still incomplete keeps the warning.
+    warned.emitTimelineChanged();
     assert.equal(warned.renderSlot("session-status").props.text, "🦥 No activity · 2m+");
-    // A reconnect snapshot with a completed tail recovers without a terminal activity event.
+    // A transcript refresh with a completed tail recovers without Sessions.Changed or a terminal event.
     warned.setTurns(completed, "ses_a");
-    warned.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    warned.emitTimelineChanged();
     assert.equal(warned.renderSlot("session-status").props.text, "◾ Idle");
     assert.equal(warned.timers.pending.size, 0);
     warned.timers.advance(600_000);
@@ -2710,7 +2716,7 @@ test("transcript-derived activity settles to Idle when a snapshot later complete
     assert.equal(early.renderSlot("session-status").props.text, "🤖 Working");
     assert.equal(early.timers.pending.size, 1);
     early.setTurns(completed, "ses_a");
-    early.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    early.emitTimelineChanged();
     assert.equal(early.renderSlot("session-status").props.text, "◾ Idle");
     assert.equal(early.timers.pending.size, 0, "the seeded quiet timer is retired");
 });
@@ -3620,7 +3626,7 @@ test("session-row Search Messages rejects missing or ambiguous clicks and rechec
     assert.equal(win.calls.toasts.at(-1).message, "Search Messages: open this session on its server before searching its messages");
 });
 
-test("row Search Messages refuses a session parked on another server, while the palette keeps the routed server identity", () => {
+test("row Search Messages explains a session parked on another server at render, while the palette keeps the routed server identity", () => {
     const remote = { ...SESSION_OTHER, id: "ses_remote", serverId: "ssh", directory: "/remote/other" };
     const sameIdPeer = { ...SESSION_A, serverId: "ssh", directory: "/remote/a" };
     const routedTurn = {
@@ -3646,16 +3652,28 @@ test("row Search Messages refuses a session parked on another server, while the 
     win.setTurns([routedTurn], SESSION_A.id);
     win.setTurns([clickedTurn], remote.id);
 
-    // Active server is local, but the clicked row lives on ssh and cannot be read by Timeline.Turns here.
-    env.clickSessionRow(win, "session-row-search-messages", remote.id);
-    assert.equal(win.state.openDialog, null);
-    assert.equal(win.calls.toasts.at(-1).message, "Search Messages: open this session on its server before searching its messages");
-    assert.equal(win.calls.timelineTurns.includes(remote.id), false);
+    // Desktop temporarily checks out the clicked row's ssh server while running the row callback,
+    // then restores the window's local server before the dialog renders.
+    const rowSearch = win.calls.sessionMenu.find((entry) => entry.id === "session-row-search-messages");
+    assert.ok(rowSearch);
+    win.state.currentServer = "ssh";
+    rowSearch.run(remote.id);
+    win.state.currentServer = "local";
+    assert.equal(win.state.openDialog, "message-search");
+    let dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 0);
+    assert.equal(uiKey(dialog.tree, "message-search-count").content, "This session is on another server.");
+    assert.equal(
+        uiKey(dialog.tree, "message-search-empty").content,
+        "Open this session on its server first, then run Search Messages again.",
+    );
+    assert.equal(win.calls.timelineTurns.includes(remote.id), false, "parked target is not read through the local timeline");
+    assert.deepEqual(win.calls.toasts, []);
 
     // The palette targets the routed session's (local, ses_a) pair even though an SSH peer shares its id.
     const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
     command.run();
-    let dialog = win.messageSearchDialog();
+    dialog = win.messageSearchDialog();
     assert.equal(dialog.options.length, 1);
     assert.equal(dialog.options[0].props.key, "message-search-result-routed1");
     dialog.options[0].props.onPress();
