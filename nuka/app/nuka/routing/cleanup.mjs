@@ -9,6 +9,9 @@ const WORD = /[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu;
 const TRAILING_SENTENCE_PUNCTUATION = /[\s.!?,;:…]+$/u;
 const QUESTION_OR_EXCLAMATION_END = /[?!]$/u;
 const CYRILLIC_START = /^\p{Script=Cyrillic}/u;
+// Standalone paths, file names, versioned identifiers and qualified names must
+// not be lowercased or stripped as if they were a prose fragment.
+const STANDALONE_LITERAL = /^(?:[A-Za-z]:[\\/]|[^\s]*[\\/][^\s]*|[^\s]+\.[A-Za-z0-9]{1,16})$/u;
 
 /**
  * @param {string} text
@@ -36,6 +39,8 @@ function lowercaseCyrillicStart(text) {
  */
 export function normalizeCleanupText(input, output) {
   const trimmed = output.trim();
+  const source = typeof input === "string" ? input.trim() : "";
+  if (STANDALONE_LITERAL.test(source)) return trimmed;
   const words = wordCount(input);
   if (words === 0 || words > 3) return trimmed;
   if (words > 1 && QUESTION_OR_EXCLAMATION_END.test(trimmed)) return trimmed;

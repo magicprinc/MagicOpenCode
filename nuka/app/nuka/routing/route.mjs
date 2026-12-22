@@ -25,6 +25,7 @@ const ACTION = /^([\p{L}]+(?:-[\p{L}]+)*)(?=$|[\s,:;—–]|[.!?](?=\s|$))/u;
 const LOCAL_ONLY = /^[\p{P}\p{S}\p{N}\p{M}\s]+$/u;
 // Spoken aliases are resolved locally before any model call. Keep the canonical
 // action names on the right so aliases share prompts, models and validation.
+/** @type {ReadonlyMap<string, Action>} */
 const ACTION_ALIASES = new Map([
   ["почисти", "cleanup"],
   ["почистить", "cleanup"],
@@ -110,13 +111,14 @@ export function buildPrompt(action, input) {
  * @param {string} input
  */
 function modelRoute(action, input) {
-  const { model } = ACTIONS[action];
+  const { model, fallbackModel } = ACTIONS[action];
   return {
     kind: "model",
     action,
     source: "inline",
     input,
     model,
+    ...(fallbackModel ? { fallbackModel } : {}),
     prompt: buildPrompt(action, input),
   };
 }
@@ -126,8 +128,17 @@ function modelRoute(action, input) {
  * @param {string} body
  */
 function commandRoute(action, body) {
+  const { model, fallbackModel } = ACTIONS[action];
   if (/^буфер[.!?]*$/iu.test(body)) {
-    return { kind: "model", action, source: "clipboard", input: null, model: ACTIONS[action].model, prompt: null };
+    return {
+      kind: "model",
+      action,
+      source: "clipboard",
+      input: null,
+      model,
+      ...(fallbackModel ? { fallbackModel } : {}),
+      prompt: null,
+    };
   }
   return modelRoute(action, body);
 }

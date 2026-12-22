@@ -21,7 +21,7 @@ The setup fixes this in layers:
 
 1. **Hex keeps ASR local** and applies deterministic global replacements and spoken symbols/formatting before any model sees the transcript.
 2. **The `nuka-voice` QuickJS transformation** passes eligible foreground dictation as JSON to the local Node helper and pastes the validated result back.
-3. **Nuka routes by command**: normal dictation goes to fast DeepSeek cleanup; `Ну-ка, <action> …` selects the prompt and model for translation, plain-Russian explanations, rephrasing, summaries, formatting, emoji/Unicode lookup, tasks, LinkedIn posts, web-grounded answers, action items or an anecdote.
+3. **Nuka routes by command**: normal dictation goes to fast DeepSeek cleanup; `Ну-ка, <action> …` selects the prompt and model for translation, plain-Russian explanations, rephrasing, summaries, formatting, emoji/Unicode lookup, tasks, LinkedIn posts, web-grounded answers, action items or an anecdote. Model references live in `nuka/app/nuka/models.json`; strong/fast profiles have an optional one-shot fallback on verified provider/model errors.
 4. **Raw dictation stays local**: the `Ctrl+NumPad 1` hotkey bypasses replacements, cleanup and OpenCode.
 
 The full command table, prompts, installation of the helper and security model are in the [Nuka README](../nuka/README.md).
@@ -60,12 +60,12 @@ On this machine the live `~/.config/hex/hex.config.js` is the same launcher as `
 
 ## How the launcher works
 
-- Hex loads **`hex.config.js`** from its config directory. The file runs in embedded **QuickJS**, not Node: it only imports `@hex/commands`, `node:child_process` and `node:util`.
+- Hex loads **`hex.config.js`** from its config directory. The file runs in embedded **QuickJS**, not Node: it only imports `@hex/commands`, `node:child_process` and `node:util`. No Hex version is pinned; the launcher uses the host-provided `@hex/commands` and is verified with current stable Hex 3.9.1.
 - The transformation `nuka-voice` is eligible only when `context.source === "dictation"`, `context.application` is a non-empty foreground application string, and the text is at most 20,000 characters.
 - It runs `NODE` with `HELPER` as the only argument through `execFile` (no shell, and dictated text never appears in process arguments). The payload `{ text, context }` is written to stdin as JSON; stdout must be JSON with a string `text`.
 - Hex's transform timeout is 30 s; `execFile` is capped at 29 s so the helper can finish first. Any error, timeout or malformed reply returns the original local transcript unchanged.
-- Hex never gives the launcher write access to OpenCode: Nuka only talks to the already-running loopback OpenCode service.
-- The first time a changed launcher hash needs to run a program, click **Allow** in Hex → Output. `hex commands check` should report `1 transformation`.
+- Hex never gives the launcher write access to OpenCode: Nuka only talks to the already-running loopback OpenCode service through its HTTP API, without importing a version-specific client.
+- The first time a changed launcher hash needs to run a program, click **Allow** in Hex → Output. `hex commands check` loads the config and should report `1 transformation`; this verifies registration/loading, not a live dictation through the launcher.
 
 ## Settings template
 

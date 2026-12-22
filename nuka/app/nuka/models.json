@@ -1,0 +1,15 @@
+{
+  "profiles": {
+    "strong": {
+      "primary": { "providerID": "openai", "id": "gpt-6.2-sol", "variant": "high" },
+      "fallback": { "providerID": "openapi-gpt", "id": "gpt-6.2-sol", "variant": "high" }
+    },
+    "fast": {
+      "primary": { "providerID": "deepseek", "id": "deepseek-flash", "variant": "low" },
+      "fallback": { "providerID": "openapi-gpt", "id": "gpt-6-luna", "variant": "medium" }
+    },
+    "none": {
+      "primary": { "providerID": "deepseek", "id": "deepseek-flash", "variant": "none" }
+    }
+  }
+}

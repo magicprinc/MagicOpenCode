@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,8 +12,8 @@ import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/routing/route.mjs";
 import { normalizeCleanupText } from "../app/nuka/routing/cleanup.mjs";
 import { handle, isSingleEmoji, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
 import { UserError } from "../app/nuka/inputs/argument.mjs";
-import { createTransport, computeCallBudget, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
-import { ACTIONS, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/routing/prompts.mjs";
+import { createTransport, computeCallBudget, discoverService, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
+import { ACTIONS, MODELS, parseModelProfiles, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/routing/prompts.mjs";
 import { appendTask, parseTaskResult, inboxLockName, TASK_STATUS } from "../app/nuka/inbox/inbox.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
@@ -813,19 +813,16 @@ test("a model HTTP failure makes one attempt; cleanup keeps original and command
   } finally { await server.close(); }
 });
 
-test("discovery missing, throwing, or non-loopback makes zero SDK requests", async () => {
-  const originalFetch = globalThis.fetch;
-  let sdkRequests = 0;
-  globalThis.fetch = async () => { sdkRequests++; throw new Error("must not send"); };
-  try {
-    for (const discover of [async () => undefined, async () => { throw new Error("bad registration"); }, async () => ({ url: "http://192.0.2.1:3000" }), async () => ({ url: "https://127.0.0.1:3000" }), async () => ({ url: "http://localhost.evil.test:3000" })]) {
-      const transport = createTransport({ discover });
-      for (const text of ["проверь смс", "Ну-ка, переведи проверь смс", "Ну-ка, почисти проверь смс", "Ну-ка, смайл поезд"]) {
-        assert.equal((await handle({ text, context: appContext }, transport)).text, text);
-      }
+test("discovery missing, throwing, or non-loopback makes zero HTTP requests", async () => {
+  let httpRequests = 0;
+  const requestImpl = async () => { httpRequests++; throw new Error("must not send"); };
+  for (const discover of [async () => undefined, async () => { throw new Error("bad registration"); }, async () => ({ url: "http://192.0.2.1:3000" }), async () => ({ url: "https://127.0.0.1:3000" }), async () => ({ url: "http://localhost.evil.test:3000" })]) {
+    const transport = createTransport({ discover, requestImpl });
+    for (const text of ["проверь смс", "Ну-ка, переведи проверь смс", "Ну-ка, почисти проверь смс", "Ну-ка, смайл поезд"]) {
+      assert.equal((await handle({ text, context: appContext }, transport)).text, text);
     }
-    assert.equal(sdkRequests, 0);
-  } finally { globalThis.fetch = originalFetch; }
+  }
+  assert.equal(httpRequests, 0);
 });
 
 test("connection refused after valid discovery preserves the original for every route", async () => {
@@ -1009,5 +1006,463 @@ test("when both joke searches stall, the shared budget still generates the wise-
     assert.deepEqual(payload.candidates, []);
   } finally {
     await server.close();
+  }
+});
+
+const QUOTA_BODY = Object.freeze({
+  _tag: "ProviderRequestError",
+  providerID: "openai",
+  reason: "invalid_request",
+  message: "subscription_sharing_usage_limit_exceeded",
+  status: 200,
+});
+const quotaReply = (entry, res) => jsonReply(502, QUOTA_BODY)(entry, res);
+
+async function withRegistration(info, run) {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-discover-"));
+  try {
+    await mkdir(join(temp, "opencode"), { recursive: true });
+    const file = join(temp, "opencode", "service.json");
+    await writeFile(file, JSON.stringify(info), "utf8");
+    return await run(file);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+test("model profiles carry the approved primary/fallback mapping and no fallback for none", () => {
+  assert.deepEqual(MODELS.strong.primary, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" });
+  assert.deepEqual(MODELS.strong.fallback, { providerID: "openapi-gpt", id: "gpt-6.2-sol", variant: "high" });
+  assert.deepEqual(MODELS.fast.primary, { providerID: "deepseek", id: "deepseek-flash", variant: "low" });
+  assert.deepEqual(MODELS.fast.fallback, { providerID: "openapi-gpt", id: "gpt-6-luna", variant: "medium" });
+  assert.deepEqual(MODELS.none.primary, { providerID: "deepseek", id: "deepseek-flash", variant: "none" });
+  assert.equal(MODELS.none.fallback, undefined);
+  assert.equal(ACTIONS.cleanup.fallbackModel, undefined);
+  assert.deepEqual(ACTIONS.cleanup.model, MODELS.none.primary);
+  assert.deepEqual(ACTIONS.translate.fallbackModel, MODELS.strong.fallback);
+  assert.deepEqual(ACTIONS.emoji.fallbackModel, MODELS.fast.fallback);
+  assert.deepEqual(ACTIONS.format.fallbackModel, MODELS.fast.fallback);
+  assert.deepEqual(ACTIONS.task.fallbackModel, undefined);
+  assert.equal(resolveRoute("проверь смс", appContext).fallbackModel, undefined);
+  assert.deepEqual(resolveRoute("Ну-ка, переведи проверь смс", appContext).fallbackModel, MODELS.strong.fallback);
+  assert.deepEqual(resolveRoute("Ну-ка, смайл поезд", appContext).fallbackModel, MODELS.fast.fallback);
+});
+
+test("model config validation fails fast on missing profiles or malformed references", () => {
+  const valid = {
+    profiles: {
+      strong: { primary: { providerID: "a", id: "b", variant: "high" }, fallback: { providerID: "c", id: "d", variant: "high" } },
+      fast: { primary: { providerID: "a", id: "b", variant: "low" } },
+      none: { primary: { providerID: "a", id: "b", variant: "none" }, fallback: null },
+    },
+  };
+  const parsed = parseModelProfiles(valid);
+  assert.deepEqual(parsed.fast.primary, { providerID: "a", id: "b", variant: "low" });
+  assert.equal(parsed.fast.fallback, undefined);
+  assert.equal(parsed.none.fallback, undefined);
+  assert.throws(() => parseModelProfiles({ profiles: { strong: valid.profiles.strong, fast: valid.profiles.fast } }), /missing required profile none/);
+  assert.throws(() => parseModelProfiles({ profiles: { ...valid.profiles, extra: valid.profiles.fast } }), /unknown profile extra/);
+  assert.throws(() => parseModelProfiles({ profiles: { ...valid.profiles, strong: { primary: { providerID: "", id: "x" } } } }), /providerID and id/);
+  assert.throws(() => parseModelProfiles({ profiles: { ...valid.profiles, fast: { primary: { providerID: "a", id: "b", variant: "" } } } }), /variant/);
+  assert.throws(() => parseModelProfiles(null), /profiles object/);
+});
+
+test("strong quota error falls back once to openapi-gpt sol with the exact same prompt", async () => {
+  const server = await mockService((entry, res) => {
+    if (entry.url !== "/api/experimental/generate/text") return jsonReply(404, { error: "unexpected" })(entry, res);
+    if (entry.body.model.providerID === "openai") return quotaReply(entry, res);
+    return jsonReply(200, { data: { text: "FALLBACK-OK" } })(entry, res);
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }) });
+    const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+    assert.equal(output.text, "FALLBACK-OK");
+    assert.equal(server.requests.length, 2);
+    assert.deepEqual(server.requests[0].body.model, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" });
+    assert.deepEqual(server.requests[1].body.model, { providerID: "openapi-gpt", id: "gpt-6.2-sol", variant: "high" });
+    assert.equal(server.requests[0].body.prompt, server.requests[1].body.prompt);
+  } finally { await server.close(); }
+});
+
+test("fast emoji command falls back to openapi-gpt luna medium after a deepseek provider error", async () => {
+  const server = await mockService((entry, res) => {
+    if (entry.url !== "/api/experimental/generate/text") return jsonReply(404, { error: "unexpected" })(entry, res);
+    if (entry.body.model.providerID === "deepseek") {
+      return jsonReply(502, { _tag: "ProviderRequestError", providerID: "deepseek", reason: "rate_limit", message: "rate limited" })(entry, res);
+    }
+    return jsonReply(200, { data: { text: "🚂" } })(entry, res);
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }) });
+    const output = await handle({ text: "Ну-ка, смайл старый поезд", context: appContext }, transport);
+    assert.equal(output.text, "🚂");
+    assert.equal(server.requests.length, 2);
+    assert.deepEqual(server.requests[0].body.model, { providerID: "deepseek", id: "deepseek-flash", variant: "low" });
+    assert.deepEqual(server.requests[1].body.model, { providerID: "openapi-gpt", id: "gpt-6-luna", variant: "medium" });
+  } finally { await server.close(); }
+});
+
+test("none/cleanup has no fallback and keeps the original inline text on a provider error", async () => {
+  const server = await mockService((entry, res) => jsonReply(502, { _tag: "ProviderRequestError", providerID: "deepseek", reason: "rate_limit", message: "rate limited" })(entry, res));
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }) });
+    const output = await handle({ text: "проверь смс", context: appContext }, transport);
+    assert.equal(output.text, "проверь смс");
+    assert.equal(server.requests.length, 1);
+  } finally { await server.close(); }
+});
+
+test("fallback is not attempted for local auth, invalid request, service unavailable, content filter or untyped errors", async () => {
+  const cases = [
+    [401, { _tag: "UnauthorizedError", message: "bad local password" }],
+    [400, { _tag: "InvalidRequestError", message: "bad request" }],
+    [503, { _tag: "ServiceUnavailableError", message: "busy" }],
+    [502, { error: "untyped" }],
+    [502, { _tag: "ProviderRequestError", providerID: "openai", reason: "content_filter", message: "blocked" }],
+  ];
+  for (const [status, payload] of cases) {
+    const server = await mockService((entry, res) => jsonReply(status, payload)(entry, res));
+    try {
+      const transport = createTransport({ discover: async () => ({ url: server.url }) });
+      const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+      assert.equal(output.text, COMMAND_MODEL_FAILED, `${status} ${JSON.stringify(payload)}`);
+      assert.equal(server.requests.length, 1, `${status} ${JSON.stringify(payload)}`);
+    } finally { await server.close(); }
+  }
+});
+
+test("blank or malformed primary success never triggers fallback", async () => {
+  for (const [body, expected] of [
+    [{ data: { text: "" } }, COMMAND_INVALID_REPLY],
+    [{ data: {} }, COMMAND_MODEL_FAILED],
+    [{ data: { text: 42 } }, COMMAND_MODEL_FAILED],
+    [{ unavailable: true }, COMMAND_MODEL_FAILED],
+  ]) {
+    const server = await mockService((entry, res) => jsonReply(200, body)(entry, res));
+    try {
+      const transport = createTransport({ discover: async () => ({ url: server.url }) });
+      const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+      assert.equal(output.text, expected, JSON.stringify(body));
+      assert.equal(server.requests.length, 1, JSON.stringify(body));
+    } finally { await server.close(); }
+  }
+});
+
+test("a stalled fallback response body obeys the original shared deadline", async () => {
+  const server = await mockService(async (entry, res) => {
+    if (entry.body.model.providerID === "openai") {
+      await new Promise(resolve => setTimeout(resolve, 180));
+      return quotaReply(entry, res);
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.write('{"data":{"text":"partial');
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }), timeoutMs: 300 });
+    const started = Date.now();
+    const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+    const elapsed = Date.now() - started;
+    assert.equal(output.text, COMMAND_TIMEOUT);
+    assert.ok(elapsed >= 250, `elapsed ${elapsed}`);
+    assert.ok(elapsed < 420, `elapsed ${elapsed}; a fresh 300 ms fallback budget would be ~480 ms`);
+    assert.equal(server.requests.length, 2);
+  } finally { await server.close(); }
+});
+
+test("a fallback-eligible provider error with no remaining budget does not start fallback", async () => {
+  let calls = 0;
+  const requestImpl = async () => {
+    calls++;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    return { status: 502, text: JSON.stringify(QUOTA_BODY) };
+  };
+  const transport = createTransport({
+    discover: async () => ({ url: "http://127.0.0.1:1" }),
+    timeoutMs: 20,
+    requestImpl,
+  });
+  const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+  assert.equal(output.text, COMMAND_MODEL_FAILED);
+  assert.equal(calls, 1);
+});
+
+test("both primary and fallback provider errors make exactly two attempts and then fail closed", async () => {
+  const server = await mockService((entry, res) => {
+    if (entry.body.model.providerID === "openai") return quotaReply(entry, res);
+    return jsonReply(502, { _tag: "ProviderRequestError", providerID: "openapi-gpt", reason: "rate_limit", message: "fallback quota" })(entry, res);
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }) });
+    const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+    assert.equal(output.text, COMMAND_MODEL_FAILED);
+    assert.equal(server.requests.length, 2);
+    assert.deepEqual(server.requests.map(entry => entry.body.model), [
+      { providerID: "openai", id: "gpt-6.2-sol", variant: "high" },
+      { providerID: "openapi-gpt", id: "gpt-6.2-sol", variant: "high" },
+    ]);
+  } finally { await server.close(); }
+});
+
+test("a network drop on the fallback request is reported as unavailable, not a provider retry loop", async () => {
+  const server = await mockService((entry, res) => {
+    if (entry.body.model.providerID === "openai") return quotaReply(entry, res);
+    res.destroy();
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }) });
+    const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+    assert.equal(output.text, "Ну-ка, переведи проверь смс");
+    assert.equal(server.requests.length, 2);
+  } finally { await server.close(); }
+});
+
+test("grounded answer retries generation with the exact same prompt without rerunning web search", async () => {
+  let searches = 0;
+  const generations = [];
+  const server = await mockService((entry, res) => {
+    if (entry.url === "/api/websearch") {
+      searches++;
+      return webSearchReply([])(entry, res);
+    }
+    if (entry.url === "/api/experimental/generate/text") {
+      generations.push(entry.body);
+      if (entry.body.model.providerID === "openai") return quotaReply(entry, res);
+      return jsonReply(200, { data: { text: "Ответ" } })(entry, res);
+    }
+    return jsonReply(404, { error: "unexpected" })(entry, res);
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }) });
+    const output = await handle({ text: "Ну-ка, отвечай кто такой Алан Тьюринг", context: appContext }, transport);
+    assert.equal(output.text, "Ответ");
+    assert.equal(searches, 1);
+    assert.equal(generations.length, 2);
+    assert.equal(generations[0].prompt, generations[1].prompt);
+    assert.deepEqual(generations[1].model, { providerID: "openapi-gpt", id: "gpt-6.2-sol", variant: "high" });
+  } finally { await server.close(); }
+});
+
+test("discovery probes /api/info and rejects stale identity, non-loopback registration and redirects", async () => {
+  const server = await mockService((entry, res) => {
+    if (entry.method === "GET" && entry.url === "/api/info") {
+      const expected = `Basic ${Buffer.from("opencode:probe-password").toString("base64")}`;
+      if (entry.headers.authorization === expected) return jsonReply(200, { pid: 4242, version: "2.6.7" })(entry, res);
+      return jsonReply(401, { _tag: "UnauthorizedError", message: "auth" })(entry, res);
+    }
+    return jsonReply(404, { error: "unexpected" })(entry, res);
+  });
+  try {
+    const info = { url: server.url, pid: 4242, version: "2.6.7", password: "probe-password" };
+    const endpoint = await withRegistration(info, file => discoverService({ file, timeoutMs: 1000 }));
+    assert.equal(endpoint.url, server.url);
+    assert.deepEqual(endpoint.auth, { type: "basic", username: "opencode", password: "probe-password" });
+    assert.equal(server.requests.length, 1);
+    assert.equal(server.requests[0].method, "GET");
+    assert.equal(server.requests[0].url, "/api/info");
+
+    const stale = await withRegistration({ ...info, pid: 9999 }, file => discoverService({ file, timeoutMs: 1000 }));
+    assert.equal(stale, undefined);
+    const wrongVersion = await withRegistration({ ...info, version: "2.6.6" }, file => discoverService({ file, timeoutMs: 1000 }));
+    assert.equal(wrongVersion, undefined);
+
+    let fetchCalls = 0;
+    const nonLoopback = await withRegistration(
+      { url: "http://192.0.2.1:1234", pid: 1, version: "2.6.7" },
+      file => discoverService({ file, timeoutMs: 1000, requestImpl: async () => { fetchCalls++; throw new Error("must not send"); } }),
+    );
+    assert.equal(nonLoopback, undefined);
+    assert.equal(fetchCalls, 0);
+  } finally { await server.close(); }
+
+  const redirectTarget = await mockService((_entry, res) => jsonReply(200, { data: { text: "must not be reached" } })(_entry, res));
+  const redirectServer = await mockService((_entry, res) => {
+    res.writeHead(302, { Location: `${redirectTarget.url}/redirect-target` });
+    res.end();
+  });
+  try {
+    const endpoint = await withRegistration(
+      { url: redirectServer.url, pid: 1, version: "2.6.7", password: "probe-password" },
+      file => discoverService({ file, timeoutMs: 1000 }),
+    );
+    assert.equal(endpoint, undefined);
+    assert.equal(redirectServer.requests.length, 1);
+    assert.equal(redirectTarget.requests.length, 0);
+  } finally { await redirectServer.close(); await redirectTarget.close(); }
+});
+
+test("a redirect on generation or websearch is rejected without following it", async () => {
+  const redirectTarget = await mockService((_entry, res) => jsonReply(200, { data: { text: "must not be reached" } })(_entry, res));
+  const redirectServer = await mockService((_entry, res) => {
+    res.writeHead(302, { Location: `${redirectTarget.url}/redirect-target` });
+    res.end();
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: redirectServer.url }) });
+    const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+    assert.equal(output.text, COMMAND_MODEL_FAILED);
+    assert.equal(redirectServer.requests.length, 1);
+    assert.equal(redirectTarget.requests.length, 0);
+  } finally { await redirectServer.close(); await redirectTarget.close(); }
+
+  const searchTarget = await mockService((_entry, res) => jsonReply(200, { data: { results: [] } })(_entry, res));
+  const searchRedirect = await mockService((entry, res) => {
+    if (entry.url === "/api/websearch") {
+      res.writeHead(302, { Location: `${searchTarget.url}/redirect-target` });
+      res.end();
+      return;
+    }
+    if (entry.url === "/api/experimental/generate/text") return jsonReply(200, { data: { text: "Ответ" } })(entry, res);
+    return jsonReply(404, { error: "unexpected" })(entry, res);
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: searchRedirect.url }) });
+    const output = await handle({ text: "Ну-ка, отвечай кто такой Алан Тьюринг", context: appContext }, transport);
+    assert.equal(output.text, "Ответ");
+    assert.equal(searchRedirect.requests.filter(entry => entry.url === "/api/websearch").length, 1);
+    assert.equal(searchRedirect.requests.filter(entry => entry.url === "/api/experimental/generate/text").length, 1);
+    assert.equal(searchTarget.requests.length, 0);
+  } finally { await searchRedirect.close(); await searchTarget.close(); }
+});
+
+test("a redirect with a stalled body is rejected on headers without waiting for the body", async () => {
+  const server = await mockService((_entry, res) => {
+    res.writeHead(302, { Location: "http://127.0.0.1:1/never" });
+    res.write("partial redirect body");
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }), timeoutMs: 1000 });
+    const started = Date.now();
+    const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+    const elapsed = Date.now() - started;
+    assert.equal(output.text, COMMAND_MODEL_FAILED);
+    assert.ok(elapsed < 500, `elapsed ${elapsed}`);
+    assert.equal(server.requests.length, 1);
+  } finally { await server.close(); }
+});
+
+test("a 101 protocol upgrade is rejected and settles promptly", { timeout: 2000 }, async () => {
+  const sockets = new Set();
+  const upgradeServer = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.once("data", () => {
+      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    });
+  });
+  await new Promise(resolve => upgradeServer.listen(0, "127.0.0.1", resolve));
+  const { port } = upgradeServer.address();
+  try {
+    const transport = createTransport({ discover: async () => ({ url: `http://127.0.0.1:${port}` }), timeoutMs: 1000 });
+    const started = Date.now();
+    const output = await handle({ text: "Ну-ка, переведи проверь смс", context: appContext }, transport);
+    const elapsed = Date.now() - started;
+    assert.equal(output.text, COMMAND_MODEL_FAILED);
+    assert.ok(elapsed < 500, `elapsed ${elapsed}`);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => upgradeServer.close(resolve));
+  }
+});
+
+test("standalone literal path keeps its casing through cleanup normalization", async () => {
+  const transport = { generate: async () => ({ text: "Документы/План.md" }) };
+  const output = await handle({ text: "Документы/План.md", context: appContext }, transport);
+  assert.equal(output.text, "Документы/План.md");
+});
+
+test("discovery rejects an unauthorized or stalled /api/info probe", async () => {
+  const authServer = await mockService((entry, res) => jsonReply(401, { _tag: "UnauthorizedError", message: "no" })(entry, res));
+  try {
+    const endpoint = await withRegistration(
+      { url: authServer.url, pid: 1, version: "2.6.7", password: "wrong" },
+      file => discoverService({ file, timeoutMs: 1000 }),
+    );
+    assert.equal(endpoint, undefined);
+  } finally { await authServer.close(); }
+
+  const stalledServer = await mockService(() => {});
+  try {
+    const started = Date.now();
+    const endpoint = await withRegistration(
+      { url: stalledServer.url, pid: 1, version: "2.6.7", password: "probe-password" },
+      file => discoverService({ file, timeoutMs: 80 }),
+    );
+    assert.equal(endpoint, undefined);
+    assert.ok(Date.now() - started < 800);
+  } finally { await stalledServer.close(); }
+});
+
+test("discovery requires HTTP 200 with integer pid and string version", async () => {
+  const cases = [
+    [204, {}],
+    [201, { pid: 4242, version: "2.6.7" }],
+    [200, { pid: 4242 }],
+    [200, { pid: 4242, version: 7 }],
+    [200, { pid: "4242", version: "2.6.7" }],
+  ];
+  for (const [status, body] of cases) {
+    const server = await mockService((entry, res) => jsonReply(status, body)(entry, res));
+    try {
+      const endpoint = await withRegistration(
+        { url: server.url, pid: 4242, version: "2.6.7", password: "probe-password" },
+        file => discoverService({ file, timeoutMs: 1000 }),
+      );
+      assert.equal(endpoint, undefined, `${status} ${JSON.stringify(body)}`);
+    } finally { await server.close(); }
+  }
+  const noVersionRegistration = await mockService((entry, res) => jsonReply(200, { pid: 4242 })(entry, res));
+  try {
+    const endpoint = await withRegistration(
+      { url: noVersionRegistration.url, pid: 4242, password: "probe-password" },
+      file => discoverService({ file, timeoutMs: 1000 }),
+    );
+    assert.equal(endpoint, undefined, "PID-only response must be rejected even without registration version");
+  } finally { await noVersionRegistration.close(); }
+});
+
+test("loopback discovery and generation ignore proxy mode enabled at process startup", async () => {
+  const trap = await mockService((_entry, res) => jsonReply(200, { data: { text: "proxied" } })(_entry, res));
+  const service = await mockService((entry, res) => {
+    if (entry.url === "/api/info") return jsonReply(200, { pid: 4242, version: "2.6.7" })(entry, res);
+    if (entry.url === "/api/experimental/generate/text") return jsonReply(200, { data: { text: "direct" } })(entry, res);
+    return jsonReply(404, { error: "unexpected" })(entry, res);
+  });
+  try {
+    const childScript = `
+      import { createTransport } from ${JSON.stringify(new URL("../app/nuka/opencode/opencode.mjs", import.meta.url).href)};
+      const transport = createTransport({ discover: async () => ({ url: process.env.TEST_SERVICE_URL }) });
+      const result = await transport.generate({ prompt: "p", model: { providerID: "x", id: "y" } });
+      console.log(JSON.stringify(result));
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", childScript], {
+      env: {
+        ...process.env,
+        NODE_USE_ENV_PROXY: "1",
+        HTTP_PROXY: trap.url,
+        http_proxy: trap.url,
+        HTTPS_PROXY: trap.url,
+        https_proxy: trap.url,
+        NO_PROXY: "",
+        no_proxy: "",
+        TEST_SERVICE_URL: service.url,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    const timeout = setTimeout(() => child.kill(), 15000);
+    const exit = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code, signal) => resolve({ code, signal }));
+    });
+    clearTimeout(timeout);
+    assert.equal(exit.code, 0, stderr || `signal ${exit.signal}`);
+    assert.deepEqual(JSON.parse(stdout.trim()), { text: "direct" });
+    assert.equal(trap.requests.length, 0);
+  } finally {
+    await trap.close();
+    await service.close();
   }
 });

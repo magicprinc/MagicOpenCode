@@ -99,6 +99,15 @@ test("deploy-hex and restore-hex-settings dry-runs and a temporary deploy work w
     assert.ok(existsSync(join(target, "nuka", "bridge.mjs")));
     assert.ok(existsSync(join(target, "nuka", "routing", "route.mjs")));
     assert.ok(existsSync(join(target, "nuka", "inputs", "html-worker.mjs")));
+    assert.ok(existsSync(join(target, "nuka", "models.json")));
+    const copied = spawnSync(process.execPath, [join(target, "nuka", "bridge.mjs")], {
+      input: JSON.stringify({ text: "Ну-ка, команда", context: { source: "dictation", application: "notepad" } }),
+      encoding: "utf8",
+      env: { ...process.env, XDG_STATE_HOME: join(temp, "state") },
+      timeout: 15000,
+    });
+    assert.equal(copied.status, 0, copied.stderr);
+    assert.match(copied.stdout, /Команды/);
     assert.equal(existsSync(join(target, "nuka", "stale.mjs")), false);
     const launcher = await readFile(join(target, "hex.config.js"), "utf8");
     assert.ok(launcher.includes(`const HELPER = ${JSON.stringify(join(target, "nuka", "bridge.mjs"))};`));

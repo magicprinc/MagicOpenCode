@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { SECRET_KEY_PATTERN } from "../../hex/scripts/restore-hex-settings.mjs";
+import { MODELS, parseModelProfiles } from "../app/nuka/routing/prompts.mjs";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const nukaRoot = join(testDir, "..");
@@ -33,4 +34,17 @@ test("OpenCode template has DeepSeek reasoning variants and websearch without pe
   assert.equal("agents" in template, false);
   assert.equal("plugins" in template, false);
   assert.equal("permissions" in template, false);
+});
+
+test("portable runtime model config has approved profiles, no secrets and validates", async () => {
+  const modelConfigPath = join(nukaRoot, "app", "nuka", "models.json");
+  const raw = JSON.parse(await readFile(modelConfigPath, "utf8"));
+  assert.deepEqual(secretKeyPaths(raw), []);
+  const parsed = parseModelProfiles(raw);
+  assert.deepEqual(parsed, MODELS);
+  assert.equal(MODELS.strong.primary.providerID, "openai");
+  assert.equal(MODELS.strong.fallback.providerID, "openapi-gpt");
+  assert.equal(MODELS.fast.fallback.id, "gpt-6-luna");
+  assert.equal(MODELS.fast.fallback.variant, "medium");
+  assert.equal(MODELS.none.fallback, undefined);
 });

@@ -2,7 +2,7 @@
 
 Backlog of ideas for improving prompt quality, search grounding and evaluation. These are intentionally deferred until after the core feature set; none of them blocks the current release.
 
-Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in `app/nuka/joke.mjs` and `app/nuka/research.mjs`. Use only synthetic or public data for live prompt experiments — never private dictations, clipboard contents or personal files.
+Current prompts live in `app/nuka/routing/prompts.mjs`; search/candidate helpers live in `app/nuka/commands/joke.mjs` and `app/nuka/commands/research.mjs`. Use only synthetic or public data for live prompt experiments — never private dictations, clipboard contents or personal files.
 
 ## Guiding principle: deterministic code first, model last
 
@@ -31,7 +31,7 @@ Current prompts live in `app/nuka/prompts.mjs`; search/candidate helpers live in
 
 ## 1. Cleanup (`CLEANUP_SYSTEM`, DeepSeek Flash `#none`)
 
-- [ ] Add a compact Russian-English speech-error lexicon with examples: `саммари/суммари → summary`, `смс → SMS`, `джейсон → JSON`, `спринг бут → Spring Boot`, `ребаланс → rebalance`, `коммит → commit`, `ревью → review`, `закоммитить офсеты → зафиксировать offsets`.
+- [x] Add a compact Russian-English IT-term preference with an explicit English tie-break for plausible Java/SQL dictation terms: `саммари/суммари → summary`, `смс → SMS`, `джейсон → JSON`, `спринг бут → Spring Boot`, `ребаланс → rebalance`, `деплой → deploy`, `миграция → migration`, `коммит → commit`, `ревью → review`, `билд → build`, `мердж → merge`, `пул реквест → pull request`, `фикс → fix`; ordinary Russian words stay Russian. Covered by synthetic `cleanup-*` cases.
 - [ ] Add few-shot pairs for the most common failure modes: split sentences, wrong endings, invented word boundaries, false friends, mixed Latin/Cyrillic in identifiers.
 - [ ] Define when to preserve ambiguity vs correct: require sound + grammar + meaning agreement; add anti-examples where guessing would change a fact or action.
 - [ ] Tune the balance between removing filler (`ну вот`, `короче`, `как бы`) and preserving the author's tone and emphasis.

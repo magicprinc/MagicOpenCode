@@ -6,15 +6,15 @@ Hold a key, speak naturally, and get clean text or useful actions back in the fo
 
 <p>
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26.15-339933?logo=node.js&logoColor=white">
-  <img alt="OpenCode 2.6.6" src="https://img.shields.io/badge/OpenCode-2.6.6-111111">
-  <img alt="Hex dev 2311" src="https://img.shields.io/badge/Hex-dev--2311-5B5BD6">
-  <img alt="Tests 81 passing" src="https://img.shields.io/badge/tests-81%20passing-2EA043">
+  <img alt="OpenCode 2.6.7" src="https://img.shields.io/badge/OpenCode-2.6.7-111111">
+  <img alt="Hex 3.9.1" src="https://img.shields.io/badge/Hex-3.9.1-5B5BD6">
+  <img alt="Tests 102 passing" src="https://img.shields.io/badge/tests-102%20passing-2EA043">
 </p>
 
 ## Highlights
 
 - **Local speech recognition.** Audio stays on this machine. Text reaches a cloud model when you dictate in normal mode (Right Shift cleanup), run a model-backed command, or explicitly use `буфер` with text or a fetched page. For `отвечай` and `анекдот`, a search query derived from your text also goes to the web-search provider configured in OpenCode. Use the raw hotkey when text must stay completely local.
-- **Fast cleanup.** DeepSeek Flash runs with thinking disabled (`#none`) and an anti-deliberation prompt for short, predictable rewrites.
+- **Fast cleanup.** DeepSeek Flash runs with thinking disabled (`#none`) and a prompt that prefers English spelling for plausible Java/SQL/IT terms while keeping ordinary Russian words Russian.
 - **Inline corrections stay inline.** A single dictated word, or a 2–3 word fragment, is returned without sentence capitalization or trailing punctuation, so fixing one word inside a sentence does not paste «Слово.» into the middle of it. Explicit questions/exclamations (`?`/`!`), longer dictation and clipboard cleanup keep normal formatting; Latin terms and acronyms such as GitHub, Kafka and SMS keep their casing.
 - **Clipboard and URLs for any command.** Say `буфер` after any command to use clipboard text; if the clipboard is one HTTP(S) URL, Nuka safely fetches the page and converts it to Markdown first.
 - **Grounded answer and anecdote commands.** `отвечай` enriches one Sol High call with bounded web-search sources; `анекдот` searches well-known Russian joke sites and asks Sol High for strict JSON: either a verbatim joke excerpt from the supplied candidates or a wise thought. An invented joke is rejected locally instead of pasted, and inline source links are stripped before candidates reach the model and again from the returned excerpt.
@@ -25,7 +25,7 @@ Hold a key, speak naturally, and get clean text or useful actions back in the fo
 
 Hold **Right Shift**, speak, release. Hex pastes the result into the field that is focused when processing finishes — Nuka never presses Enter.
 
-| Command | What it does | Model |
+| Command | What it does | Primary model |
 |---|---|---|
 | `Right Shift` + dictation | Clean spelling, endings, punctuation, casing, IT terminology; write spoken numbers as digits | `deepseek/deepseek-flash#none` |
 | `Ну-ка, переведи <text>` / `перевод` / `перевести` | Natural English translation for engineers | `openai/gpt-6.2-sol#high` |
@@ -44,6 +44,8 @@ Hold **Right Shift**, speak, release. Hex pastes the result into the field that 
 | `Ctrl+NumPad 1` (configurable raw hotkey) | Raw local transcript: no cleanup, no replacements, no OpenCode | none |
 
 `Ну-ка, почисти …` and `Ну-ка, объясни …` still work as silent aliases (cleanup and `по-русски` respectively) but are intentionally not listed in the built-in help; plain «что от меня хотят?» without the `Ну-ка` prefix is ordinary dictation. Recognized LinkedIn speech variants are `Линкидын`, `Линкедин`, `Линкидин` and `линкдин`; `по-русски` also accepts `по русски` and `порусски`.
+
+Primary and optional fallback model references live in `app/nuka/models.json`, inside the deployed helper tree. On a verified provider/model error (for example an exhausted OpenAI account quota), strong commands fall back once to `openapi-gpt/gpt-6.2-sol#high` and fast commands to `openapi-gpt/gpt-6-luna#medium`; `none` (cleanup, task, Unicode) has no fallback. Timeouts, unavailable OpenCode, redirects, local authorization errors and invalid requests never trigger fallback. Discovery reads the running service registration, probes `/api/info` to verify the process identity, and then uses loopback HTTP only; no OpenCode agent session, tools or shell are created.
 
 ### Inline corrections and short fragments
 
@@ -117,7 +119,7 @@ flowchart LR
 ```
 
 - **Hex** runs the QuickJS launcher in [`../hex/hex.config.js`](../hex/hex.config.js), which starts Node with JSON on stdin (fixed executable and arguments, no shell, no dictated text in process arguments). See the [Hex integration README](../hex/README.md) for launcher, settings template and restore details.
-- **OpenCode** is never launched or restarted by Nuka. `opencode.mjs` discovers the already-running loopback service once per helper and shares one end-to-end deadline across discovery, optional `POST /api/websearch` calls, and a single `POST /api/experimental/generate/text`. No agent session or shell/file tool is created.
+- **OpenCode** is never launched or restarted by Nuka. `opencode.mjs` reads the running service registration, probes `/api/info` for process identity, then shares one end-to-end deadline across discovery, optional `POST /api/websearch` calls, and the stateless `POST /api/experimental/generate/text` call (plus one fallback attempt only for a verified provider/model failure). No agent session or shell/file tool is created.
 - **Web-grounded commands.** `отвечай` normalizes the dictated question into a search query in local code, sends up to 5 bounded sources and the local date/weekday/time/timezone as JSON data to Sol High, and filters citations afterwards so only supplied source URLs remain; if search fails or finds nothing, the model answers from its own knowledge. `анекдот` runs two searches in parallel (a `site:anekdot.ru` query and a broad «анекдот …» query), filters results to a curated allowlist of popular Russian joke sites, deduplicates mirror pages by canonical source ID, strips link markup (Markdown inline/image/reference links with nested labels or relative destinations, HTML anchors/images, URL and email autolinks, bare URLs and email addresses) from candidate text and from both joke and thought replies, interleaves and bounds candidates, and asks Sol High for `{"kind":"joke"|"thought","text":"…"}`. A `joke` reply is accepted only when it matches candidate text verbatim (ignoring punctuation and case) with a meaningful length; the returned text is the matched source excerpt, never the model's Markdown wrapper or a link. Otherwise the command fails closed. A `thought` reply is accepted as the fallback after link stripping and a final link-markup guard. `что от меня хотят?` also receives the local date/weekday/time/timezone for relative deadlines.
 - **Budgets:** the Node helper gets 27 s, its parent `execFile` 29 s, and the Hex transform 30 s. Each web search is capped at 6 s and reserves up to 10 s of the remaining shared deadline for generation, so one stalled search cannot starve the other candidate or the fallback answer.
 - **Lazy URL dependencies:** Turndown, LinkeDOM and ipaddr.js are imported only on the URL branch, so ordinary dictation pays no startup cost for them.
@@ -149,6 +151,7 @@ flowchart LR
 app/
   nuka/
     bridge.mjs               stdin JSON → command → stdout JSON entrypoint
+    models.json              Primary and optional fallback model references per profile
     routing/
       route.mjs              Prefix/action parser and inline-vs-clipboard source
       cleanup.mjs            Short inline cleanup post-processing (casing, trailing punctuation)
@@ -190,12 +193,12 @@ package.json                 Test/lint/check scripts
 
 ## Requirements
 
-- Windows with **Hex** (developed on `0.0.0-dev-2311`) using local `GigaAM-Dev Q8_0`, `Verbatim`, Spoken Symbols/Formatting and local API processing enabled.
-- A running **OpenCode** service (`2.6.6` verified).
+- Windows with current stable **Hex** (verified with `3.9.1`, no version pin) using local `GigaAM-Dev Q8_0`, `Verbatim`, Spoken Symbols/Formatting and local API processing enabled.
+- A running current **OpenCode** service (`2.6.7` verified; Nuka uses the loopback HTTP API, not a version-specific client).
 - **Node.js** 26.15.1 and **PowerShell 7** at `C:\Program Files\PowerShell\pwsh.exe`.
-- Global pnpm packages: `turndown@7.2.5`, `linkedom@0.18.15`, `ipaddr.js@2.5.0`, `@opencode/client@2.6.6`, `@opencode/cli@2.6.6`.
+- Global pnpm packages used by the URL/`буфер` branch: `turndown@7.2.5`, `linkedom@0.18.15`, `ipaddr.js@2.5.0`.
 
-Nuka has **no local `node_modules`**. `app/nuka/opencode/deps.mjs` and `app/nuka/opencode/opencode.mjs` contain absolute paths to pnpm's isolated global-store directories; update them if those packages are reinstalled or updated.
+Nuka has **no local `node_modules`**. `app/nuka/opencode/deps.mjs` contains absolute paths to pnpm's isolated global-store directories; update them if those packages are reinstalled or updated. The OpenCode transport no longer imports `@opencode/client`; `app/nuka/models.json` holds primary and optional fallback model references.
 
 For DeepSeek, the local OpenCode config should expose all four reasoning variants:
 
@@ -278,7 +281,7 @@ eslint app tests scripts eval
 
 For a manual live prompt evaluation against running OpenCode (synthetic phrases only): `node eval/run-live-eval.mjs [--only <case-id>]`.
 
-Current verification: **81/81 tests passing**, Biome and ESLint clean, syntax checks pass, and strict TypeScript checks pass for pure routing/prompt/joke/research/search-query/temporal modules.
+Current verification: **102/102 tests passing**, Biome and ESLint clean, syntax checks pass. Strict TypeScript checks pass for pure routing/prompt/joke/research/search-query/temporal modules; check command: `tsc --noEmit --allowJs --checkJs --strict --target esnext --module nodenext --moduleResolution nodenext --resolveJsonModule --skipLibCheck app/nuka/routing/prompts.mjs app/nuka/routing/route.mjs app/nuka/routing/cleanup.mjs app/nuka/routing/temporal.mjs app/nuka/commands/joke.mjs app/nuka/commands/research.mjs app/nuka/commands/search-query.mjs` (exit 0; not part of `pnpm check`).
 
 ## Current scope and limitations
 

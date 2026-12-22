@@ -28,6 +28,7 @@ export function evaluateOffline(cases = SYNTHETIC_CASES) {
 /** Check one live reply against its declared invariants. */
 export function checkLiveReply(item, text) {
   if (typeof text !== "string" || !text.trim()) return "empty reply";
+  if (item.mustDiffer && text.trim() === item.text.trim()) return "unchanged input (model passthrough)";
   if (item.exact !== undefined && text !== item.exact) return `expected exact ${JSON.stringify(item.exact)}, got ${JSON.stringify(text)}`;
   if (item.action === "emoji" && !isSingleEmoji(text)) return "not a single emoji";
   if (item.action === "unicode" && !isSingleSymbol(text)) return "not a single symbol";
@@ -75,12 +76,30 @@ async function main() {
     const deadlineAt = Date.now() + MODEL_TIMEOUT_MS;
     const started = Date.now();
     let output = "";
+    const calls = [];
+    const baseTransport = createTransport({ deadlineAt });
+    const transport = {
+      generate: async request => {
+        try {
+          const result = await baseTransport.generate(request);
+          calls.push({ result });
+          return result;
+        } catch (error) {
+          calls.push({ error });
+          throw error;
+        }
+      },
+      search: query => baseTransport.search(query),
+    };
     try {
-      output = (await handle({ text: item.text, context: CONTEXT }, createTransport({ deadlineAt }), { deadlineAt })).text;
+      output = (await handle({ text: item.text, context: CONTEXT }, transport, { deadlineAt })).text;
     } catch {
       output = "";
     }
-    const problem = checkLiveReply(item, output);
+    let problem = checkLiveReply(item, output);
+    if (!problem && !calls.some(call => call.result && typeof call.result.text === "string" && call.result.text.trim().length > 0)) {
+      problem = "no nonblank model generation";
+    }
     if (problem) failed++;
     console.log(`${problem ? "FAIL" : "PASS"}  ${item.id} (${Date.now() - started} ms)${problem ? `: ${problem}` : ""}`);
     if (problem) console.log(`      reply: ${JSON.stringify(output.slice(0, 400))}`);
