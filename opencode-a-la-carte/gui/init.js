@@ -67,7 +67,23 @@ const SESSION_MARK_OPTIONS = [
     { group: "Work", value: "🧩", label: "🧩 Feature", description: "Feature work" },
     { group: "Personal", value: "❤️", label: "❤️ Favorite", description: "Personal favorite" },
     { group: "Personal", value: "🗓️", label: "🗓️ Planned", description: "Planned for later" },
+    { group: "Numbers", value: "0️⃣", label: "0️⃣ Zero", description: "Numbered mark 0" },
+    { group: "Numbers", value: "1️⃣", label: "1️⃣ One", description: "Numbered mark 1" },
+    { group: "Numbers", value: "2️⃣", label: "2️⃣ Two", description: "Numbered mark 2" },
+    { group: "Numbers", value: "3️⃣", label: "3️⃣ Three", description: "Numbered mark 3" },
+    { group: "Numbers", value: "4️⃣", label: "4️⃣ Four", description: "Numbered mark 4" },
+    { group: "Numbers", value: "5️⃣", label: "5️⃣ Five", description: "Numbered mark 5" },
+    { group: "Numbers", value: "6️⃣", label: "6️⃣ Six", description: "Numbered mark 6" },
+    { group: "Numbers", value: "7️⃣", label: "7️⃣ Seven", description: "Numbered mark 7" },
+    { group: "Numbers", value: "8️⃣", label: "8️⃣ Eight", description: "Numbered mark 8" },
+    { group: "Numbers", value: "9️⃣", label: "9️⃣ Nine", description: "Numbered mark 9" },
+    { group: "Numbers", value: "🔟", label: "🔟 Ten", description: "Numbered mark 10" },
 ];
+const CLEAR_MARK_OPTION = { value: "", label: "Clear mark", description: "Remove the special emoji and use the normal badge" };
+const MARK_DIALOG_ID = "mark-session";
+// The host SelectAsync list caps its scroll area at 220 points. This dialog owns its list height:
+// 640 points makes the whole card roughly twice as tall as that picker while staying under 900.
+const MARK_DIALOG_LIST_HEIGHT = 640;
 // The native browser's contract only accepts http(s) URLs; open a small, predictable page.
 const BROWSER_URL = "https://google.com";
 // Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
@@ -164,6 +180,89 @@ module.exports = plugin.defineWindow((ctx) => {
         if (ok) activeSessionId = nextId;
     }
 
+    // The picker is one modal at a time; settling clears the open dialog before resolving its promise.
+    let pendingMarkDialog = null;
+
+    function settleMarkDialog(value, closeDialog) {
+        const pending = pendingMarkDialog;
+        if (!pending) return;
+        pendingMarkDialog = null;
+        if (closeDialog) pending.dialog.Close();
+        pending.resolve(value);
+    }
+
+    function renderMarkDialog(_view, props) {
+        if (!pendingMarkDialog) return null;
+        const selected = props?.data?.value ?? SESSION_MARK_OPTIONS[0].value;
+        const rows = [];
+        let lastGroup = null;
+        for (const option of [...SESSION_MARK_OPTIONS, CLEAR_MARK_OPTION]) {
+            const group = option.group || "";
+            if (group !== lastGroup) {
+                lastGroup = group;
+                if (group) {
+                    rows.push(
+                        ui.text(group, {
+                            key: `mark-group-${group}`,
+                            w: "full",
+                            px: 10,
+                            pt: 8,
+                            pb: 2,
+                            size: 11,
+                            weight: "semibold",
+                            color: "text-weak",
+                        }),
+                    );
+                }
+            }
+            rows.push(
+                ui.option(
+                    {
+                        key: `mark-option-${option.value || "clear"}`,
+                        w: "full",
+                        px: 10,
+                        py: 8,
+                        gap: 2,
+                        radius: 6,
+                        selected: option.value === selected,
+                        focusable: true,
+                        hover: "surface-hover",
+                        press: "surface-press",
+                        label: option.label,
+                        onPress: () => settleMarkDialog(option.value, true),
+                    },
+                    [
+                        ui.text(option.label, { w: "full", size: 13, weight: "medium", color: "text-base" }),
+                        ui.text(option.description, { w: "full", size: 12, color: "text-weak", wrap: true }),
+                    ],
+                ),
+            );
+        }
+        return ui.col({ key: "mark-dialog-root", w: "full" }, [
+            ui.dialogHeader({
+                key: "mark-dialog-header",
+                title: "Mark Session",
+                description:
+                    "Choose an emoji for the selected session. The mark clears the next time you open that session.",
+                closeLabel: "Cancel",
+                wrapTitle: false,
+            }),
+            ui.listbox(
+                {
+                    key: "mark-dialog-options",
+                    w: "full",
+                    h: MARK_DIALOG_LIST_HEIGHT,
+                    scrollY: true,
+                    focusGroup: true,
+                    px: 12,
+                    gap: 2,
+                    label: "Emoji marks",
+                },
+                rows,
+            ),
+        ]);
+    }
+
     // Edit → Mark Session: choose a special emoji for the routed session, or clear it.
     function markCurrentSession() {
         try {
@@ -195,15 +294,16 @@ module.exports = plugin.defineWindow((ctx) => {
             } catch (error) {
                 throw new Error(`could not open the mark picker: ${errorText(error)}`);
             }
-            const options = [
-                ...SESSION_MARK_OPTIONS,
-                { value: "", label: "Clear mark", description: "Remove the special emoji and use the normal badge" },
-            ];
-            const picked = await dialog.SelectAsync({
-                title: "Mark Session",
-                body: "Choose an emoji for the selected session. The mark clears the next time you open that session.",
-                options,
-                value: markedSessions.get(sessionId) || SESSION_MARK_OPTIONS[0].value,
+            if (pendingMarkDialog) settleMarkDialog(null, true);
+            const initialValue = markedSessions.get(sessionId) || SESSION_MARK_OPTIONS[0].value;
+            const picked = await new Promise((resolve, reject) => {
+                pendingMarkDialog = { resolve, dialog };
+                try {
+                    dialog.Open(MARK_DIALOG_ID, { value: initialValue });
+                } catch (error) {
+                    pendingMarkDialog = null;
+                    reject(error);
+                }
             });
             if (picked === null || picked === undefined) return;
             const stamp = formatBadgeTime(System.Now());
@@ -1059,6 +1159,11 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.Disposing.Connect(() => {
         activityDisposed = true;
         stopActivityWatch();
+        if (pendingMarkDialog) {
+            const pending = pendingMarkDialog;
+            pendingMarkDialog = null;
+            pending.resolve(null);
+        }
     });
     for (const prefix of ACTIVITY_EVENT_PREFIXES) {
         Server.OnEvent(prefix).Connect((event) => {
@@ -1076,6 +1181,14 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (!visibleStatus) return null;
                 return ui.badge({ key: "session-status-badge", ...visibleStatus });
             }),
+    });
+
+    ctx.AddDialog({
+        id: MARK_DIALOG_ID,
+        title: "Mark Session",
+        size: "normal",
+        render: renderMarkDialog,
+        onDismiss: () => settleMarkDialog(null, false),
     });
 
     // Also expose Copy Project Path and Mark Session in OpenCode's command palette.

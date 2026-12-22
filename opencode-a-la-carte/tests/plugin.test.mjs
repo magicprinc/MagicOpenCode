@@ -78,10 +78,14 @@ function createScriptSignal() {
     };
 }
 
-// The only @opencode/ui node the plugin builds is the titlebar status badge. Keep its props
-// so tests can inspect the rendered text, tooltip and tone without a renderer.
+// Keep @opencode/ui nodes as plain objects so tests can inspect the titlebar badge and dialog tree.
 const fakeUi = {
     badge: (props) => ({ type: "badge", props: props ?? {} }),
+    col: (props, children = []) => ({ type: "col", props: props ?? {}, children }),
+    listbox: (props, children = []) => ({ type: "listbox", props: props ?? {}, children }),
+    option: (props, children = []) => ({ type: "option", props: props ?? {}, children }),
+    text: (content, props = {}) => ({ type: "text", content, props }),
+    dialogHeader: (props) => ({ type: "dialogHeader", props: props ?? {} }),
 };
 
 function load(relativePath, fakePlugin, bindings = {}) {
@@ -329,7 +333,9 @@ function createEnvironment(options = {}) {
             requests: [],
             deniedRequests: [],
             dialogs: [],
-            selects: [],
+            registeredDialogs: [],
+            openedDialogs: [],
+            closedDialogs: 0,
             owners: [],
         };
         const state = {
@@ -360,9 +366,7 @@ function createEnvironment(options = {}) {
             confirmResult: winOptions.confirmResult ?? true,
             dialogError: winOptions.dialogError ?? null,
             dialogImpl: winOptions.dialogImpl ?? null,
-            selectResult: Object.hasOwn(winOptions, "selectResult") ? winOptions.selectResult : null,
-            selectError: winOptions.selectError ?? null,
-            selectImpl: winOptions.selectImpl ?? null,
+            openDialog: null,
             ownerError: winOptions.ownerError ?? null,
             denyServices: new Set(winOptions.denyServices ?? []),
         };
@@ -492,17 +496,22 @@ function createEnvironment(options = {}) {
             },
             Store: env.memoryStore,
             Dialog: {
+                Open(id, data) {
+                    calls.openedDialogs.push({ id, data: copy(data) });
+                    state.openDialog = id;
+                },
+                Close() {
+                    calls.closedDialogs += 1;
+                    state.openDialog = null;
+                },
+                IsOpen(id) {
+                    return state.openDialog === id;
+                },
                 ConfirmAsync(spec) {
                     calls.dialogs.push(copy(spec));
                     if (state.dialogImpl) return state.dialogImpl(spec);
                     if (state.dialogError) return Promise.reject(state.dialogError);
                     return Promise.resolve(state.confirmResult);
-                },
-                SelectAsync(spec) {
-                    calls.selects.push(copy(spec));
-                    if (state.selectImpl) return state.selectImpl(spec);
-                    if (state.selectError) return Promise.reject(state.selectError);
-                    return Promise.resolve(copy(state.selectResult));
                 },
             },
             Process: {
@@ -551,6 +560,9 @@ function createEnvironment(options = {}) {
             },
             AddSlot(spec) {
                 calls.slots.push(spec);
+            },
+            AddDialog(spec) {
+                calls.registeredDialogs.push(spec);
             },
             AddMenuItem(spec) {
                 if (spec.menu === "session.message") calls.messageMenu.push(spec);
@@ -634,6 +646,45 @@ function createEnvironment(options = {}) {
                     },
                     { server: "local", directory: "C:\\worktrees\\demo" },
                 );
+            },
+            markDialog() {
+                assert.ok(state.openDialog, "a mark dialog should be open");
+                const opened = calls.openedDialogs.at(-1);
+                assert.equal(opened?.id, state.openDialog);
+                const spec = calls.registeredDialogs.find((entry) => entry.id === opened.id);
+                assert.ok(spec, `dialog ${opened.id} should be registered`);
+                const tree = spec.render(
+                    {
+                        Handler(callback) {
+                            return callback;
+                        },
+                    },
+                    { data: copy(opened.data) },
+                );
+                const options = [];
+                const walk = (node) => {
+                    if (!node) return;
+                    if (Array.isArray(node)) {
+                        for (const child of node) walk(child);
+                        return;
+                    }
+                    if (node.type === "option") options.push(node);
+                    if (Array.isArray(node.children)) walk(node.children);
+                };
+                walk(tree);
+                return { id: opened.id, spec, data: copy(opened.data), tree, options };
+            },
+            chooseMark(value) {
+                const dialog = this.markDialog();
+                const key = `mark-option-${value || "clear"}`;
+                const option = dialog.options.find((entry) => entry.props.key === key);
+                assert.ok(option, `mark option ${JSON.stringify(value)} should be rendered`);
+                option.props.onPress();
+            },
+            cancelMarkDialog() {
+                const dialog = this.markDialog();
+                dialog.spec.onDismiss();
+                state.openDialog = null;
             },
         };
         env.windows.push(window);
@@ -1104,18 +1155,31 @@ test("a SetOwner failure shows one toast and a later route change retries", () =
     assert.deepEqual(win.calls.owners, [{ sessionId: "ses_b", spec: { badge: "💡 21 Dec 18:01:05" } }]);
 });
 
-test("Mark Session keeps the chosen emoji while away and clears it on return", async () => {
+test("Mark Session opens a tall custom picker and keeps the chosen emoji while away and clears it on return", async () => {
     const env = createEnvironment();
-    const win = env.addWindow({ selectResult: "⭐" });
+    const win = env.addWindow();
     env.clickMenubar("mark-session", win);
     await settle();
-    assert.equal(win.calls.selects.length, 1);
-    assert.equal(win.calls.selects[0].title, "Mark Session");
-    const emojiOptions = win.calls.selects[0].options.filter((option) => option.value !== "");
-    assert.ok(emojiOptions.length >= 20);
-    assert.equal(new Set(emojiOptions.map((option) => option.value)).size, emojiOptions.length);
-    assert.ok(emojiOptions.some((option) => option.value === "⭐"));
-    assert.ok(emojiOptions.some((option) => option.value === "🚀"));
+    const dialog = win.markDialog();
+    assert.equal(dialog.id, "mark-session");
+    assert.equal(dialog.spec.title, "Mark Session");
+    assert.equal(dialog.spec.size, "normal");
+    assert.equal(dialog.data.value, "⭐");
+    const list = dialog.tree.children.find((node) => node.props.key === "mark-dialog-options");
+    assert.ok(list, "mark dialog should render its scrollable option list");
+    assert.equal(list.type, "listbox");
+    assert.equal(list.props.h, 640);
+    assert.equal(list.props.scrollY, true);
+    assert.equal(list.props.focusGroup, true);
+    assert.equal(dialog.tree.children[0].type, "dialogHeader");
+    assert.equal(dialog.tree.children[0].props.title, "Mark Session");
+    const emojiOptions = dialog.options.filter((option) => option.props.key !== "mark-option-clear");
+    assert.equal(emojiOptions.length, 35);
+    assert.ok(emojiOptions.some((option) => option.props.key === "mark-option-⭐" && option.props.selected === true));
+    assert.ok(emojiOptions.some((option) => option.props.key === "mark-option-🚀"));
+    win.chooseMark("⭐");
+    await settle();
+    assert.equal(win.calls.closedDialogs, 1);
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "⭐ 21 Dec 18:01:05" } });
 
     win.state.now = new Date(2026, 11, 21, 18, 5, 27).getTime();
@@ -1140,16 +1204,36 @@ test("Mark Session keeps the chosen emoji while away and clears it on return", a
     ]);
 });
 
+test("Mark Session offers keycap marks from 0 through 10 and applies one", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    env.clickMenubar("mark-session", win);
+    await settle();
+    const dialog = win.markDialog();
+    const keys = dialog.options
+        .filter((option) => option.props.key !== "mark-option-clear")
+        .map((option) => option.props.key.replace(/^mark-option-/, ""));
+    assert.deepEqual(keys.slice(-11), ["0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]);
+    assert.equal(dialog.options.at(-1).props.key, "mark-option-clear");
+    win.chooseMark("🔟");
+    await settle();
+    assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "🔟 21 Dec 18:01:05" } });
+});
+
 test("Mark Session can clear a mark and requires an active session", async () => {
     const env = createEnvironment();
-    const win = env.addWindow({ selectResult: "🎯" });
+    const win = env.addWindow();
     env.clickMenubar("mark-session", win);
+    await settle();
+    win.chooseMark("🎯");
     await settle();
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "🎯 21 Dec 18:01:05" } });
 
-    win.state.selectResult = "";
     win.state.now = new Date(2026, 11, 21, 18, 2, 3).getTime();
     env.clickMenubar("mark-session", win);
+    await settle();
+    assert.equal(win.markDialog().data.value, "🎯");
+    win.chooseMark("");
     await settle();
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "💡 21 Dec 18:02:03" } });
 
@@ -1162,22 +1246,27 @@ test("Mark Session can clear a mark and requires an active session", async () =>
     });
     env.clickMenubar("mark-session", home);
     await settle();
-    assert.deepEqual(home.calls.selects, []);
+    assert.deepEqual(home.calls.openedDialogs, []);
     assert.equal(home.calls.toasts.length, 1);
     assert.match(home.calls.toasts[0].message, /no active session/);
 });
 
 test("session-row marking targets the clicked session and clearing an unvisited mark removes its badge", async () => {
     const env = createEnvironment();
-    const win = env.addWindow({ selectResult: "⭐" });
+    const win = env.addWindow();
     env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
+    await settle();
+    win.chooseMark("⭐");
     await settle();
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: { badge: "⭐ 21 Dec 18:01:05" } });
     assert.equal(win.state.route.sessionId, SESSION_A.id);
-    win.state.selectResult = "";
     env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
     await settle();
-    assert.equal(win.calls.selects.at(-1).value, "⭐");
+    const dialog = win.markDialog();
+    assert.equal(dialog.data.value, "⭐");
+    assert.equal(dialog.options.find((option) => option.props.key === "mark-option-⭐").props.selected, true);
+    win.chooseMark("");
+    await settle();
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: null });
 });
 
@@ -1185,8 +1274,10 @@ test("session-row Mark Session shares one badge across same-ID rows and clearing
     const env = createEnvironment({
         sessions: [SESSION_A, SESSION_OTHER, { ...SESSION_OTHER, serverId: "ssh", directory: "/remote/other" }],
     });
-    const win = env.addWindow({ selectResult: "⭐" });
+    const win = env.addWindow();
     env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
+    await settle();
+    win.chooseMark("⭐");
     await settle();
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: { badge: "⭐ 21 Dec 18:01:05" } });
     assert.equal(win.state.route.sessionId, SESSION_A.id);
@@ -1197,10 +1288,11 @@ test("session-row Mark Session shares one badge across same-ID rows and clearing
     assert.equal(win.calls.owners.length, ownerWrites);
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: { badge: "⭐ 21 Dec 18:01:05" } });
 
-    win.state.selectResult = "";
     env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
     await settle();
-    assert.equal(win.calls.selects.at(-1).value, "⭐");
+    assert.equal(win.markDialog().data.value, "⭐");
+    win.chooseMark("");
+    await settle();
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: null });
 });
 
@@ -1208,17 +1300,18 @@ test("session-row Mark Session writes a shared mark after confirmation and write
     const env = createEnvironment({
         sessions: [SESSION_A, SESSION_OTHER, { ...SESSION_OTHER, serverId: "ssh", directory: "/remote/other" }],
     });
-    let choose;
-    const win = env.addWindow({ selectImpl: () => new Promise((resolve) => { choose = resolve; }) });
+    const win = env.addWindow();
     const initialOwners = win.calls.owners.length;
     env.clickSessionRow(win, "session-row-mark-session", SESSION_OTHER.id);
-    choose("⭐");
+    await settle();
+    win.chooseMark("⭐");
     await settle();
     assert.equal(win.calls.owners.length, initialOwners + 1);
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: SESSION_OTHER.id, spec: { badge: "⭐ 21 Dec 18:01:05" } });
 
     env.clickSessionRow(win, "session-row-mark-session", SESSION_A.id);
-    choose(null);
+    await settle();
+    win.cancelMarkDialog();
     await settle();
     assert.equal(win.calls.owners.length, initialOwners + 1);
     assert.deepEqual(win.calls.toasts, []);
@@ -2474,14 +2567,17 @@ test("Copy Project Path is registered in the command palette and copies silently
 
 test("Mark Session is registered in the command palette and applies the chosen emoji", async () => {
     const env = createEnvironment();
-    const win = env.addWindow({ selectResult: "🚀" });
+    const win = env.addWindow();
     const command = win.calls.registeredCommands.find((entry) => entry.id === "mark-session");
     assert.ok(command, "mark-session command should be registered");
     assert.equal(command.title, "Mark Session");
     assert.equal(command.group, "Session");
     command.run();
     await settle();
-    assert.equal(win.calls.selects.length, 1);
+    const dialog = win.markDialog();
+    assert.equal(dialog.id, "mark-session");
+    win.chooseMark("🚀");
+    await settle();
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "🚀 21 Dec 18:01:05" } });
 });
 

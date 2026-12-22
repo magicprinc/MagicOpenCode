@@ -4,6 +4,7 @@
 
 - The titlebar shows `🦥 No activity · 2m+` after a quiet check interval and restores the current activity phase on the next observed event. While busy it shows `🤖 Working`, or `🤖 Working · 🧠 Thinking`, `🤖 Working · ✍️ Writing`, `🤖 Working · 🔧 Tool` or `🤖 Working · 🔁 Retrying` when that phase is observed. Observed activity or a submitted prompt also overrides a stale `idle` status until the execution ends, waiting statuses preserve live phases, and ordinal-less part ends follow Desktop's tail rule. The timer stops while the warning is shown; there are no model requests or server polls.
 - Adds View → 📊 Context & Cost, session-row 📋 Copy Project Path and 🔖 Mark Session, and a system Terminal action on macOS and Linux in Go and on session rows. Mark Session uses OpenCode's ID-keyed badge, so same-ID rows on multiple servers share the mark. Sidebar, tab-strip and header session-row items require OpenCode Desktop 2.6.7+; 2.6.6 lists plugin `session.row` items on Home rows only.
+- Adds keycap marks `0️⃣` through `9️⃣` and `🔟` in a Numbers group to the Mark Session picker. The picker uses a custom scrollable dialog with a 640-point list, roughly twice the host selection dialog's height.
 
 ## 1.0.0 — 2026-12-21
 

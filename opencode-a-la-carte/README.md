@@ -13,7 +13,7 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It i
 | Menu | Item | Shortcut | What it does |
 |---|---|---|---|
 | Edit | 📋 Copy Project Path | — | Copies the current project's canonical folder to the clipboard |
-| Edit | 🔖 Mark Session | — | Opens a grouped picker of 24 emoji marks for the current session; the chosen emoji stays on that session when you leave and clears when you return to it. Includes “Clear mark” |
+| Edit | 🔖 Mark Session | — | Opens a grouped picker of 35 emoji marks for the current session; the chosen emoji stays on that session when you leave and clears when you return to it. Includes “Clear mark” |
 | Edit | ⚙️ Settings | — | Opens Settings; native File → Settings stays untouched |
 | Edit | 🧩 Extensions | — | Opens Settings on the Extensions page for MCPs, plugins and skills |
 | Edit | 🔎 Find in Session | `mod+f` | Runs the app's Find command |
@@ -42,7 +42,7 @@ Plugin menu labels have no trailing ellipsis. OpenCode 2.6.6 has no icon field f
 
 The plugin marks sessions visited in the current plugin run through OpenCode's public `Sessions.SetOwner`. The active session shows a lightbulb and the time it became active; after you leave it, the badge changes to a square and the time you left, for example `Session title [💡 21 Dec 18:01:05]` then `Session title [◾ 21 Dec 18:05:27]`. IDs not yet visited or marked have no badge. On Home, Draft, Automations and Settings routes there is no active session, so the last session becomes `◾` with the leave time. Times are local and formatted `d MMM HH:mm:ss` in English.
 
-**🔖 Mark Session** is available in Edit, the Command Palette and the session right-click menu. The picker offers 24 emoji marks across Priority, Status, Work and Personal groups and a **Clear mark** option. A marked session shows `[<emoji> <time>]` and clears its special mark the next time you enter it. The badge is display-only and disappears when the plugin stops or reloads. OpenCode's ownership API keys every badge by session ID only: if the same ID exists on several servers, marking or visiting one row also shows that shared badge on the other row with the same ID. **Clear mark** removes the special emoji (restoring the normal visited badge when applicable), not badge state for just one row. The Sessions navigation sidebar renders these badges, but the native pinned-session area does not.
+**🔖 Mark Session** is available in Edit, the Command Palette and the session right-click menu. The picker offers 35 emoji marks across Priority, Status, Work, Personal and Numbers groups and a **Clear mark** option. The Numbers group contains keycap marks `0️⃣` through `9️⃣` and `🔟`. It uses a custom scrollable dialog with a 640-point list (about twice the host selection picker's height) so more marks are visible at once. A marked session shows `[<emoji> <time>]` and clears its special mark the next time you enter it. The badge is display-only and disappears when the plugin stops or reloads. OpenCode's ownership API keys every badge by session ID only: if the same ID exists on several servers, marking or visiting one row also shows that shared badge on the other row with the same ID. **Clear mark** removes the special emoji (restoring the normal visited badge when applicable), not badge state for just one row. The Sessions navigation sidebar renders these badges, but the native pinned-session area does not.
 
 ### Session status badge
 
