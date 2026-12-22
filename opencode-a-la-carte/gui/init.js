@@ -84,12 +84,30 @@ const MARK_DIALOG_ID = "mark-session";
 // The host SelectAsync list caps its scroll area at 220 points. This dialog owns its list height:
 // 640 points makes the whole card roughly twice as tall as that picker while staying under 900.
 const MARK_DIALOG_LIST_HEIGHT = 640;
+const MESSAGE_SEARCH_DIALOG_ID = "message-search";
+const MESSAGE_SEARCH_LIST_HEIGHT = 420;
 // The native browser's contract only accepts http(s) URLs; open explicit, predictable pages.
 const BROWSE_URLS = Object.freeze({
     google: "https://google.com",
     deepseek: "https://chat.deepseek.com",
     opencode: "https://app.opencode.ai/",
 });
+// Bounded retry schedule for failed top-bar location/VCS reads.
+const TOPBAR_RETRY_DELAYS_MS = Object.freeze([2_000, 5_000, 15_000]);
+// Soft pastel tints for the full-width message-footer band, one per assistant turn.
+const MESSAGE_BAND_COLORS = Object.freeze([
+    "avatar-blue",
+    "avatar-green",
+    "avatar-yellow",
+    "avatar-orange",
+    "avatar-pink",
+    "avatar-cyan",
+    "avatar-purple",
+    "avatar-red",
+    "accent",
+    "status-info",
+]);
+const MESSAGE_BAND_OPACITY = 0.07;
 // Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
 const EXPERIMENTAL_OPTIONS_PROMPT =
     "Show all OpenCode experimental options in English as a table: option name, what it does, " +
@@ -116,6 +134,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const System = ctx.GetService("System");
     const Store = ctx.GetService("Store");
     const Composer = ctx.GetService("Composer");
+    const Timeline = ctx.GetService("Timeline");
+    const searchEditor = ctx.CreateEditor("");
     // Shared value published by the app half, plus a Changed notification.
     const menu = Contracts.Use(CONTRACT_ID);
 
@@ -129,6 +149,649 @@ module.exports = plugin.defineWindow((ctx) => {
         const date = new Date(ms);
         const pad = (value) => String(value).padStart(2, "0");
         return `${date.getDate()} ${MONTH_NAMES[date.getMonth()]} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    }
+
+    function formatMessageTimestamp(ms) {
+        const value = Number(ms);
+        if (!Number.isFinite(value) || value <= 0) return "—";
+        const date = new Date(value);
+        const pad = (part) => String(part).padStart(2, "0");
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    }
+
+    function formatCompactNumber(value) {
+        const number = Number(value);
+        if (!Number.isFinite(number) || number <= 0) return "";
+        if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+        if (number >= 1_000) return `${(number / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+        return String(Math.round(number));
+    }
+
+    function messageBandIndex(messageId, turnNumber) {
+        if (Number.isFinite(turnNumber) && turnNumber > 0) return (turnNumber - 1) % MESSAGE_BAND_COLORS.length;
+        let hash = 0;
+        for (let index = 0; index < messageId.length; index += 1) {
+            hash = (hash * 31 + messageId.charCodeAt(index)) >>> 0;
+        }
+        return hash % MESSAGE_BAND_COLORS.length;
+    }
+
+    function messageTurnInfo(sessionId, messageId) {
+        try {
+            const turns = Timeline.Turns(sessionId);
+            if (!Array.isArray(turns)) return null;
+            let assistantNumber = 0;
+            let fallback = null;
+            for (let index = 0; index < turns.length; index += 1) {
+                const turn = turns[index];
+                if (!turn) continue;
+                if (turn.role === "assistant") {
+                    assistantNumber += 1;
+                    if (turn.messageId === messageId) {
+                        return { number: assistantNumber, timestamp: turn.timestamp, text: turn.text || "" };
+                    }
+                }
+                if (!fallback && turn.messageId === messageId) {
+                    fallback = { number: index + 1, timestamp: turn.timestamp, text: turn.text || "" };
+                }
+            }
+            return fallback;
+        } catch {
+            return null;
+        }
+    }
+
+    function messageStatusInfo(completed) {
+        if (completed === true) return { label: "completed", icon: "circle-check" };
+        if (completed === false) return { label: "in progress", icon: "clock" };
+        return { label: "unknown", icon: "help" };
+    }
+
+    function favoriteKey(sessionId, messageId) {
+        return `${sessionId || ""}\u0000${messageId}`;
+    }
+
+    function favoriteMap() {
+        const value = favoriteMessages.Get();
+        return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    }
+
+    function isFavoriteMessage(favorites, sessionId, messageId) {
+        const key = favoriteKey(sessionId, messageId);
+        return Object.hasOwn(favorites, key) && favorites[key] === true;
+    }
+
+    function toggleFavoriteMessage(sessionId, messageId) {
+        try {
+            const current = favoriteMap();
+            const next = { ...current };
+            const key = favoriteKey(sessionId, messageId);
+            if (Object.hasOwn(next, key)) delete next[key];
+            else next[key] = true;
+            favoriteMessages.Set(next);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Favorite message: ${errorText(error)}`);
+        }
+    }
+
+    function renderMessageFooter(_view, props) {
+        if (!props || typeof props.messageId !== "string" || !props.messageId) return null;
+        const messageId = props.messageId;
+        const sessionId = typeof props.sessionId === "string" ? props.sessionId : "";
+        const turn = messageTurnInfo(sessionId, messageId);
+        const timestamp = formatMessageTimestamp(turn?.timestamp);
+        const modelLabel = [props.provider, props.model].filter((part) => typeof part === "string" && part.trim()).join("/");
+        const tokenParts = [
+            ["input", props.inputTokens],
+            ["output", props.outputTokens],
+            ["reasoning", props.reasoningTokens],
+            ["cache read", props.cacheReadTokens],
+            ["cache write", props.cacheWriteTokens],
+        ].filter(([, value]) => Number.isFinite(Number(value)) && Number(value) > 0);
+        const totalTokens = tokenParts.reduce((sum, [, value]) => sum + Number(value), 0);
+        const cost = Number(props.cost);
+        const steps = Number.isFinite(Number(props.steps)) ? Number(props.steps) : 0;
+        const status = messageStatusInfo(props.completed);
+        const favorites = favoriteMap();
+        const favorite = isFavoriteMessage(favorites, sessionId, messageId);
+        const progressParts = [];
+        if (steps > 0) progressParts.push(`${steps} step${steps === 1 ? "" : "s"}`);
+        if (totalTokens > 0) progressParts.push(`${formatCompactNumber(totalTokens)} tok`);
+        const helpLines = [];
+        if (modelLabel) helpLines.push(`Model: ${modelLabel}`);
+        if (steps > 0) helpLines.push(`Steps: ${steps}`);
+        if (tokenParts.length > 0) helpLines.push(`Tokens: ${tokenParts.map(([name, value]) => `${name} ${value}`).join(", ")}`);
+        if (Number.isFinite(cost) && cost > 0) helpLines.push(`Cost: $${cost.toFixed(4)}`);
+        helpLines.push(`Status: ${status.label}`);
+        helpLines.push(`Time: ${timestamp}`);
+        const summary = turn?.text ? String(turn.text).replace(/\s+/g, " ").trim() : "";
+        const tooltipSummary = summary.length > 180 ? `${summary.slice(0, 180)}…` : summary;
+        if (tooltipSummary) helpLines.push(`Summary: ${tooltipSummary}`);
+        helpLines.push(`Message ID: ${messageId}`);
+        const bandColor = MESSAGE_BAND_COLORS[messageBandIndex(messageId, turn?.number)];
+        const content = [
+            ui.text(`#${turn ? turn.number : "?"}`, { key: "message-number", size: 14, weight: "bold", color: "text-strong", noWrap: true }),
+            ui.text(timestamp, { key: "message-time", size: 12, color: "text-weak", mono: true, noWrap: true }),
+        ];
+        if (progressParts.length > 0) {
+            content.push(
+                ui.text(progressParts.join(" · "), {
+                    key: "message-progress",
+                    size: 12,
+                    color: "text-weaker",
+                    noWrap: true,
+                    shrink: false,
+                }),
+            );
+        }
+        content.push(
+            ui.text(summary, {
+                key: "message-summary",
+                grow: 1,
+                shrink: true,
+                minW: 160,
+                size: 12,
+                color: "text-strong",
+                noWrap: true,
+                truncate: true,
+                textAlign: "center",
+            }),
+        );
+        content.push(
+            ui.icon(status.icon, {
+                key: "message-status",
+                size: 14,
+                color: "text-weak",
+                help: `Status: ${status.label}`,
+                label: status.label,
+                shrink: false,
+            }),
+        );
+        content.push(
+            ui.box({
+                key: "message-favorite",
+                role: "button",
+                w: 20,
+                h: 20,
+                center: true,
+                radius: 4,
+                focusable: true,
+                cursor: "pointer",
+                hover: "surface-hover",
+                press: "surface-press",
+                label: favorite ? "Remove message from favorites" : "Add message to favorites",
+                help: favorite ? "Remove from favorites" : "Favorite message",
+                onPress: () => toggleFavoriteMessage(sessionId, messageId),
+            }, [
+                ui.text(favorite ? "♥" : "♡", {
+                    key: "message-favorite-icon",
+                    size: 15,
+                    color: favorite ? "status-danger" : "text-weaker",
+                    noWrap: true,
+                }),
+            ]),
+        );
+        content.push(
+            ui.text(messageId, {
+                key: "message-id",
+                size: 12,
+                color: "text-weak",
+                mono: true,
+                noWrap: true,
+                selectable: true,
+            }),
+        );
+        return ui.box({ key: "message-footer", w: "full", minW: 0, radius: 6, clip: true, help: helpLines.join("\n") }, [
+            ui.box({
+                key: "message-footer-band",
+                pin: { left: 0, top: 0, right: 0, bottom: 0 },
+                fill: bandColor,
+                opacity: MESSAGE_BAND_OPACITY,
+                radius: 6,
+            }),
+            ui.row({ key: "message-footer-content", w: "full", gap: 8, align: "center", px: 10, py: 6, minW: 0, wrap: true }, content),
+        ]);
+    }
+
+    function messageSearchResults(sessionId, query) {
+        let turns = [];
+        try {
+            turns = Timeline.Turns(sessionId);
+        } catch {
+            turns = [];
+        }
+        if (!Array.isArray(turns)) return [];
+        const needles = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const results = [];
+        let assistantNumber = 0;
+        for (const turn of turns) {
+            if (turn?.role !== "assistant") continue;
+            assistantNumber += 1;
+            const timestamp = formatMessageTimestamp(turn.timestamp);
+            const summary = turn.text ? String(turn.text).replace(/\s+/g, " ").trim() : "";
+            const messageId = typeof turn.messageId === "string" ? turn.messageId : "";
+            const haystack = `#${assistantNumber} ${timestamp} ${summary} ${messageId}`.toLowerCase();
+            if (needles.length > 0 && !needles.every((needle) => haystack.includes(needle))) continue;
+            results.push({ number: assistantNumber, timestamp, summary, messageId });
+        }
+        return results.reverse().slice(0, 100);
+    }
+
+    function openMessageSearchResult(sessionId, messageId) {
+        try {
+            if (!Timeline.ScrollToMessage(sessionId, messageId)) {
+                throw new Error("message is not available in the loaded timeline");
+            }
+            ctx.GetService("Dialog").Close();
+        } catch (error) {
+            Toast.Error(PRODUCT, `Search Messages: ${errorText(error)}`);
+        }
+    }
+
+    function renderMessageSearchDialog(view) {
+        const session = Sessions.Routed();
+        const sessionId = session?.id || "";
+        return view.Memo(
+            "message-search-dialog",
+            `${searchEditor.Version()}:${favoriteMessages.Version()}:${sessionId}`,
+            () => {
+                const query = searchEditor.Text();
+                const results = sessionId ? messageSearchResults(sessionId, query) : [];
+                const favorites = favoriteMap();
+                const rows = results.map((result) => {
+                    const favorite = isFavoriteMessage(favorites, sessionId, result.messageId);
+                    return ui.option(
+                        {
+                            key: `message-search-result-${result.messageId}`,
+                            w: "full",
+                            px: 10,
+                            py: 8,
+                            gap: 4,
+                            radius: 6,
+                            focusable: true,
+                            hover: "surface-hover",
+                            press: "surface-press",
+                            label: `#${result.number} ${result.timestamp} ${result.summary || result.messageId}`,
+                            onPress: () => openMessageSearchResult(sessionId, result.messageId),
+                        },
+                        [
+                            ui.row({ w: "full", gap: 8, align: "center" }, [
+                                ui.text(`#${result.number}`, {
+                                    key: "message-search-result-number",
+                                    size: 13,
+                                    weight: "bold",
+                                    color: "text-strong",
+                                    noWrap: true,
+                                }),
+                                ui.text(result.timestamp, {
+                                    key: "message-search-result-time",
+                                    size: 12,
+                                    color: "text-weak",
+                                    mono: true,
+                                    noWrap: true,
+                                }),
+                                favorite
+                                    ? ui.text("♥", {
+                                          key: "message-search-result-favorite",
+                                          size: 13,
+                                          color: "status-danger",
+                                          noWrap: true,
+                                      })
+                                    : null,
+                            ]),
+                            ui.text(result.summary || "(no summary)", {
+                                key: "message-search-result-summary",
+                                w: "full",
+                                size: 13,
+                                color: "text-strong",
+                                noWrap: true,
+                                truncate: true,
+                            }),
+                            ui.text(result.messageId, {
+                                key: "message-search-result-id",
+                                w: "full",
+                                size: 11,
+                                color: "text-weaker",
+                                mono: true,
+                                noWrap: true,
+                                selectable: true,
+                            }),
+                        ],
+                    );
+                });
+                return ui.col({ key: "message-search-root", w: "full", gap: 10 }, [
+                    ui.dialogHeader({
+                        key: "message-search-header",
+                        title: "Search Messages",
+                        description: "Search loaded assistant turns by time, #number, summary words or Message ID.",
+                        closeLabel: "Close",
+                        wrapTitle: false,
+                    }),
+                    ui.field({
+                        key: "message-search-field",
+                        editor: searchEditor,
+                        placeholder: "e.g. 22:43, #7, summary words, msg_…",
+                        icon: "magnifying-glass",
+                        clearable: query.length > 0,
+                        focusDown: "message-search-results",
+                        w: "full",
+                    }),
+                    ui.text(
+                        sessionId
+                            ? `${results.length} match${results.length === 1 ? "" : "es"} in loaded assistant turns`
+                            : "Open a session to search its loaded turns.",
+                        { key: "message-search-count", size: 12, color: "text-weak" },
+                    ),
+                    results.length > 0
+                        ? ui.listbox(
+                              {
+                                  key: "message-search-results",
+                                  w: "full",
+                                  h: MESSAGE_SEARCH_LIST_HEIGHT,
+                                  scrollY: true,
+                                  focusGroup: true,
+                                  px: 2,
+                                  gap: 2,
+                                  label: "Message search results",
+                              },
+                              rows,
+                          )
+                        : ui.text(
+                              sessionId ? "No matching assistant turns." : "Open a session to search.",
+                              { key: "message-search-empty", size: 13, color: "text-weak", py: 12 },
+                          ),
+                ]);
+            },
+        );
+    }
+
+    function openMessageSearch() {
+        try {
+            if (!Sessions.Routed()) throw new Error("no active session");
+            searchEditor.SetText("");
+            ctx.GetService("Dialog").Open(MESSAGE_SEARCH_DIALOG_ID);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Search Messages: ${errorText(error)}`);
+        }
+    }
+
+    function copyTopbarFolder(directory) {
+        try {
+            System.CopyText(directory);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Copy project folder path: ${errorText(error)}`);
+        }
+    }
+
+    function openTopbarReview() {
+        runSessionCommand("review.open", "Review");
+    }
+
+    // Desktop's built-in server appears as `sidecar` in slot props but as `local` from
+    // Servers.Current(); map both to one key so cache epochs and Resource targets agree.
+    function normalizeTopbarServer(value) {
+        const raw = typeof value === "string" && value ? value : Servers.Current() || "";
+        return raw === "sidecar" ? "local" : raw;
+    }
+
+    function locationInfo(resource) {
+        if (resource?.status !== "ready") return null;
+        const payload = resource.json;
+        const info = payload && typeof payload === "object" && "data" in payload ? payload.data : payload;
+        if (!info || typeof info !== "object") return null;
+        const project = info.project && typeof info.project === "object" ? info.project : null;
+        return {
+            directory: typeof info.directory === "string" ? info.directory : "",
+            projectDirectory: project && typeof project.directory === "string" ? project.directory : "",
+            canonical: project && typeof project.canonical === "string" ? project.canonical : "",
+        };
+    }
+
+    function cancelTopbarRetry(kind) {
+        const retry = topbarRetries[kind];
+        if (retry.timer !== null) {
+            clearTimeout(retry.timer);
+            retry.timer = null;
+        }
+    }
+
+    function resetTopbarRetry(kind) {
+        cancelTopbarRetry(kind);
+        topbarRetries[kind].index = 0;
+        topbarRetries[kind].key = "";
+    }
+
+    function resetTopbarRetries() {
+        resetTopbarRetry("location");
+        resetTopbarRetry("vcs");
+    }
+
+    function topbarLookupVersion(kind, key) {
+        return topbarLookupVersions.get(`${kind}\n${key}`) || 0;
+    }
+
+    function bumpTopbarLookupVersion(kind, key) {
+        const mapKey = `${kind}\n${key}`;
+        topbarLookupVersions.set(mapKey, (topbarLookupVersions.get(mapKey) || 0) + 1);
+    }
+
+    function topbarServerEpoch(server) {
+        return topbarServerEpochs.get(server) || 0;
+    }
+
+    function bumpTopbarServerEpoch(server) {
+        topbarServerEpochs.set(server, topbarServerEpoch(server) + 1);
+    }
+
+    function scheduleTopbarRetry(kind, key) {
+        const retry = topbarRetries[kind];
+        if (retry.key !== key) {
+            cancelTopbarRetry(kind);
+            retry.key = key;
+            retry.index = 0;
+        }
+        if (retry.timer !== null || retry.index >= TOPBAR_RETRY_DELAYS_MS.length) return;
+        const delay = TOPBAR_RETRY_DELAYS_MS[retry.index];
+        retry.index += 1;
+        retry.timer = setTimeout(() => {
+            retry.timer = null;
+            bumpTopbarLookupVersion(kind, key);
+            topbarChanged.Fire();
+        }, delay);
+    }
+
+    function renderProjectTopbar(_view, props) {
+        const directory = props && typeof props.directory === "string" ? props.directory : "";
+        if (!directory) return null;
+        const server = normalizeTopbarServer(props && typeof props.server === "string" ? props.server : "");
+        const resourceOptions = server ? { server } : undefined;
+        // Each lookup's version is scoped to its kind, server and exact directory, so retrying
+        // one folder never refetches healthy reads for another folder or server.
+        const lookupKey = `${server}\n${directory}`;
+        const serverEpoch = topbarServerEpoch(server);
+        const locationPath = `/api/location?location%5Bdirectory%5D=${encodeURIComponent(directory)}`;
+        const locationResource = Server.Resource(
+            locationPath,
+            `topbar-location-v1:${serverEpoch}:${topbarLookupVersion("location", lookupKey)}`,
+            false,
+            resourceOptions,
+        );
+        const location = locationInfo(locationResource);
+        const canonical = location?.canonical || "";
+        const projectDirectory = location?.projectDirectory || "";
+        const folderPath = canonical || directory;
+        // Desktop returns server-normalized checkout roots; compare them verbatim so a remote
+        // POSIX checkout is not folded by the client OS.
+        const isWorktree = Boolean(projectDirectory && canonical && projectDirectory !== canonical);
+        const activeCompared = location?.directory || directory;
+        const folderDiffers = Boolean(canonical && activeCompared !== canonical);
+        const vcsPath = `/api/vcs?location%5Bdirectory%5D=${encodeURIComponent(directory)}`;
+        const vcsResource = Server.Resource(
+            vcsPath,
+            `topbar-vcs-v1:${serverEpoch}:${topbarLookupVersion("vcs", lookupKey)}`,
+            false,
+            resourceOptions,
+        );
+        if (locationResource?.status === "error") scheduleTopbarRetry("location", lookupKey);
+        else if (locationResource?.status === "ready") resetTopbarRetry("location");
+        if (vcsResource?.status === "error") scheduleTopbarRetry("vcs", lookupKey);
+        else if (vcsResource?.status === "ready") resetTopbarRetry("vcs");
+        let gitNode = null;
+        if (vcsResource && vcsResource.status === "ready") {
+            const payload = vcsResource.json;
+            const info = payload && typeof payload === "object" && "data" in payload ? payload.data : payload;
+            const provider = info && typeof info.provider === "string" ? info.provider.trim() : "";
+            const branchInfo = info?.branch && typeof info.branch === "object" ? info.branch : null;
+            const current = branchInfo && typeof branchInfo.current === "string" ? branchInfo.current.trim() : "";
+            const defaultBranch = branchInfo && typeof branchInfo.default === "string" ? branchInfo.default.trim() : "";
+            if (provider || current || defaultBranch) {
+                const label = current || "detached";
+                const defaultNote = defaultBranch && defaultBranch !== current ? ` · default ${defaultBranch}` : "";
+                const vcsName = provider === "hg" ? "Mercurial" : "Git";
+                gitNode = ui.row({
+                    key: "project-topbar-git",
+                    role: "button",
+                    label: "Open Review",
+                    gap: 4,
+                    align: "center",
+                    px: 4,
+                    py: 2,
+                    radius: 5,
+                    shrink: false,
+                    focusable: true,
+                    cursor: "pointer",
+                    hover: "surface-hover",
+                    press: "surface-press",
+                    onPress: openTopbarReview,
+                    help: `${current ? `${vcsName} branch ${current}${defaultNote}` : `Detached ${vcsName} HEAD`} · Click to open Review`,
+                }, [
+                    ui.icon("branch", { key: "project-topbar-branch-icon", size: 14, color: "icon-weak" }),
+                    ui.text(label, { key: "project-topbar-branch", size: 12, color: "text-weak", noWrap: true, truncate: true, maxW: 220 }),
+                ]);
+            } else {
+                gitNode = ui.row({
+                    key: "project-topbar-no-git",
+                    role: "button",
+                    label: "Open Review",
+                    gap: 4,
+                    align: "center",
+                    px: 4,
+                    py: 2,
+                    radius: 5,
+                    shrink: false,
+                    focusable: true,
+                    cursor: "pointer",
+                    hover: "surface-hover",
+                    press: "surface-press",
+                    onPress: openTopbarReview,
+                    help: "This folder is not a Git repository · Click to open Review",
+                }, [
+                    ui.icon("circle-ban-sign", { key: "project-topbar-no-git-icon", size: 14, color: "icon-weaker" }),
+                    ui.text("No Git", { key: "project-topbar-no-git-text", size: 12, color: "text-weaker", noWrap: true }),
+                ]);
+            }
+        } else if (vcsResource && vcsResource.status === "error") {
+            gitNode = ui.row({
+                key: "project-topbar-git-error",
+                role: "button",
+                label: "Open Review",
+                gap: 4,
+                align: "center",
+                px: 4,
+                py: 2,
+                radius: 5,
+                shrink: false,
+                focusable: true,
+                cursor: "pointer",
+                hover: "surface-hover",
+                press: "surface-press",
+                onPress: openTopbarReview,
+                help: `${vcsResource.error || "Could not read Git info"} · Click to open Review`,
+            }, [
+                ui.icon("circle-exclamation", { key: "project-topbar-git-error-icon", size: 14, color: "icon-weaker" }),
+                ui.text("Git ?", { key: "project-topbar-git-error-text", size: 12, color: "text-weaker", noWrap: true }),
+            ]);
+        }
+        const children = [
+            ui.row({
+                key: "project-topbar-folder",
+                role: "button",
+                label: `Copy project folder path: ${folderPath}`,
+                gap: 4,
+                align: "center",
+                px: 6,
+                py: 3,
+                radius: 6,
+                shrink: true,
+                minW: 0,
+                cursor: "pointer",
+                focusable: true,
+                hover: "surface-hover",
+                press: "surface-press",
+                help: `Copy project folder path: ${folderPath}`,
+                onPress: () => copyTopbarFolder(folderPath),
+            }, [
+                ui.icon("folder", { key: "project-topbar-folder-icon", size: 14, color: "icon-weak" }),
+                ui.text(folderPath, {
+                    key: "project-topbar-folder-text",
+                    size: 12,
+                    color: "text-weak",
+                    noWrap: true,
+                    truncate: true,
+                    shrink: true,
+                    minW: 0,
+                }),
+            ]),
+            gitNode,
+        ];
+        if (isWorktree) {
+            children.push(
+                ui.row({
+                    key: "project-topbar-worktree",
+                    gap: 4,
+                    align: "center",
+                    shrink: true,
+                    minW: 0,
+                    help: `Git worktree folder: ${directory}`,
+                }, [
+                    ui.icon("outline-worktree", { key: "project-topbar-worktree-icon", size: 14, color: "icon-weak" }),
+                    ui.text(`worktree: ${directory}`, {
+                        key: "project-topbar-worktree-text",
+                        size: 11,
+                        color: "text-weak",
+                        noWrap: true,
+                        truncate: true,
+                        shrink: true,
+                        minW: 0,
+                        maxW: 420,
+                    }),
+                ]),
+            );
+        } else if (folderDiffers) {
+            children.push(
+                ui.row({
+                    key: "project-topbar-actual-folder",
+                    gap: 4,
+                    align: "center",
+                    shrink: true,
+                    minW: 0,
+                    help: `Active folder: ${directory}`,
+                }, [
+                    ui.icon("folder", { key: "project-topbar-actual-folder-icon", size: 14, color: "icon-weaker" }),
+                    ui.text(`folder: ${directory}`, {
+                        key: "project-topbar-actual-folder-text",
+                        size: 11,
+                        color: "text-weak",
+                        noWrap: true,
+                        truncate: true,
+                        shrink: true,
+                        minW: 0,
+                        maxW: 420,
+                    }),
+                ]),
+            );
+        }
+        return ui.row({ key: "project-topbar", w: "full", h: 36, px: 12, gap: 6, align: "center", minW: 0, fill: "surface-1" }, children);
     }
 
     // OpenCode has no separate enter/exit session events; each route change is one transition.
@@ -357,6 +1020,8 @@ module.exports = plugin.defineWindow((ctx) => {
     // Kept in OpenCode's local plugin store, not in server config: a definition changed by a
     // reload or merged from server options has a different fingerprint and asks again.
     const approvedUtilities = Store.Value("approvedUtilities", {});
+    // Message favorites persisted with the app, keyed by session id and message id.
+    const favoriteMessages = Store.Value("favoriteMessages", {});
     // Only the four exact built-in default definitions (original labels, aliases and arguments)
     // are pre-approved. Any configured entry (a literal executable, a custom label, or an alias
     // with extra arguments) must be explicitly confirmed once before it can reach Process.
@@ -1060,6 +1725,15 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     const sessionStatusChanged = ctx.CreateSignal();
+    const topbarChanged = ctx.CreateSignal();
+    const topbarLookupVersions = new Map();
+    const topbarServerEpochs = new Map();
+    const topbarObservedDisconnects = new Set();
+    const topbarRetries = {
+        location: { timer: null, index: 0, key: "" },
+        vcs: { timer: null, index: 0, key: "" },
+    };
+    let topbarServerKey = normalizeTopbarServer(Servers.Current());
     let visibleStatus;
     let activityWatch = null;
     let activityDisposed = false;
@@ -1147,6 +1821,17 @@ module.exports = plugin.defineWindow((ctx) => {
         watch.timer = timer;
     }
 
+    function lastTurnInProgress(sessionId) {
+        try {
+            const turns = Timeline.Turns(sessionId);
+            if (!Array.isArray(turns) || turns.length === 0) return false;
+            const last = turns[turns.length - 1];
+            return Boolean(last && last.role === "assistant" && last.completed === false);
+        } catch {
+            return false;
+        }
+    }
+
     function notePromptSubmitted(submitted) {
         if (activityDisposed) return;
         const session = Sessions.Routed();
@@ -1221,6 +1906,18 @@ module.exports = plugin.defineWindow((ctx) => {
                 showSessionStatus(watch.warning ?? activityPhaseBadge(watch.phase));
                 return;
             }
+            // A plugin reload or status refresh can land on a stale host Idle while the tail
+            // assistant turn is still incomplete. The transcript is authoritative then.
+            if (!event && lastTurnInProgress(session.id)) {
+                const watch = watchForSession(session, false);
+                watch.observedActive = true;
+                watch.confirmedActive = true;
+                watch.provisionalExpired = false;
+                watch.warning = null;
+                if (watch.timer === null) armQuietCheck(watch);
+                showSessionStatus(activityPhaseBadge(watch.phase));
+                return;
+            }
             stopActivityWatch();
             showSessionStatus(SESSION_STATUS_BADGES.idle);
             return;
@@ -1242,6 +1939,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.Disposing.Connect(() => {
         activityDisposed = true;
         stopActivityWatch();
+        resetTopbarRetries();
         if (pendingMarkDialog) {
             const pending = pendingMarkDialog;
             pendingMarkDialog = null;
@@ -1253,6 +1951,29 @@ module.exports = plugin.defineWindow((ctx) => {
             if (ACTIVITY_EVENT_TYPES.has(event.type)) syncSessionStatus(event);
         });
     }
+    // Drop cached VCS reads for every connected server when Desktop observes a branch change.
+    Server.OnEvent("vcs.branch.updated", { allServers: true }).Connect(() => Server.Invalidate("/api/vcs"));
+    // Remember which servers were observed offline across tab switches. Desktop's Connected(true)
+    // for a healthy server switch must keep its cache; returning to a server that was offline
+    // advances only that server's epoch so its location and VCS reads refetch.
+    Server.Connected.Connect((connected) => {
+        const currentServer = normalizeTopbarServer(Servers.Current());
+        if (!connected) {
+            topbarObservedDisconnects.add(currentServer);
+            topbarServerKey = currentServer;
+            return;
+        }
+        const wasDisconnected = topbarObservedDisconnects.delete(currentServer);
+        const serverChanged = currentServer !== topbarServerKey;
+        topbarServerKey = currentServer;
+        if (wasDisconnected) {
+            resetTopbarRetries();
+            bumpTopbarServerEpoch(currentServer);
+            topbarChanged.Fire();
+        } else if (serverChanged) {
+            resetTopbarRetries();
+        }
+    });
     refreshSessionStatus();
 
     ctx.AddSlot({
@@ -1265,6 +1986,18 @@ module.exports = plugin.defineWindow((ctx) => {
                 return ui.badge({ key: "session-status-badge", ...visibleStatus });
             }),
     });
+    ctx.AddSlot({
+        id: "message-footer",
+        at: "session.message.footer",
+        order: 0,
+        render: renderMessageFooter,
+    });
+    ctx.AddSlot({
+        id: "project-topbar",
+        at: "window.top",
+        order: 0,
+        render: renderProjectTopbar,
+    });
 
     ctx.AddDialog({
         id: MARK_DIALOG_ID,
@@ -1272,6 +2005,12 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "normal",
         render: renderMarkDialog,
         onDismiss: () => settleMarkDialog(null, false),
+    });
+    ctx.AddDialog({
+        id: MESSAGE_SEARCH_DIALOG_ID,
+        title: "Search Messages",
+        size: "large",
+        render: renderMessageSearchDialog,
     });
 
     // Also expose Copy Project Path and Mark Session in OpenCode's command palette.
@@ -1292,6 +2031,16 @@ module.exports = plugin.defineWindow((ctx) => {
         group: "Session",
         order: 710,
         run: () => markCurrentSession(),
+    });
+    ctx.AddCommand({
+        id: "search-messages",
+        title: "Search Messages",
+        description: "Search loaded assistant turns by time, number, summary or Message ID",
+        keywords: "search find messages footer time summary message id",
+        group: "Session",
+        order: 712,
+        bind: "mod+alt+shift+m",
+        run: () => openMessageSearch(),
     });
     ctx.AddCommand({
         id: "new-session-in-folder",

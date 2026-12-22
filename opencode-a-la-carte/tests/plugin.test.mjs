@@ -81,12 +81,39 @@ function createScriptSignal() {
 // Keep @opencode/ui nodes as plain objects so tests can inspect the titlebar badge and dialog tree.
 const fakeUi = {
     badge: (props) => ({ type: "badge", props: props ?? {} }),
+    box: (props, children = []) => ({ type: "box", props: props ?? {}, children }),
+    button: (props) => ({ type: "button", props: props ?? {} }),
     col: (props, children = []) => ({ type: "col", props: props ?? {}, children }),
+    field: (props) => ({ type: "field", props: props ?? {} }),
+    icon: (name, props = {}) => ({ type: "icon", name, props }),
     listbox: (props, children = []) => ({ type: "listbox", props: props ?? {}, children }),
     option: (props, children = []) => ({ type: "option", props: props ?? {}, children }),
+    row: (props, children = []) => ({ type: "row", props: props ?? {}, children }),
+    spacer: (props = {}) => ({ type: "spacer", props }),
     text: (content, props = {}) => ({ type: "text", content, props }),
     dialogHeader: (props) => ({ type: "dialogHeader", props: props ?? {} }),
 };
+
+function findUiNode(tree, predicate) {
+    if (!tree || typeof tree !== "object") return null;
+    if (Array.isArray(tree)) {
+        for (const child of tree) {
+            const found = findUiNode(child, predicate);
+            if (found) return found;
+        }
+        return null;
+    }
+    if (predicate(tree)) return tree;
+    return findUiNode(tree.children, predicate);
+}
+
+function uiKey(tree, key) {
+    return findUiNode(tree, (node) => node.props?.key === key);
+}
+
+function folderLabel(tree) {
+    return uiKey(tree, "project-topbar-folder-text")?.content;
+}
 
 function load(relativePath, fakePlugin, bindings = {}) {
     const filename = fileURLToPath(new URL(relativePath, import.meta.url));
@@ -140,13 +167,18 @@ function createMemoryStore() {
     function value(name, initial) {
         const seed = copy(initial);
         const signal = createSignal();
+        let version = 0;
         return {
             Get() {
                 return data.has(name) ? copy(data.get(name)) : copy(seed);
             },
             Set(next) {
                 data.set(name, copy(next));
+                version += 1;
                 signal.fire(copy(next));
+            },
+            Version() {
+                return version;
             },
             Changed: signal,
         };
@@ -184,6 +216,22 @@ const SESSION_OTHER = Object.freeze({
     projectId: "prj_other",
 });
 const DEFAULT_PROJECTS = Object.freeze([{ id: "prj_a", canonical: "C:\\projects\\demo" }]);
+const DEFAULT_VCS_RESPONSE = Object.freeze({
+    ok: true,
+    status: 200,
+    json: {
+        location: { directory: "C:\\worktrees\\demo" },
+        data: { provider: "git", branch: { current: "feature/topbar", default: "main" } },
+    },
+});
+const DEFAULT_LOCATION_RESPONSE = Object.freeze({
+    ok: true,
+    status: 200,
+    json: {
+        directory: "C:\\worktrees\\demo",
+        project: { id: "prj_a", directory: "C:\\worktrees\\demo", canonical: "C:\\projects\\demo" },
+    },
+});
 const DEFAULT_SERVERS = Object.freeze({
     local: { sameMachine: true },
     ssh: { sameMachine: false },
@@ -227,6 +275,8 @@ function createEnvironment(options = {}) {
         projects: options.projects ?? DEFAULT_PROJECTS,
         servers: options.servers ?? DEFAULT_SERVERS,
         projectResponse: options.projectResponse ?? null,
+        vcsResponse: options.vcsResponse ?? DEFAULT_VCS_RESPONSE,
+        locationResponse: options.locationResponse ?? DEFAULT_LOCATION_RESPONSE,
         appEpoch: options.epoch ?? "epoch-app-1",
     };
 
@@ -332,6 +382,11 @@ function createEnvironment(options = {}) {
             sessionMenu: [],
             messageMenu: [],
             requests: [],
+            resources: [],
+            invalidated: [],
+            timelineTurns: [],
+            scrolledMessages: [],
+            serverEventSubscriptions: [],
             deniedRequests: [],
             dialogs: [],
             registeredDialogs: [],
@@ -349,6 +404,12 @@ function createEnvironment(options = {}) {
             projects: winOptions.projects ?? env.projects,
             servers: winOptions.servers ?? env.servers,
             projectResponse: winOptions.projectResponse ?? env.projectResponse,
+            vcsResponse: Object.hasOwn(winOptions, "vcsResponse") ? copy(winOptions.vcsResponse) : copy(env.vcsResponse),
+            locationResponse: Object.hasOwn(winOptions, "locationResponse")
+                ? copy(winOptions.locationResponse)
+                : copy(env.locationResponse),
+            turns: copy(winOptions.turns ?? {}),
+            timelineError: winOptions.timelineError ?? null,
             pluginOptions: winOptions.pluginOptions ?? env.pluginOptions,
             browserAvailable: winOptions.browserAvailable ?? true,
             browserResult: Object.hasOwn(winOptions, "browserResult") ? winOptions.browserResult : { id: "tab-1" },
@@ -369,6 +430,7 @@ function createEnvironment(options = {}) {
             dialogImpl: winOptions.dialogImpl ?? null,
             openDialog: null,
             ownerError: winOptions.ownerError ?? null,
+            scrollResult: winOptions.scrollResult ?? true,
             denyServices: new Set(winOptions.denyServices ?? []),
         };
         const focusChanged = createSignal();
@@ -377,6 +439,7 @@ function createEnvironment(options = {}) {
         const sessionsChanged = createSignal();
         const routedChanged = createSignal();
         const composerSubmitted = createSignal();
+        const serverConnected = createSignal();
         const serverEvents = new Map();
         const slotMemos = new Map();
         const services = {
@@ -471,7 +534,9 @@ function createEnvironment(options = {}) {
                 RoutedChanged: routedChanged,
             },
             Server: {
-                OnEvent(prefix) {
+                Connected: serverConnected,
+                OnEvent(prefix, options) {
+                    calls.serverEventSubscriptions.push({ prefix, options: copy(options) });
                     if (!serverEvents.has(prefix)) serverEvents.set(prefix, createSignal());
                     return serverEvents.get(prefix);
                 },
@@ -479,6 +544,44 @@ function createEnvironment(options = {}) {
                     calls.requests.push({ method, path, body, options: copy(requestOptions) });
                     if (state.projectResponse) return Promise.resolve(copy(state.projectResponse));
                     return Promise.resolve({ ok: true, status: 200, json: copy(state.projects) });
+                },
+                Resource(path, version, items, resourceOptions) {
+                    calls.resources.push({ path, version, items, options: copy(resourceOptions) });
+                    if (path === "/api/vcs" || path.startsWith("/api/vcs?")) {
+                        const response = state.vcsResponse;
+                        if (!response || response.status === 0) return { status: "loading", generation: 0 };
+                        if (response.ok === false) {
+                            return { status: "error", error: response.error || response.text || "VCS failed", generation: 1 };
+                        }
+                        return { status: "ready", json: copy(response.json), generation: 1 };
+                    }
+                    if (path.startsWith("/api/location")) {
+                        const response = state.locationResponse;
+                        if (!response || response.status === 0) return { status: "loading", generation: 0 };
+                        if (response.ok === false) {
+                            return { status: "error", error: response.error || response.text || "Location failed", generation: 1 };
+                        }
+                        return { status: "ready", json: copy(response.json), generation: 1 };
+                    }
+                    if (path === "/api/project") {
+                        const response = state.projectResponse;
+                        if (response) {
+                            if (response.status === 0) return { status: "loading", generation: 0 };
+                            if (response.ok === false) {
+                                return {
+                                    status: "error",
+                                    error: response.error || response.text || "Project failed",
+                                    generation: 1,
+                                };
+                            }
+                            return { status: "ready", json: copy(response.json), generation: 1 };
+                        }
+                        return { status: "ready", json: copy(state.projects), generation: 1 };
+                    }
+                    return { status: "error", error: `no fake resource for ${path}`, generation: 1 };
+                },
+                Invalidate(prefix) {
+                    calls.invalidated.push(prefix);
                 },
             },
             Servers: {
@@ -553,10 +656,51 @@ function createEnvironment(options = {}) {
                     calls.composerFocus += 1;
                 },
             },
+            Timeline: {
+                Turns(sessionId) {
+                    const sid = sessionId ?? state.route?.sessionId ?? "";
+                    calls.timelineTurns.push(sid);
+                    if (state.timelineError) throw state.timelineError;
+                    return copy(state.turns[sid] ?? []);
+                },
+                ScrollToMessage(sessionId, messageId) {
+                    calls.scrolledMessages.push({ sessionId, messageId });
+                    return state.scrollResult;
+                },
+            },
         };
+        let searchEditor;
         factory({
             FocusChanged: focusChanged,
             Disposing: disposing,
+            CreateEditor(initial = "") {
+                let text = String(initial ?? "");
+                let version = 0;
+                const changed = createSignal();
+                const submitted = createSignal();
+                searchEditor = {
+                    Text: () => text,
+                    SetText(next) {
+                        text = String(next);
+                        version += 1;
+                        changed.fire(text);
+                    },
+                    Version: () => version,
+                    Changed: changed,
+                    Submitted: submitted,
+                    FocusChanged: createSignal(),
+                    KeyPressed: createSignal(),
+                    Focus() {},
+                    Blur() {},
+                    SelectAll() {},
+                    Insert() {},
+                    Undo() {},
+                    Redo() {},
+                    Focused: () => false,
+                };
+                calls.searchEditor = searchEditor;
+                return searchEditor;
+            },
             CreateSignal() {
                 const signal = createScriptSignal();
                 calls.signals.push(signal);
@@ -631,9 +775,39 @@ function createEnvironment(options = {}) {
                 env.activate();
                 routedChanged.fire(copy(state.routed));
             },
-            renderSlot(id) {
-                const slot = calls.slots.find((entry) => entry.id === id);
+            setTurns(turns, sessionId = state.route?.sessionId ?? "ses_a") {
+                state.turns[sessionId] = copy(turns);
+            },
+            setVcsResponse(response) {
+                state.vcsResponse = copy(response);
+            },
+            setLocationResponse(response) {
+                state.locationResponse = copy(response);
+            },
+            emitServerEvent(type, serverId = "local", data = {}) {
+                const event = { type, serverId, data };
+                for (const [prefix, signal] of serverEvents) {
+                    if (type.startsWith(prefix)) signal.fire(event);
+                }
+            },
+            setServerConnected(connected) {
+                serverConnected.fire(Boolean(connected));
+            },
+            setCurrentServer(key) {
+                state.currentServer = key;
+            },
+            renderSlot(id, props = {}) {
+                const slot =
+                    calls.slots.find((entry) => entry.id === id) ?? calls.slots.find((entry) => entry.at === id);
                 assert.ok(slot, `slot ${id} should be registered`);
+                const defaults =
+                    id === "session.message.footer"
+                        ? { sessionId: state.route?.sessionId ?? "ses_a" }
+                        : {
+                              server: "local",
+                              directory: "C:\\worktrees\\demo",
+                              sessionId: state.route?.sessionId ?? undefined,
+                          };
                 return slot.render(
                     {
                         Memo(key, version, build) {
@@ -648,7 +822,7 @@ function createEnvironment(options = {}) {
                             return callback;
                         },
                     },
-                    { server: "local", directory: "C:\\worktrees\\demo" },
+                    { ...defaults, ...props },
                 );
             },
             markDialog() {
@@ -689,6 +863,40 @@ function createEnvironment(options = {}) {
                 const dialog = this.markDialog();
                 dialog.spec.onDismiss();
                 state.openDialog = null;
+            },
+            setSearchText(text) {
+                assert.ok(calls.searchEditor, "Search Messages should create an editor");
+                calls.searchEditor.SetText(text);
+            },
+            messageSearchDialog() {
+                assert.equal(state.openDialog, "message-search");
+                const opened = calls.openedDialogs.at(-1);
+                assert.equal(opened?.id, "message-search");
+                const spec = calls.registeredDialogs.find((entry) => entry.id === opened.id);
+                assert.ok(spec, "search dialog should be registered");
+                const tree = spec.render(
+                    {
+                        Memo(_key, _version, build) {
+                            return build();
+                        },
+                        Handler(callback) {
+                            return callback;
+                        },
+                    },
+                    {},
+                );
+                const options = [];
+                const walk = (node) => {
+                    if (!node) return;
+                    if (Array.isArray(node)) {
+                        for (const child of node) walk(child);
+                        return;
+                    }
+                    if (node.type === "option") options.push(node);
+                    if (Array.isArray(node.children)) walk(node.children);
+                };
+                walk(tree);
+                return { id: opened.id, spec, tree, options };
             },
         };
         env.windows.push(window);
@@ -1374,19 +1582,701 @@ test("window command and surface menu contribution ids are unique", () => {
     assert.equal(new Set(ids).size, ids.length, `duplicate window contribution ids: ${ids.join(", ")}`);
 });
 
-test("only the permanent titlebar session-status badge is registered; temporary UI Lab markers are gone", () => {
+test("permanent titlebar, message footer, and window top slots are registered; temporary UI Lab markers are gone", () => {
     const env = createEnvironment();
     const win = env.addWindow();
-    assert.equal(win.calls.signals.length, 1);
+    assert.equal(win.calls.signals.length, 2);
     assert.deepEqual(
         win.calls.slots.map((slot) => ({ id: slot.id, at: slot.at })),
-        [{ id: "session-status", at: "titlebar.end" }],
+        [
+            { id: "session-status", at: "titlebar.end" },
+            { id: "message-footer", at: "session.message.footer" },
+            { id: "project-topbar", at: "window.top" },
+        ],
     );
     const badge = win.renderSlot("session-status");
     assert.deepEqual(badge, {
         type: "badge",
         props: { key: "session-status-badge", text: "◾ Idle", help: "No turn is running", variant: "neutral" },
     });
+});
+
+test("message footer shows a per-turn tinted band, centered summary, metadata, and selectable message id", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const stamp = new Date(2026, 11, 21, 18, 1, 5).getTime();
+    const messageId = "msg_01J9Z8Y7X6W5V4T3S2R1Q0P9NM";
+    win.setTurns([
+        { id: "u1", messageId: "u1", role: "user", text: "Question", timestamp: stamp - 5000, steps: 1, completed: true },
+        { id: "a1", messageId: "a1", role: "assistant", text: "First", timestamp: stamp - 4000, steps: 1, completed: true },
+        { id: "u2", messageId: "u2", role: "user", text: "Second", timestamp: stamp - 1000, steps: 1, completed: true },
+        { id: messageId, messageId, role: "assistant", text: "  Final  answer\nwith details ", timestamp: stamp, steps: 4, completed: true },
+    ]);
+    const footer = win.renderSlot("session.message.footer", {
+        sessionId: "ses_a",
+        messageId,
+        provider: "deepseek",
+        model: "deepseek-flash",
+        inputTokens: 1000,
+        outputTokens: 500,
+        reasoningTokens: 0,
+        cacheReadTokens: 250,
+        cacheWriteTokens: 0,
+        cost: 0.0123,
+        steps: 4,
+        completed: true,
+    });
+
+    assert.equal(footer.type, "box");
+    assert.equal(footer.props.key, "message-footer");
+    assert.equal(footer.props.w, "full");
+    assert.ok(win.calls.timelineTurns.includes("ses_a"));
+    const band = uiKey(footer, "message-footer-band");
+    assert.equal(band.type, "box");
+    assert.equal(band.props.fill, "avatar-green");
+    assert.equal(band.props.opacity, 0.07);
+    assert.equal(band.props.pin.top, 0);
+    assert.equal(band.props.pin.left, 0);
+    assert.equal(band.props.pin.right, 0);
+    assert.equal(band.props.pin.bottom, 0);
+    const content = uiKey(footer, "message-footer-content");
+    assert.equal(content.type, "row");
+    assert.equal(content.props.wrap, true);
+    assert.equal(content.props.px, 10);
+    assert.equal(content.props.py, 6);
+    assert.equal(uiKey(footer, "message-number").content, "#2");
+    assert.equal(uiKey(footer, "message-number").props.size, 14);
+    assert.equal(uiKey(footer, "message-number").props.weight, "bold");
+    assert.equal(uiKey(footer, "message-time").content, "2026-12-21 18:01:05");
+    assert.equal(uiKey(footer, "message-time").props.size, 12);
+    const summary = uiKey(footer, "message-summary");
+    assert.equal(summary.content, "Final answer with details");
+    assert.equal(summary.props.size, 12);
+    assert.equal(summary.props.grow, 1);
+    assert.equal(summary.props.color, "text-strong");
+    assert.equal(summary.props.truncate, true);
+    assert.equal(summary.props.textAlign, "center");
+    assert.equal(summary.props.minW, 160);
+    assert.equal(uiKey(footer, "message-progress").content, "4 steps · 1.8k tok");
+    assert.equal(uiKey(footer, "message-progress").props.size, 12);
+    assert.equal(uiKey(footer, "message-progress").props.color, "text-weaker");
+    const statusNode = uiKey(footer, "message-status");
+    assert.equal(statusNode.type, "icon");
+    assert.equal(statusNode.name, "circle-check");
+    assert.equal(statusNode.props.size, 14);
+    assert.equal(statusNode.props.color, "text-weak");
+    assert.equal(statusNode.props.help, "Status: completed");
+    assert.equal(statusNode.props.label, "completed");
+    const favoriteNode = uiKey(footer, "message-favorite");
+    assert.equal(favoriteNode.type, "box");
+    assert.equal(favoriteNode.props.role, "button");
+    assert.equal(favoriteNode.props.label, "Add message to favorites");
+    assert.equal(uiKey(footer, "message-favorite-icon").content, "♡");
+    assert.equal(uiKey(footer, "message-favorite-icon").props.color, "text-weaker");
+    assert.deepEqual(
+        content.children.map((child) => child.props.key),
+        ["message-number", "message-time", "message-progress", "message-summary", "message-status", "message-favorite", "message-id"],
+    );
+    assert.doesNotMatch(JSON.stringify(content.children), /deepseek\/deepseek-flash/, "model stays in the tooltip, not the visible strip");
+    const idNode = uiKey(footer, "message-id");
+    assert.equal(idNode.content, messageId);
+    assert.equal(idNode.content.length, 30);
+    assert.equal(idNode.props.size, 12);
+    assert.equal(idNode.props.mono, true);
+    assert.equal(idNode.props.selectable, true);
+    assert.equal(idNode.props.noWrap, true);
+    assert.match(footer.props.help, /Model: deepseek\/deepseek-flash/);
+    assert.match(footer.props.help, /Steps: 4/);
+    assert.match(footer.props.help, /Tokens: input 1000, output 500, cache read 250/);
+    assert.match(footer.props.help, /Cost: \$0\.0123/);
+    assert.match(footer.props.help, /Status: completed/);
+    assert.match(footer.props.help, /Time: 2026-12-21 18:01:05/);
+    assert.match(footer.props.help, /Summary: Final answer with details/);
+    assert.ok(footer.props.help.includes(`Message ID: ${messageId}`));
+
+    const firstTurn = win.renderSlot("session.message.footer", {
+        sessionId: "ses_a",
+        messageId: "a1",
+        steps: 1,
+        completed: true,
+    });
+    assert.notEqual(uiKey(firstTurn, "message-footer-band").props.fill, band.props.fill);
+    assert.equal(uiKey(firstTurn, "message-footer-band").props.fill, "avatar-blue");
+});
+
+test("message footer tolerates missing turn data, Timeline failures, and absent optional metrics", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const footer = win.renderSlot("session.message.footer", {
+        sessionId: "ses_a",
+        messageId: "msg_unknown",
+        inputTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        cost: 0,
+        steps: 0,
+        completed: false,
+    });
+    assert.equal(uiKey(footer, "message-number").content, "#?");
+    assert.equal(uiKey(footer, "message-time").content, "—");
+    assert.equal(uiKey(footer, "message-summary").content, "");
+    assert.equal(uiKey(footer, "message-progress"), null);
+    assert.equal(uiKey(footer, "message-status").type, "icon");
+    assert.equal(uiKey(footer, "message-status").name, "clock");
+    assert.equal(uiKey(footer, "message-status").props.help, "Status: in progress");
+    assert.equal(uiKey(footer, "message-favorite-icon").content, "♡");
+    assert.equal(uiKey(footer, "message-id").content, "msg_unknown");
+    assert.equal(uiKey(footer, "message-footer-band").props.opacity, 0.07);
+    assert.match(footer.props.help, /Status: in progress/);
+    assert.doesNotMatch(footer.props.help, /Model:|Tokens:|Cost:/);
+    assert.equal(win.renderSlot("session.message.footer", { sessionId: "ses_a" }), null);
+
+    const broken = env.addWindow({ timelineError: new Error("timeline unavailable") });
+    const fallback = broken.renderSlot("session.message.footer", {
+        sessionId: "ses_a",
+        messageId: "msg_after_error",
+        completed: true,
+    });
+    assert.equal(uiKey(fallback, "message-number").content, "#?");
+    assert.equal(uiKey(fallback, "message-time").content, "—");
+    assert.equal(uiKey(fallback, "message-id").content, "msg_after_error");
+});
+
+test("message favorite toggles persist in the plugin store and tint the heart bright", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const messageId = "msg_01J9Z8Y7X6W5V4T3S2R1Q0P9NM";
+    win.setTurns([
+        { id: "u1", messageId: "u1", role: "user", text: "Question", timestamp: 1, steps: 1, completed: true },
+        { id: messageId, messageId, role: "assistant", text: "Answer text", timestamp: new Date(2026, 11, 22, 6, 0, 0).getTime(), steps: 1, completed: true },
+    ]);
+    const props = { sessionId: "ses_a", messageId, steps: 1, completed: true };
+    let footer = win.renderSlot("session.message.footer", props);
+    assert.equal(uiKey(footer, "message-favorite-icon").content, "♡");
+    uiKey(footer, "message-favorite").props.onPress();
+    footer = win.renderSlot("session.message.footer", props);
+    assert.equal(uiKey(footer, "message-favorite-icon").content, "♥");
+    assert.equal(uiKey(footer, "message-favorite-icon").props.color, "status-danger");
+    assert.equal(uiKey(footer, "message-favorite").props.label, "Remove message from favorites");
+
+    // Another window in the same environment reads the shared saved favorite.
+    const second = env.addWindow();
+    second.setTurns([
+        { id: "u1", messageId: "u1", role: "user", text: "Question", timestamp: 1, steps: 1, completed: true },
+        { id: messageId, messageId, role: "assistant", text: "Answer text", timestamp: new Date(2026, 11, 22, 6, 0, 0).getTime(), steps: 1, completed: true },
+    ]);
+    assert.equal(uiKey(second.renderSlot("session.message.footer", props), "message-favorite-icon").content, "♥");
+
+    uiKey(footer, "message-favorite").props.onPress();
+    footer = win.renderSlot("session.message.footer", props);
+    assert.equal(uiKey(footer, "message-favorite-icon").content, "♡");
+});
+
+test("Search Messages filters loaded assistant turns by time, number, summary, and Message ID and jumps to the result", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    win.setTurns([
+        { id: "u1", messageId: "u1", role: "user", text: "First question", timestamp: 1, steps: 1, completed: true },
+        { id: "a1", messageId: "a1", role: "assistant", text: "Deploy the router", timestamp: new Date(2026, 11, 21, 22, 43, 5).getTime(), steps: 1, completed: true },
+        { id: "u2", messageId: "u2", role: "user", text: "Second question", timestamp: 2, steps: 1, completed: true },
+        { id: "msg_favorite_000000000000000000", messageId: "msg_favorite_000000000000000000", role: "assistant", text: "Fix the sidebar scroll", timestamp: new Date(2026, 11, 22, 9, 15, 0).getTime(), steps: 1, completed: true },
+    ]);
+    // Favorite the second assistant turn so the search result shows its heart.
+    const secondFooter = win.renderSlot("session.message.footer", {
+        sessionId: "ses_a",
+        messageId: "msg_favorite_000000000000000000",
+        steps: 1,
+        completed: true,
+    });
+    uiKey(secondFooter, "message-favorite").props.onPress();
+
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    let dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 2);
+    const field = uiKey(dialog.tree, "message-search-field");
+    assert.equal(field.type, "field");
+    assert.equal(field.props.icon, "magnifying-glass");
+    assert.equal(field.props.focusDown, "message-search-results");
+    assert.equal(dialog.options[0].props.key, "message-search-result-msg_favorite_000000000000000000");
+    assert.equal(uiKey(dialog.options[0], "message-search-result-favorite").content, "♥");
+
+    win.setSearchText("22:43");
+    dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(dialog.options[0].props.key, "message-search-result-a1");
+    assert.equal(uiKey(dialog.options[0], "message-search-result-summary").content, "Deploy the router");
+    assert.match(uiKey(dialog.options[0], "message-search-result-time").content, /22:43:05$/);
+    dialog.options[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: "ses_a", messageId: "a1" }]);
+    assert.equal(win.state.openDialog, null);
+
+    command.run();
+    win.setSearchText("msg_favorite");
+    dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(dialog.options[0].props.key, "message-search-result-msg_favorite_000000000000000000");
+
+    command.run();
+    win.setSearchText("#1");
+    dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(dialog.options[0].props.key, "message-search-result-a1");
+
+    command.run();
+    win.setSearchText("sidebar scroll");
+    dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(dialog.options[0].props.key, "message-search-result-msg_favorite_000000000000000000");
+
+    command.run();
+    win.setSearchText("no-such-message");
+    dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 0);
+    assert.equal(uiKey(dialog.tree, "message-search-empty").content, "No matching assistant turns.");
+});
+
+test("window.top uses /api/location to show project folder, Git branch, worktree folder, and copies the project path", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const topbar = win.renderSlot("window.top");
+
+    assert.equal(topbar.type, "row");
+    assert.equal(topbar.props.key, "project-topbar");
+    assert.equal(topbar.props.px, 12);
+    assert.equal(topbar.props.h, 36);
+    assert.equal(topbar.props.pb, undefined);
+    assert.equal(topbar.props.gap, 6);
+    assert.equal(topbar.props.align, "center");
+    assert.equal(topbar.props.fill, "surface-1");
+    const folder = uiKey(topbar, "project-topbar-folder");
+    assert.equal(folder.type, "row");
+    assert.equal(folder.props.role, "button");
+    assert.equal(folder.props.label, "Copy project folder path: C:\\projects\\demo");
+    assert.equal(folder.props.help, "Copy project folder path: C:\\projects\\demo");
+    assert.equal(folder.props.cursor, "pointer");
+    assert.equal(folder.props.shrink, true);
+    assert.equal(folder.props.minW, 0);
+    const folderIcon = uiKey(topbar, "project-topbar-folder-icon");
+    assert.equal(folderIcon.type, "icon");
+    assert.equal(folderIcon.name, "folder");
+    assert.equal(folderIcon.props.key, "project-topbar-folder-icon");
+    const folderText = uiKey(topbar, "project-topbar-folder-text");
+    assert.equal(folderText.content, "C:\\projects\\demo");
+    assert.equal(folderText.props.size, 12);
+    assert.equal(folderText.props.noWrap, true);
+    assert.equal(folderText.props.truncate, true);
+    assert.equal(folderText.props.shrink, true);
+    assert.equal(folderText.props.minW, 0);
+    assert.equal(folderText.props.maxW, undefined);
+    folder.props.onPress();
+    assert.deepEqual(win.calls.copied, ["C:\\projects\\demo"]);
+
+    const git = uiKey(topbar, "project-topbar-git");
+    assert.ok(git);
+    assert.equal(git.props.role, "button");
+    assert.equal(git.props.label, "Open Review");
+    assert.equal(git.props.cursor, "pointer");
+    git.props.onPress();
+    assert.deepEqual(win.calls.commands, ["review.open"], "clicking the Git indicator opens the built-in Review panel");
+    assert.deepEqual(uiKey(topbar, "project-topbar-branch-icon"), {
+        type: "icon",
+        name: "branch",
+        props: { key: "project-topbar-branch-icon", size: 14, color: "icon-weak" },
+    });
+    assert.equal(uiKey(topbar, "project-topbar-branch").content, "feature/topbar");
+    assert.equal(uiKey(topbar, "project-topbar-branch").props.size, 12);
+    assert.match(git.props.help, /Git branch feature\/topbar · default main/);
+
+    const worktree = uiKey(topbar, "project-topbar-worktree");
+    assert.ok(worktree);
+    assert.equal(uiKey(topbar, "project-topbar-worktree-icon").name, "outline-worktree");
+    assert.equal(uiKey(topbar, "project-topbar-worktree-text").content, "worktree: C:\\worktrees\\demo");
+    assert.equal(uiKey(topbar, "project-topbar-worktree-text").props.size, 11);
+    assert.equal(worktree.props.help, "Git worktree folder: C:\\worktrees\\demo");
+    assert.equal(uiKey(topbar, "project-topbar-actual-folder"), null);
+
+    const locationCall = win.calls.resources.find((entry) => entry.path.startsWith("/api/location?"));
+    assert.ok(locationCall);
+    assert.equal(locationCall.path, "/api/location?location%5Bdirectory%5D=C%3A%5Cworktrees%5Cdemo");
+    assert.equal(locationCall.version, "topbar-location-v1:0:0");
+    assert.equal(locationCall.items, false);
+    assert.deepEqual(locationCall.options, { server: "local" });
+    const vcsCall = win.calls.resources.find((entry) => entry.path.startsWith("/api/vcs?"));
+    assert.ok(vcsCall);
+    assert.equal(vcsCall.path, "/api/vcs?location%5Bdirectory%5D=C%3A%5Cworktrees%5Cdemo");
+    assert.equal(vcsCall.version, "topbar-vcs-v1:0:0");
+    assert.equal(vcsCall.items, false);
+    assert.deepEqual(vcsCall.options, { server: "local" });
+
+    // Drafts have no sessionId, but the location lookup still resolves their worktree.
+    const draftTopbar = win.renderSlot("window.top", { sessionId: undefined });
+    assert.equal(folderLabel(draftTopbar), "C:\\projects\\demo");
+    assert.equal(uiKey(draftTopbar, "project-topbar-worktree-text").content, "worktree: C:\\worktrees\\demo");
+});
+
+test("window.top distinguishes checkout subdirectories, matching folders, non-Git folders, and detached Git worktrees", () => {
+    const env = createEnvironment({
+        locationResponse: {
+            ok: true,
+            status: 200,
+            json: {
+                directory: "C:\\worktrees\\demo",
+                project: { id: "prj_a", directory: "C:\\worktrees\\demo", canonical: "C:\\worktrees\\demo" },
+            },
+        },
+        vcsResponse: { ok: true, status: 200, json: { data: { branch: {} } } },
+    });
+    const win = env.addWindow();
+    const topbar = win.renderSlot("window.top");
+    assert.equal(folderLabel(topbar), "C:\\worktrees\\demo");
+    assert.equal(uiKey(topbar, "project-topbar-worktree"), null);
+    assert.equal(uiKey(topbar, "project-topbar-actual-folder"), null);
+    assert.equal(uiKey(topbar, "project-topbar-git"), null);
+    assert.equal(uiKey(topbar, "project-topbar-branch-icon"), null);
+    const noGit = uiKey(topbar, "project-topbar-no-git");
+    assert.ok(noGit);
+    assert.equal(uiKey(topbar, "project-topbar-no-git-icon").name, "circle-ban-sign");
+    assert.equal(uiKey(topbar, "project-topbar-no-git-text").content, "No Git");
+    assert.match(noGit.props.help, /This folder is not a Git repository/);
+    assert.equal(noGit.props.role, "button");
+    noGit.props.onPress();
+    assert.deepEqual(win.calls.commands, ["review.open"]);
+
+    const subdirEnv = createEnvironment({
+        locationResponse: {
+            ok: true,
+            status: 200,
+            json: {
+                directory: "C:\\repo\\src",
+                project: { id: "prj_a", directory: "C:\\repo", canonical: "C:\\repo" },
+            },
+        },
+    });
+    const subdirWin = subdirEnv.addWindow();
+    const subdirBar = subdirWin.renderSlot("window.top", { directory: "C:\\repo\\src" });
+    assert.equal(folderLabel(subdirBar), "C:\\repo");
+    assert.equal(uiKey(subdirBar, "project-topbar-worktree"), null);
+    const actual = uiKey(subdirBar, "project-topbar-actual-folder");
+    assert.ok(actual);
+    assert.equal(uiKey(subdirBar, "project-topbar-actual-folder-icon").name, "folder");
+    assert.equal(uiKey(subdirBar, "project-topbar-actual-folder-text").content, "folder: C:\\repo\\src");
+    assert.equal(actual.props.help, "Active folder: C:\\repo\\src");
+
+    const detached = env.addWindow({
+        vcsResponse: { ok: true, status: 200, json: { data: { provider: "git", branch: { default: "main" } } } },
+    });
+    const detachedTopbar = detached.renderSlot("window.top");
+    assert.equal(uiKey(detachedTopbar, "project-topbar-branch").content, "detached");
+    assert.match(uiKey(detachedTopbar, "project-topbar-git").props.help, /^Detached Git HEAD/);
+});
+
+test("window.top preserves exact POSIX paths with trailing spaces for lookup, display, and copying", () => {
+    const worktreeDirectory = "/repo/worktree ";
+    const env = createEnvironment({
+        platform: "linux",
+        locationResponse: {
+            ok: true,
+            status: 200,
+            json: {
+                directory: worktreeDirectory,
+                project: { id: "prj_a", directory: worktreeDirectory, canonical: "/repo/main" },
+            },
+        },
+        vcsResponse: { ok: true, status: 200, json: { data: { provider: "git", branch: { current: "dev" } } } },
+    });
+    const win = env.addWindow();
+    const topbar = win.renderSlot("window.top", { directory: worktreeDirectory });
+    assert.equal(folderLabel(topbar), "/repo/main");
+    assert.equal(uiKey(topbar, "project-topbar-worktree-text").content, `worktree: ${worktreeDirectory}`);
+    assert.equal(uiKey(topbar, "project-topbar-worktree").props.help, `Git worktree folder: ${worktreeDirectory}`);
+    const locationCall = win.calls.resources.find((entry) => entry.path.startsWith("/api/location?"));
+    assert.equal(locationCall.path, "/api/location?location%5Bdirectory%5D=%2Frepo%2Fworktree%20");
+    const vcsCall = win.calls.resources.find((entry) => entry.path.startsWith("/api/vcs?"));
+    assert.equal(vcsCall.path, "/api/vcs?location%5Bdirectory%5D=%2Frepo%2Fworktree%20");
+
+    const pending = env.addWindow({ locationResponse: null });
+    const pendingBar = pending.renderSlot("window.top", { directory: worktreeDirectory });
+    const folder = uiKey(pendingBar, "project-topbar-folder");
+    assert.equal(folder.props.label, `Copy project folder path: ${worktreeDirectory}`);
+    assert.equal(folderLabel(pendingBar), worktreeDirectory);
+    folder.props.onPress();
+    assert.deepEqual(pending.calls.copied, [worktreeDirectory]);
+});
+
+test("window.top handles lookup errors, loading, empty folders, and refreshes branches from all servers", () => {
+    const env = createEnvironment({
+        locationResponse: { ok: false, status: 503, error: "location offline" },
+        vcsResponse: { ok: false, status: 503, error: "vcs offline" },
+    });
+    const win = env.addWindow();
+    const topbar = win.renderSlot("window.top");
+    assert.equal(folderLabel(topbar), "C:\\worktrees\\demo");
+    const error = uiKey(topbar, "project-topbar-git-error");
+    assert.ok(error);
+    assert.ok(error.props.help.includes("vcs offline"));
+    assert.equal(uiKey(topbar, "project-topbar-git-error-icon").name, "circle-exclamation");
+    assert.equal(uiKey(topbar, "project-topbar-git-error-text").content, "Git ?");
+    assert.equal(uiKey(topbar, "project-topbar-no-git"), null);
+    assert.equal(uiKey(topbar, "project-topbar-worktree"), null);
+
+    assert.ok(
+        win.calls.serverEventSubscriptions.some(
+            (entry) => entry.prefix === "vcs.branch.updated" && entry.options?.allServers === true,
+        ),
+    );
+    win.setVcsResponse({ ok: true, status: 200, json: { data: { provider: "git", branch: { current: "dev" } } } });
+    win.emitServerEvent("vcs.branch.updated", "ssh", { branch: "dev" });
+    assert.deepEqual(win.calls.invalidated, ["/api/vcs"]);
+    const refreshed = win.renderSlot("window.top");
+    assert.equal(uiKey(refreshed, "project-topbar-branch").content, "dev");
+    assert.equal(uiKey(refreshed, "project-topbar-git-error"), null);
+
+    const loadingWindow = env.addWindow({ vcsResponse: null, locationResponse: null });
+    const loading = loadingWindow.renderSlot("window.top");
+    assert.equal(folderLabel(loading), "C:\\worktrees\\demo");
+    assert.equal(uiKey(loading, "project-topbar-git"), null);
+    assert.equal(uiKey(loading, "project-topbar-git-error"), null);
+    assert.equal(uiKey(loading, "project-topbar-no-git"), null);
+    assert.equal(uiKey(loading, "project-topbar-worktree"), null);
+    assert.equal(loadingWindow.renderSlot("window.top", { directory: "" }), null);
+    assert.equal(loadingWindow.renderSlot("window.top", { directory: undefined }), null);
+
+    const pendingLocation = env.addWindow({ locationResponse: { ok: true, status: 0, json: null } });
+    const pendingTopbar = pendingLocation.renderSlot("window.top");
+    assert.equal(folderLabel(pendingTopbar), "C:\\worktrees\\demo");
+    assert.equal(uiKey(pendingTopbar, "project-topbar-worktree"), null);
+});
+
+test("window.top retries only the failed lookup with bounded backoff and preserves healthy cache versions", () => {
+    const env = createEnvironment({
+        locationResponse: { ok: false, status: 503, error: "location offline" },
+        vcsResponse: { ok: false, status: 503, error: "vcs offline" },
+    });
+    const win = env.addWindow();
+    const topbarSignal = win.calls.signals[1];
+    win.renderSlot("window.top");
+    assert.equal(win.timers.pending.size, 2);
+    win.timers.advance(1999);
+    assert.equal(topbarSignal.Version(), 0);
+    win.timers.advance(1);
+    assert.equal(topbarSignal.Version(), 2);
+    assert.equal(win.timers.pending.size, 0);
+    win.renderSlot("window.top");
+    assert.deepEqual(
+        win.calls.resources.slice(-2).map((entry) => [entry.path.split("?")[0], entry.version]),
+        [
+            ["/api/location", "topbar-location-v1:0:1"],
+            ["/api/vcs", "topbar-vcs-v1:0:1"],
+        ],
+    );
+    assert.equal(win.timers.pending.size, 2);
+    win.timers.advance(5000);
+    assert.equal(topbarSignal.Version(), 4);
+    win.renderSlot("window.top");
+    win.timers.advance(15000);
+    assert.equal(topbarSignal.Version(), 6);
+    win.renderSlot("window.top");
+    assert.equal(win.timers.pending.size, 0, "retry schedule is bounded");
+    win.renderSlot("window.top");
+    assert.equal(win.timers.pending.size, 0);
+
+    // A healthy location keeps its version while only the VCS lookup retries.
+    const vcsEnv = createEnvironment({ vcsResponse: { ok: false, status: 503, error: "vcs offline" } });
+    const vcsWin = vcsEnv.addWindow();
+    vcsWin.renderSlot("window.top");
+    assert.equal(folderLabel(vcsWin.renderSlot("window.top")), "C:\\projects\\demo");
+    assert.equal(vcsWin.timers.pending.size, 1);
+    vcsWin.setVcsResponse(DEFAULT_VCS_RESPONSE);
+    vcsWin.timers.advance(2000);
+    const afterVcsRetry = vcsWin.renderSlot("window.top");
+    assert.equal(uiKey(afterVcsRetry, "project-topbar-branch").content, "feature/topbar");
+    assert.deepEqual(
+        vcsWin.calls.resources.slice(-2).map((entry) => [entry.path.split("?")[0], entry.version]),
+        [
+            ["/api/location", "topbar-location-v1:0:0"],
+            ["/api/vcs", "topbar-vcs-v1:0:1"],
+        ],
+    );
+    assert.equal(vcsWin.timers.pending.size, 0);
+
+    // A healthy VCS lookup keeps its version while only the location lookup retries.
+    const locationEnv = createEnvironment({
+        locationResponse: { ok: false, status: 503, error: "location offline" },
+    });
+    const locationWin = locationEnv.addWindow();
+    locationWin.renderSlot("window.top");
+    assert.equal(locationWin.timers.pending.size, 1);
+    locationWin.setLocationResponse(DEFAULT_LOCATION_RESPONSE);
+    locationWin.timers.advance(2000);
+    const afterLocationRetry = locationWin.renderSlot("window.top");
+    assert.equal(uiKey(afterLocationRetry, "project-topbar-branch").content, "feature/topbar");
+    assert.deepEqual(
+        locationWin.calls.resources.slice(-2).map((entry) => [entry.path.split("?")[0], entry.version]),
+        [
+            ["/api/location", "topbar-location-v1:0:1"],
+            ["/api/vcs", "topbar-vcs-v1:0:0"],
+        ],
+    );
+    assert.equal(locationWin.timers.pending.size, 0);
+});
+
+test("window.top scopes retries to the failing server and folder without touching other cached folders", () => {
+    const folderA = "C:\\worktrees\\A";
+    const folderB = "C:\\worktrees\\B";
+    const responseA = {
+        ok: true,
+        status: 200,
+        json: {
+            directory: folderA,
+            project: { id: "prj_a", directory: folderA, canonical: "C:\\projects\\A" },
+        },
+    };
+    const env = createEnvironment({ locationResponse: responseA, vcsResponse: DEFAULT_VCS_RESPONSE });
+    const win = env.addWindow();
+    const barA = win.renderSlot("window.top", { directory: folderA });
+    assert.equal(folderLabel(barA), "C:\\projects\\A");
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:0");
+
+    win.setLocationResponse({ ok: false, status: 503, error: "B offline" });
+    const barB = win.renderSlot("window.top", { directory: folderB });
+    assert.equal(folderLabel(barB), folderB);
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:0");
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(2000);
+    win.renderSlot("window.top", { directory: folderB });
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:1");
+    assert.equal(win.timers.pending.size, 1);
+
+    win.setLocationResponse(responseA);
+    const barAAgain = win.renderSlot("window.top", { directory: folderA });
+    assert.equal(folderLabel(barAAgain), "C:\\projects\\A");
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:0");
+    assert.equal(win.calls.resources.at(-1).version, "topbar-vcs-v1:0:0");
+    assert.equal(win.timers.pending.size, 0);
+});
+
+test("window.top remembers disconnects per server across healthy switches and refreshes only that server", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const directory = "C:\\worktrees\\demo";
+    win.renderSlot("window.top", { server: "local", directory });
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:0");
+    assert.equal(win.calls.resources.at(-1).version, "topbar-vcs-v1:0:0");
+
+    // local goes offline, the window moves to healthy ssh, then local comes back online.
+    win.setServerConnected(false);
+    win.setCurrentServer("ssh");
+    win.setServerConnected(true);
+    win.renderSlot("window.top", { server: "ssh", directory });
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:0");
+    assert.equal(win.calls.resources.at(-1).version, "topbar-vcs-v1:0:0");
+
+    win.setCurrentServer("local");
+    win.setServerConnected(true);
+    const localAgain = win.renderSlot("window.top", { server: "local", directory });
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:1:0");
+    assert.equal(win.calls.resources.at(-1).version, "topbar-vcs-v1:1:0");
+    assert.equal(folderLabel(localAgain), "C:\\projects\\demo");
+    assert.equal(uiKey(localAgain, "project-topbar-branch").content, "feature/topbar");
+    assert.deepEqual(win.calls.invalidated, [], "server refresh is scoped by version, not global invalidation");
+
+    // ssh's cached reads were not touched by local's reconnect.
+    win.renderSlot("window.top", { server: "ssh", directory });
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:0");
+    assert.equal(win.calls.resources.at(-1).version, "topbar-vcs-v1:0:0");
+
+    // A healthy A -> B -> A switch with no observed disconnect keeps both epochs unchanged.
+    win.setCurrentServer("local");
+    win.setServerConnected(true);
+    win.setCurrentServer("ssh");
+    win.setServerConnected(true);
+    win.renderSlot("window.top", { server: "ssh", directory });
+    assert.equal(win.calls.resources.at(-1).version, "topbar-vcs-v1:0:0");
+
+    // Same-server reconnect advances only that server and cancels pending retries.
+    const errorEnv = createEnvironment({
+        locationResponse: { ok: false, status: 503, error: "location offline" },
+        vcsResponse: { ok: false, status: 503, error: "vcs offline" },
+    });
+    const errorWin = errorEnv.addWindow();
+    errorWin.renderSlot("window.top");
+    assert.equal(errorWin.timers.pending.size, 2);
+    errorWin.setServerConnected(false);
+    errorWin.setServerConnected(true);
+    assert.equal(errorWin.timers.pending.size, 0, "reconnect cancels both retries");
+    assert.deepEqual(errorWin.calls.invalidated, []);
+    errorWin.setLocationResponse(DEFAULT_LOCATION_RESPONSE);
+    errorWin.setVcsResponse(DEFAULT_VCS_RESPONSE);
+    const recoveredTopbar = errorWin.renderSlot("window.top");
+    assert.equal(folderLabel(recoveredTopbar), "C:\\projects\\demo");
+    assert.equal(uiKey(recoveredTopbar, "project-topbar-branch").content, "feature/topbar");
+    assert.equal(uiKey(recoveredTopbar, "project-topbar-git-error"), null);
+    assert.equal(errorWin.calls.resources.at(-2).version, "topbar-location-v1:1:0");
+    assert.equal(errorWin.calls.resources.at(-1).version, "topbar-vcs-v1:1:0");
+
+    // Desktop's built-in server is `sidecar` in slot props but `local` from Servers.Current().
+    const sidecarEnv = createEnvironment();
+    const sidecarWin = sidecarEnv.addWindow();
+    sidecarWin.renderSlot("window.top", { server: "sidecar", directory });
+    assert.deepEqual(sidecarWin.calls.resources.at(-2).options, { server: "local" });
+    assert.equal(sidecarWin.calls.resources.at(-2).version, "topbar-location-v1:0:0");
+    assert.equal(sidecarWin.calls.resources.at(-1).version, "topbar-vcs-v1:0:0");
+    sidecarWin.setServerConnected(false);
+    sidecarWin.setServerConnected(true);
+    sidecarWin.renderSlot("window.top", { server: "sidecar", directory });
+    assert.equal(sidecarWin.calls.resources.at(-2).version, "topbar-location-v1:1:0");
+    assert.equal(sidecarWin.calls.resources.at(-1).version, "topbar-vcs-v1:1:0");
+
+    const disposeEnv = createEnvironment({
+        locationResponse: { ok: false, status: 503, error: "location offline" },
+        vcsResponse: { ok: false, status: 503, error: "vcs offline" },
+    });
+    const errorWindow = disposeEnv.addWindow();
+    errorWindow.renderSlot("window.top");
+    assert.equal(errorWindow.timers.pending.size, 2);
+    errorWindow.dispose();
+    assert.equal(errorWindow.timers.pending.size, 0);
+});
+
+test("window.top compares server-normalized checkout roots verbatim for remote POSIX paths", () => {
+    const env = createEnvironment({
+        platform: "windows",
+        locationResponse: {
+            ok: true,
+            status: 200,
+            json: {
+                directory: "/repo/main",
+                project: { id: "prj_a", directory: "/repo/main", canonical: "/repo/Main" },
+            },
+        },
+        vcsResponse: { ok: true, status: 200, json: { data: { provider: "git", branch: { current: "main" } } } },
+    });
+    const win = env.addWindow();
+    const bar = win.renderSlot("window.top", { directory: "/repo/main" });
+    assert.equal(folderLabel(bar), "/repo/Main");
+    assert.equal(uiKey(bar, "project-topbar-worktree-icon").name, "outline-worktree");
+    assert.equal(uiKey(bar, "project-topbar-worktree-text").content, "worktree: /repo/main");
+
+    const normalizedEnv = createEnvironment({
+        platform: "windows",
+        locationResponse: {
+            ok: true,
+            status: 200,
+            json: {
+                directory: "/repo/src",
+                project: { id: "prj_a", directory: "/repo/src", canonical: "/repo/src" },
+            },
+        },
+        vcsResponse: { ok: true, status: 200, json: { data: { provider: "git", branch: { current: "main" } } } },
+    });
+    const normalizedWin = normalizedEnv.addWindow();
+    const normalizedBar = normalizedWin.renderSlot("window.top", { directory: "/repo/src/" });
+    assert.equal(folderLabel(normalizedBar), "/repo/src");
+    assert.equal(uiKey(normalizedBar, "project-topbar-worktree"), null);
+    assert.equal(uiKey(normalizedBar, "project-topbar-actual-folder"), null);
 });
 
 test("session status badge tracks working, waiting, error, idle and fallback states live", () => {
@@ -1645,6 +2535,33 @@ test("observed work overrides a stale idle status until the turn ends", () => {
     assert.equal(badge().text, "🤖 Working");
     win.emitActivity("session.idle");
     assert.equal(badge().text, "◾ Idle");
+});
+
+test("a plugin reload treats an incomplete tail assistant turn as Working over stale Idle", () => {
+    const stamp = new Date(2026, 11, 22, 6, 45, 0).getTime();
+    const turns = [
+        { id: "u1", messageId: "u1", role: "user", text: "Question", timestamp: stamp - 1000, steps: 1, completed: true },
+        { id: "a1", messageId: "a1", role: "assistant", text: "Partial reply", timestamp: stamp, steps: 1, completed: false },
+    ];
+    const env = createEnvironment();
+    const win = env.addWindow({
+        routed: { ...SESSION_A, status: "idle", busy: false },
+        turns: { ses_a: turns },
+    });
+    const badge = () => win.renderSlot("session-status").props;
+    assert.equal(badge().text, "🤖 Working");
+    assert.equal(win.timers.pending.size, 1);
+    win.emitActivity("session.text.delta", SESSION_A, { assistantMessageID: "a1", ordinal: 0 });
+    assert.equal(badge().text, "🤖 Working · ✍️ Writing");
+    win.emitActivity("session.execution.succeeded");
+    assert.equal(badge().text, "◾ Idle");
+    assert.equal(win.timers.pending.size, 0);
+
+    const finished = env.addWindow({
+        routed: { ...SESSION_A, status: "idle", busy: false },
+        turns: { ses_a: [...turns.slice(0, -1), { ...turns.at(-1), completed: true }] },
+    });
+    assert.equal(finished.renderSlot("session-status").props.text, "◾ Idle");
 });
 
 test("prompt submission shows Working from stale idle, expires if unconfirmed, and clears a confirmed warning", () => {
@@ -2713,6 +3630,7 @@ test("remaining plugin actions are registered in the command palette with unique
         [
             ["copy-project-path", "Copy Project Path", "Go", null],
             ["mark-session", "Mark Session", "Session", null],
+            ["search-messages", "Search Messages", "Session", "mod+alt+shift+m"],
             ["new-session-in-folder", "New Session in Folder", "Session", "mod+alt+shift+n"],
             ["browse-google", "Browse Google", "View", "mod+alt+shift+b"],
             ["browse-deepseek", "Browse DeepSeek", "View", "mod+alt+shift+d"],
