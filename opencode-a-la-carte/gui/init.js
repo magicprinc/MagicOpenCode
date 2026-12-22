@@ -470,39 +470,41 @@ module.exports = plugin.defineWindow((ctx) => {
                         closeLabel: "Close",
                         wrapTitle: false,
                     }),
-                    ui.field({
-                        key: "message-search-field",
-                        editor: searchEditor,
-                        placeholder: "e.g. 22:43, #7, summary words, msg_…",
-                        icon: "magnifying-glass",
-                        clearable: query.length > 0,
-                        focusDown: "message-search-results",
-                        w: "full",
-                    }),
-                    ui.text(
-                        sessionId
-                            ? `${results.length} match${results.length === 1 ? "" : "es"} in loaded assistant turns`
-                            : "Open a session to search its loaded turns.",
-                        { key: "message-search-count", size: 12, color: "text-weak" },
-                    ),
-                    results.length > 0
-                        ? ui.listbox(
-                              {
-                                  key: "message-search-results",
-                                  w: "full",
-                                  h: MESSAGE_SEARCH_LIST_HEIGHT,
-                                  scrollY: true,
-                                  focusGroup: true,
-                                  px: 2,
-                                  gap: 2,
-                                  label: "Message search results",
-                              },
-                              rows,
-                          )
-                        : ui.text(
-                              sessionId ? "No matching assistant turns." : "Open a session to search.",
-                              { key: "message-search-empty", size: 13, color: "text-weak", py: 12 },
-                          ),
+                    ui.col({ key: "message-search-body", w: "full", gap: 10, px: 16, pb: 16 }, [
+                        ui.field({
+                            key: "message-search-field",
+                            editor: searchEditor,
+                            placeholder: "e.g. 22:43, #7, summary words, msg_…",
+                            icon: "magnifying-glass",
+                            clearable: query.length > 0,
+                            focusDown: "message-search-results",
+                            w: "full",
+                        }),
+                        ui.text(
+                            sessionId
+                                ? `${results.length} match${results.length === 1 ? "" : "es"} in loaded assistant turns`
+                                : "Open a session to search its loaded turns.",
+                            { key: "message-search-count", size: 12, color: "text-weak" },
+                        ),
+                        results.length > 0
+                            ? ui.listbox(
+                                  {
+                                      key: "message-search-results",
+                                      w: "full",
+                                      h: MESSAGE_SEARCH_LIST_HEIGHT,
+                                      scrollY: true,
+                                      focusGroup: true,
+                                      px: 2,
+                                      gap: 2,
+                                      label: "Message search results",
+                                  },
+                                  rows,
+                              )
+                            : ui.text(
+                                  sessionId ? "No matching assistant turns." : "Open a session to search.",
+                                  { key: "message-search-empty", size: 13, color: "text-weak", py: 12 },
+                              ),
+                    ]),
                 ]);
             },
         );
