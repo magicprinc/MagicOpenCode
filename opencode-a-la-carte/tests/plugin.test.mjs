@@ -2581,6 +2581,45 @@ test("Mark Session is registered in the command palette and applies the chosen e
     assert.deepEqual(win.calls.owners.at(-1), { sessionId: "ses_a", spec: { badge: "🚀 21 Dec 18:01:05" } });
 });
 
+test("remaining plugin actions are registered in the command palette with unique shortcuts", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({
+        commandHandler: (id) => id !== "dev.knobs",
+        logsDir: "C:\\logs\\opencode",
+    });
+    assert.deepEqual(
+        win.calls.registeredCommands.map((entry) => [entry.id, entry.title, entry.group, entry.bind ?? null]),
+        [
+            ["copy-project-path", "Copy Project Path", "Go", null],
+            ["mark-session", "Mark Session", "Session", null],
+            ["open-browser", "Open Browser", "View", "mod+alt+shift+b"],
+            ["context-and-cost", "Context & Cost", "View", "mod+alt+shift+c"],
+            ["explain-experimental-options", "Explain Experimental Options", "View", "mod+alt+shift+e"],
+            ["reveal-project-folder", "Reveal Project Folder", "Go", "mod+alt+shift+p"],
+            ["copy-logs-path", "Copy Logs Path", "Help", "mod+alt+shift+l"],
+            ["reveal-logs-folder", "Reveal OpenCode Logs", "Help", "mod+alt+shift+o"],
+        ],
+    );
+    const binds = win.calls.registeredCommands.map((entry) => entry.bind).filter(Boolean);
+    assert.equal(new Set(binds).size, binds.length);
+    const command = (id) => win.calls.registeredCommands.find((entry) => entry.id === id);
+
+    command("open-browser").run();
+    await settle();
+    assert.deepEqual(win.calls.browserContractOpen, [{ sessionId: "ses_a", url: "https://google.com" }]);
+    command("context-and-cost").run();
+    assert.deepEqual(win.calls.panels, ["context:main"]);
+    command("explain-experimental-options").run();
+    assert.match(win.state.composerText, /Show all OpenCode experimental options/);
+    command("reveal-project-folder").run();
+    await settle();
+    command("copy-logs-path").run();
+    command("reveal-logs-folder").run();
+    assert.deepEqual(win.calls.copied, ["C:\\logs\\opencode"]);
+    assert.deepEqual(win.calls.revealed, ["C:\\projects\\demo", "C:\\logs\\opencode"]);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
 test("Copy Message ID copies the clicked id or context id silently and reports a missing id", () => {
     const env = createEnvironment();
     const win = env.addWindow();

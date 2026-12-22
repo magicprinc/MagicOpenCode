@@ -6,6 +6,7 @@
 - Adds View → 📊 Context & Cost, session-row 📋 Copy Project Path and 🔖 Mark Session, and a system Terminal action on macOS and Linux in Go and on session rows. Mark Session uses OpenCode's ID-keyed badge, so same-ID rows on multiple servers share the mark. Sidebar, tab-strip and header session-row items require OpenCode Desktop 2.6.7+; 2.6.6 lists plugin `session.row` items on Home rows only.
 - Adds keycap marks `0️⃣` through `9️⃣` and `🔟` in a Numbers group to the Mark Session picker. The picker uses a custom scrollable dialog with a 640-point list, roughly twice the host selection dialog's height.
 - Adds timeline message menu actions in order: 💬 Copy Message ID, ✍️ Insert Message Text into Composer and 🧵 Copy Session ID, each with a distinct emoji for visual separation.
+- Adds Command Palette actions with default shortcuts: Open Browser, Context & Cost, Explain Experimental Options, Reveal Project Folder, Copy Logs Path and Reveal OpenCode Logs.
 
 ## 1.0.0 — 2026-12-21
 

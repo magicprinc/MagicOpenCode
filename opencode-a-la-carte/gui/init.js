@@ -813,6 +813,18 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    function openContextAndCost() {
+        try {
+            if (!Sessions.Routed()) {
+                Toast.Error(PRODUCT, "Context & Cost: no active session");
+                return;
+            }
+            Layout.OpenPanel("context:main");
+        } catch (error) {
+            Toast.Error(PRODUCT, `Context & Cost: ${errorText(error)}`);
+        }
+    }
+
     // Session-specific built-in commands (Open File and Review Changes). Explain a missing
     // session rather than running a command that would silently do nothing.
     function runSessionCommand(id, label) {
@@ -1227,6 +1239,67 @@ module.exports = plugin.defineWindow((ctx) => {
         order: 710,
         run: () => markCurrentSession(),
     });
+    // Shortcuts use free mod+alt+shift combinations; OpenCode 2.6.6 reserves k/r/w in that family.
+    ctx.AddCommand({
+        id: "open-browser",
+        title: "Open Browser",
+        description: "Open the browser in the current session",
+        keywords: "browser web internet view",
+        group: "View",
+        order: 720,
+        bind: "mod+alt+shift+b",
+        run: () => openBrowser(),
+    });
+    ctx.AddCommand({
+        id: "context-and-cost",
+        title: "Context & Cost",
+        description: "Open the Context panel for the current session",
+        keywords: "context tokens cost usage panel view",
+        group: "View",
+        order: 730,
+        bind: "mod+alt+shift+c",
+        run: () => openContextAndCost(),
+    });
+    ctx.AddCommand({
+        id: "explain-experimental-options",
+        title: "Explain Experimental Options",
+        description: "Open the tuning panel or insert an explanation prompt",
+        keywords: "experimental tuning knobs options panel explain view",
+        group: "View",
+        order: 740,
+        bind: "mod+alt+shift+e",
+        run: () => openTuningPanel(),
+    });
+    ctx.AddCommand({
+        id: "reveal-project-folder",
+        title: "Reveal Project Folder",
+        description: "Show the current project folder in the file manager",
+        keywords: "reveal open project folder file manager go",
+        group: "Go",
+        order: 750,
+        bind: "mod+alt+shift+p",
+        run: () => revealProjectFolder(),
+    });
+    ctx.AddCommand({
+        id: "copy-logs-path",
+        title: "Copy Logs Path",
+        description: "Copy OpenCode's logs folder path",
+        keywords: "logs folder path copy help",
+        group: "Help",
+        order: 760,
+        bind: "mod+alt+shift+l",
+        run: () => copyLogsPath(),
+    });
+    ctx.AddCommand({
+        id: "reveal-logs-folder",
+        title: "Reveal OpenCode Logs",
+        description: "Show OpenCode's logs folder in the file manager",
+        keywords: "logs folder reveal open help",
+        group: "Help",
+        order: 770,
+        bind: "mod+alt+shift+o",
+        run: () => revealLogsFolder(),
+    });
 
     // Right-click menu entries for session rows. OpenCode calls `run` with the clicked session
     // id. The id-wide utilities are configured once and shared with the Go menu.
@@ -1334,15 +1407,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 runSessionCommand("review.open", "Review Changes");
                 break;
             case "context-and-cost":
-                try {
-                    if (!Sessions.Routed()) {
-                        Toast.Error(PRODUCT, "Context & Cost: no active session");
-                        break;
-                    }
-                    Layout.OpenPanel("context:main");
-                } catch (error) {
-                    Toast.Error(PRODUCT, `Context & Cost: ${errorText(error)}`);
-                }
+                openContextAndCost();
                 break;
             case "home":
                 runCommand("home", "Home");
