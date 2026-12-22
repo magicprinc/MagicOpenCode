@@ -108,6 +108,10 @@ const MESSAGE_BAND_COLORS = Object.freeze([
     "status-info",
 ]);
 const MESSAGE_BAND_OPACITY = 0.05;
+// Wrap the footer tooltip summary to readable lines instead of one very long line.
+const TOOLTIP_SUMMARY_WIDTH = 80;
+const TOOLTIP_SUMMARY_MAX_LINES = 5;
+const TOOLTIP_SUMMARY_INDENT = "         ";
 // Prompt inserted into the active composer when dev.knobs is not allowlisted on 2.6.x.
 const EXPERIMENTAL_OPTIONS_PROMPT =
     "Show all OpenCode experimental options in English as a table: option name, what it does, " +
@@ -166,6 +170,63 @@ module.exports = plugin.defineWindow((ctx) => {
         if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
         if (number >= 1_000) return `${(number / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
         return String(Math.round(number));
+    }
+
+    // Greedy word wrap with hard splitting for long tokens. Keeps at most maxLines lines
+    // and marks a truncated last line with an ellipsis.
+    function wrapTooltipSummary(text, maxChars = TOOLTIP_SUMMARY_WIDTH, maxLines = TOOLTIP_SUMMARY_MAX_LINES) {
+        const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+        const lines = [];
+        let current = "";
+        let truncated = false;
+        for (let index = 0; index < words.length; index += 1) {
+            if (lines.length >= maxLines) {
+                truncated = true;
+                break;
+            }
+            let word = words[index];
+            while (word.length > maxChars) {
+                if (current) {
+                    lines.push(current);
+                    current = "";
+                    if (lines.length >= maxLines) break;
+                }
+                lines.push(word.slice(0, maxChars));
+                word = word.slice(maxChars);
+                if (lines.length >= maxLines) break;
+            }
+            if (lines.length >= maxLines) {
+                if (word || index + 1 < words.length) truncated = true;
+                break;
+            }
+            if (!word) continue;
+            const candidate = current ? `${current} ${word}` : word;
+            if (candidate.length <= maxChars) {
+                current = candidate;
+                continue;
+            }
+            lines.push(current);
+            current = word;
+            if (lines.length >= maxLines) {
+                truncated = true;
+                break;
+            }
+        }
+        if (!truncated && current) {
+            if (lines.length < maxLines) {
+                lines.push(current);
+                current = "";
+            } else {
+                truncated = true;
+            }
+        }
+        if (truncated && lines.length > 0) {
+            const lastIndex = Math.min(lines.length, maxLines) - 1;
+            const last = lines[lastIndex];
+            lines.length = lastIndex + 1;
+            lines[lastIndex] = last.length >= maxChars ? `${last.slice(0, maxChars - 1)}…` : `${last}…`;
+        }
+        return lines;
     }
 
     function messageBandIndex(messageId, turnNumber) {
@@ -266,8 +327,13 @@ module.exports = plugin.defineWindow((ctx) => {
         helpLines.push(`Status: ${status.label}`);
         helpLines.push(`Time: ${timestamp}`);
         const summary = turn?.text ? String(turn.text).replace(/\s+/g, " ").trim() : "";
-        const tooltipSummary = summary.length > 180 ? `${summary.slice(0, 180)}…` : summary;
-        if (tooltipSummary) helpLines.push(`Summary: ${tooltipSummary}`);
+        const summaryLines = wrapTooltipSummary(summary);
+        if (summaryLines.length > 0) {
+            helpLines.push(`Summary: ${summaryLines[0]}`);
+            for (let index = 1; index < summaryLines.length; index += 1) {
+                helpLines.push(`${TOOLTIP_SUMMARY_INDENT}${summaryLines[index]}`);
+            }
+        }
         helpLines.push(`Message ID: ${messageId}`);
         const bandColor = MESSAGE_BAND_COLORS[messageBandIndex(messageId, turn?.number)];
         const content = [

@@ -1704,6 +1704,60 @@ test("message footer shows a per-turn tinted band, centered summary, metadata, a
     assert.equal(uiKey(firstTurn, "message-footer-band").props.fill, "avatar-blue");
 });
 
+test("message footer tooltip wraps up to five summary lines, keeps mid-length text complete, and hard-wraps long tokens", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const stamp = new Date(2026, 11, 21, 18, 1, 5).getTime();
+    const summaryLines = (help) => {
+        const lines = help.split("\n");
+        const start = lines.findIndex((line) => line.startsWith("Summary: "));
+        assert.notEqual(start, -1, "tooltip should include a summary");
+        const out = [];
+        for (let index = start; index < lines.length; index += 1) {
+            if (index > start && !lines[index].startsWith("         ")) break;
+            out.push(lines[index]);
+        }
+        return out;
+    };
+    const render = (text) => {
+        win.setTurns([{ id: "a1", messageId: "a1", role: "assistant", text, timestamp: stamp, steps: 1, completed: true }]);
+        return win.renderSlot("session.message.footer", {
+            sessionId: "ses_a",
+            messageId: "a1",
+            steps: 1,
+            completed: true,
+        });
+    };
+
+    // 209 characters used to be cut at 180; now it fits completely on wrapped lines without an ellipsis.
+    const medium = Array.from({ length: 35 }, () => "alpha").join(" ");
+    let footer = render(medium);
+    let lines = summaryLines(footer.props.help);
+    assert.ok(lines.length > 1 && lines.length <= 5);
+    assert.ok(lines.every((line) => line.length <= 89));
+    assert.equal(lines.at(-1).endsWith("…"), false);
+    assert.equal(lines.map((line) => line.replace(/^Summary: |^         /, "")).join(" "), medium);
+    assert.match(footer.props.help, /\nMessage ID: a1$/);
+
+    // Long summaries keep five wrapped lines and end with an ellipsis; the Message ID line stays intact.
+    const long = Array.from({ length: 140 }, (_, index) => `word${index}`).join(" ");
+    footer = render(long);
+    lines = summaryLines(footer.props.help);
+    assert.equal(lines.length, 5);
+    assert.ok(lines.every((line) => line.length <= 89));
+    assert.ok(lines[4].endsWith("…"));
+    assert.match(footer.props.help, /\nMessage ID: a1$/);
+    assert.equal(footer.props.help.includes("word139"), false);
+
+    // A single overlong token hard-wraps instead of creating a super-wide tooltip line.
+    footer = render("x".repeat(500));
+    lines = summaryLines(footer.props.help);
+    assert.equal(lines.length, 5);
+    assert.ok(lines.every((line) => line.length <= 89));
+    assert.ok(lines[4].endsWith("…"));
+    assert.equal(lines[0], `Summary: ${"x".repeat(80)}`);
+});
+
 test("message footer tolerates missing turn data, Timeline failures, and absent optional metrics", () => {
     const env = createEnvironment();
     const win = env.addWindow();

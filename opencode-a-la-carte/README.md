@@ -82,7 +82,7 @@ The public `session.message.footer` slot adds one compact strip beneath each ass
 - model/provider and USD cost stay in the hover tooltip, which also breaks tokens down into input, output, reasoning, cache read and cache write, so the strip has more room for the turn summary and status.
 - the heart button toggles a favorite for that session and Message ID; favorites are saved with OpenCode's plugin store and show as a bright filled `♥` (`status-danger`) versus a muted `♡`, so liked turns stand out while scrolling.
 
-The footer tooltip includes up to 180 characters of the turn's summary from `Timeline.Turns`. That text is the UI's existing plain-text extraction of the assistant reply parts, not a semantic model-written summary: showing it makes no agent or model request and costs no extra tokens. A true short model-generated summary would require a separate request. The footer needs no extra capability and degrades to `#?`/`—` when the turn list is unavailable.
+The footer tooltip wraps the turn's summary from `Timeline.Turns` into up to five indented lines of about 80 characters and ends a longer summary with `…` (instead of cutting it at 180 characters on one very wide line). That text is the UI's existing plain-text extraction of the assistant reply parts, not a semantic model-written summary: showing it makes no agent or model request and costs no extra tokens. A true short model-generated summary would require a separate request. The footer needs no extra capability and degrades to `#?`/`—` when the turn list is unavailable.
 
 OpenCode Desktop's native Find (`Ctrl+F`) scans transcript message bodies, not plugin-rendered slot content. The footer therefore makes the Message ID visible and selectable, but native Find does not index it.
 
