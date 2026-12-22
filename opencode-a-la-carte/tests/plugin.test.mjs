@@ -314,6 +314,7 @@ function createEnvironment(options = {}) {
         const calls = {
             settings: [],
             panels: [],
+            drafts: [],
             commands: [],
             toasts: [],
             copied: [],
@@ -385,6 +386,9 @@ function createEnvironment(options = {}) {
                 },
                 OpenPanel(id) {
                     calls.panels.push(id);
+                },
+                OpenDraft(spec) {
+                    calls.drafts.push(copy(spec));
                 },
             },
             Commands: {
@@ -855,6 +859,7 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
     assert.deepEqual(
         env.appItems.map((item) => [item.menu, item.id, item.label, item.bind ?? null]),
         [
+            ["file", "new-session-in-folder", "🆕 New Session in Folder", null],
             ["edit", "copy-project-path", "📋 Copy Project Path", null],
             ["edit", "mark-session", "🔖 Mark Session", null],
             ["edit", "settings", "⚙️ Settings", null],
@@ -2227,6 +2232,47 @@ test("Context & Cost opens the built-in panel only when a session is routed", ()
     assert.equal(win.calls.toasts[0]?.message, "Context & Cost: no active session");
 });
 
+test("New Session in Folder opens a draft on the current server and project folder", async () => {
+    const remoteSession = {
+        ...SESSION_OTHER,
+        id: "ses_remote",
+        serverId: "ssh",
+        directory: "/remote/work",
+        projectId: "prj_remote",
+    };
+    const env = createEnvironment({
+        sessions: [SESSION_A, remoteSession],
+        projects: [...DEFAULT_PROJECTS, { id: "prj_remote", canonical: "/remote/project" }],
+    });
+    const win = env.addWindow();
+    env.clickMenubar("new-session-in-folder", win);
+    await settle();
+    assert.deepEqual(win.calls.drafts, [{ serverKey: "local", directory: "C:\\projects\\demo" }]);
+
+    const home = env.addWindow({
+        route: { kind: "home", server: "local", sessionId: null, directory: "C:\\home project", settingsPage: null },
+    });
+    env.clickMenubar("new-session-in-folder", home);
+    await settle();
+    assert.deepEqual(home.calls.drafts, [{ serverKey: "local", directory: "C:\\home project" }]);
+
+    const remote = env.addWindow({
+        route: { kind: "session", server: "ssh", sessionId: "ses_remote", directory: "/remote/work", settingsPage: null },
+        routed: remoteSession,
+    });
+    env.clickMenubar("new-session-in-folder", remote);
+    await settle();
+    assert.deepEqual(remote.calls.drafts, [{ serverKey: "ssh", directory: "/remote/project" }]);
+
+    const missingFolder = env.addWindow({
+        route: { kind: "home", server: "local", sessionId: null, directory: null, settingsPage: null },
+    });
+    env.clickMenubar("new-session-in-folder", missingFolder);
+    await settle();
+    assert.deepEqual(missingFolder.calls.drafts, []);
+    assert.match(missingFolder.calls.toasts[0].message, /New Session in Folder: there is no current project folder/);
+});
+
 // ---------------------------------------------------------------------------------------
 // Project folders, session-row folders, configured utilities and path actions
 // ---------------------------------------------------------------------------------------
@@ -2667,6 +2713,7 @@ test("remaining plugin actions are registered in the command palette with unique
         [
             ["copy-project-path", "Copy Project Path", "Go", null],
             ["mark-session", "Mark Session", "Session", null],
+            ["new-session-in-folder", "New Session in Folder", "Session", "mod+alt+shift+n"],
             ["browse-google", "Browse Google", "View", "mod+alt+shift+b"],
             ["browse-deepseek", "Browse DeepSeek", "View", "mod+alt+shift+d"],
             ["browse-opencode", "Browse OpenCode", "View", "mod+alt+shift+h"],
@@ -2684,12 +2731,14 @@ test("remaining plugin actions are registered in the command palette with unique
     command("browse-google").run();
     command("browse-deepseek").run();
     command("browse-opencode").run();
+    command("new-session-in-folder").run();
     await settle();
     assert.deepEqual(win.calls.browserContractOpen, [
         { sessionId: "ses_a", url: "https://google.com" },
         { sessionId: "ses_a", url: "https://chat.deepseek.com" },
         { sessionId: "ses_a", url: "https://app.opencode.ai/" },
     ]);
+    assert.deepEqual(win.calls.drafts, [{ serverKey: "local", directory: "C:\\projects\\demo" }]);
     command("context-and-cost").run();
     assert.deepEqual(win.calls.panels, ["context:main"]);
     command("explain-experimental-options").run();

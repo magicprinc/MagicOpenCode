@@ -478,7 +478,7 @@ module.exports = plugin.defineWindow((ctx) => {
         return checkedDirectory(route.directory, "there is no current project folder on this page");
     }
 
-    async function canonicalProjectDirectory(projectId, server) {
+    async function projectFolder(projectId, server) {
         if (!projectId) throw new Error("the session does not belong to a project folder");
         const response = await Server.RequestAsync("GET", "/api/project", undefined, { server });
         if (!response?.ok) {
@@ -488,7 +488,20 @@ module.exports = plugin.defineWindow((ctx) => {
         const projects = Array.isArray(response.json) ? response.json : [];
         const project = projects.find((item) => item && item.id === projectId);
         if (!project) throw new Error("the project folder could not be found");
-        return checkedDirectory(project.canonical, "the project has no folder");
+        return project.canonical;
+    }
+
+    async function canonicalProjectDirectory(projectId, server) {
+        return checkedDirectory(await projectFolder(projectId, server), "the project has no folder");
+    }
+
+    // Validate a draft folder. Local servers use this machine's absolute-path rules; remote
+    // servers may use another OS, so only reject empty or control-character paths there.
+    function draftFolder(raw, missingMessage, local) {
+        if (local) return checkedDirectory(raw, missingMessage);
+        if (typeof raw !== "string" || !raw.trim()) throw new Error(missingMessage);
+        if (/[\r\n\0]/.test(raw)) throw new Error("the folder path contains a control character");
+        return raw;
     }
 
     async function clickedProjectDirectory(sessionId) {
@@ -824,6 +837,33 @@ module.exports = plugin.defineWindow((ctx) => {
             Composer.Focus();
         } catch (error) {
             Toast.Error(PRODUCT, `Experimental Tuning Panel: ${errorText(error)}`);
+        }
+    }
+
+    // Open a new session draft in the current project or Home/draft folder. Unlike folder
+    // copy/reveal, this works for a remote project too because Layout.OpenDraft accepts its server.
+    function openNewSessionInFolder() {
+        try {
+            const route = App.Route() || {};
+            if (typeof route.server !== "string" || !route.server) throw new Error("there is no active server");
+            const local = isLocalServer(route.server);
+            const lookup =
+                route.kind === "session"
+                    ? (async () => {
+                          const session = Sessions.Get(route.sessionId, route.server);
+                          if (!session) throw new Error("the current session is not available");
+                          return draftFolder(await projectFolder(session.projectId, route.server), "the project has no folder", local);
+                      })()
+                    : Promise.resolve(draftFolder(route.directory, "there is no current project folder on this page", local));
+            withDirectory("New Session in Folder", lookup, (directory) => {
+                try {
+                    Layout.OpenDraft({ serverKey: route.server, directory });
+                } catch (error) {
+                    Toast.Error(PRODUCT, `New Session in Folder: ${errorText(error)}`);
+                }
+            });
+        } catch (error) {
+            Toast.Error(PRODUCT, `New Session in Folder: ${errorText(error)}`);
         }
     }
 
@@ -1253,6 +1293,16 @@ module.exports = plugin.defineWindow((ctx) => {
         order: 710,
         run: () => markCurrentSession(),
     });
+    ctx.AddCommand({
+        id: "new-session-in-folder",
+        title: "New Session in Folder",
+        description: "Open a new session draft in the current project folder",
+        keywords: "new session draft folder project create",
+        group: "Session",
+        order: 715,
+        bind: "mod+alt+shift+n",
+        run: () => openNewSessionInFolder(),
+    });
     // Shortcuts use free mod+alt+shift combinations; OpenCode 2.6.6 reserves k/r/w in that family.
     ctx.AddCommand({
         id: "browse-google",
@@ -1430,6 +1480,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 break;
             case "mark-session":
                 markCurrentSession();
+                break;
+            case "new-session-in-folder":
+                openNewSessionInFolder();
                 break;
             case "command-palette":
                 runCommand("commands", "Command Palette");

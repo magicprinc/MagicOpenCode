@@ -9,6 +9,7 @@
 - Replaces View → 🌐 Browser with 🌐 Browse Google (`https://google.com`), 🐋 Browse DeepSeek (`https://chat.deepseek.com`) and 🌐 Browse OpenCode (`https://app.opencode.ai/`); all are in the Command Palette with default shortcuts `mod+alt+shift+b`, `mod+alt+shift+d` and `mod+alt+shift+h`. Browse OpenCode opens the web frontend; connecting it to local sessions still requires `opencode pair` or the local server password.
 - Adds Command Palette actions with default shortcuts: Context & Cost, Explain Experimental Options, Reveal Project Folder, Copy Logs Path and Reveal OpenCode Logs.
 - Session-row utilities expand `{sessionId}`, `{sessionTitle}` and `{server}` placeholders in their argument arrays, in addition to `{folder}`.
+- Adds File → 🆕 New Session in Folder and a matching Command Palette action (`mod+alt+shift+n`) using `Layout.OpenDraft` on the current server and project or Home/draft folder, including remote servers.
 
 ## 1.0.0 — 2026-12-21
 

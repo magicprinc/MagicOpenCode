@@ -14,6 +14,7 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It i
 |---|---|---|---|
 | Edit | 📋 Copy Project Path | — | Copies the current project's canonical folder to the clipboard |
 | Edit | 🔖 Mark Session | — | Opens a grouped picker of 35 emoji marks for the current session; the chosen emoji stays on that session when you leave and clears when you return to it. Includes “Clear mark” |
+| File | 🆕 New Session in Folder | — | Opens a new session draft on the current server in the current project or Home/draft folder |
 | Edit | ⚙️ Settings | — | Opens Settings; native File → Settings stays untouched |
 | Edit | 🧩 Extensions | — | Opens Settings on the Extensions page for MCPs, plugins and skills |
 | Edit | 🔎 Find in Session | `mod+f` | Runs the app's Find command |
@@ -36,7 +37,7 @@ It targets OpenCode Desktop 2.6.x (Rune / Psychoscript, GUI contract 1.22). It i
 | Help | 📋 Copy Logs Path | — | Copies OpenCode's logs folder (`App.LogsDir()`) to the clipboard |
 | Help | 📂 Reveal OpenCode Logs | — | Shows OpenCode's logs folder in the system file manager |
 
-📋 **Copy Project Path** and 🔖 **Mark Session** are also available as commands in OpenCode's Command Palette (`Ctrl+K`). The palette also exposes **Browse Google** (`mod+alt+shift+b`), **Browse DeepSeek** (`mod+alt+shift+d`), **Browse OpenCode** (`mod+alt+shift+h`), **Context & Cost** (`mod+alt+shift+c`), **Explain Experimental Options** (`mod+alt+shift+e`), **Reveal Project Folder** (`mod+alt+shift+p`), **Copy Logs Path** (`mod+alt+shift+l`) and **Reveal OpenCode Logs** (`mod+alt+shift+o`); `mod` is Ctrl on Windows/Linux and Cmd on macOS.
+📋 **Copy Project Path**, 🔖 **Mark Session** and 🆕 **New Session in Folder** are also available as commands in OpenCode's Command Palette (`Ctrl+K`); New Session in Folder uses `mod+alt+shift+n`. The palette also exposes **Browse Google** (`mod+alt+shift+b`), **Browse DeepSeek** (`mod+alt+shift+d`), **Browse OpenCode** (`mod+alt+shift+h`), **Context & Cost** (`mod+alt+shift+c`), **Explain Experimental Options** (`mod+alt+shift+e`), **Reveal Project Folder** (`mod+alt+shift+p`), **Copy Logs Path** (`mod+alt+shift+l`) and **Reveal OpenCode Logs** (`mod+alt+shift+o`); `mod` is Ctrl on Windows/Linux and Cmd on macOS.
 
 Plugin menu labels have no trailing ellipsis. OpenCode 2.6.6 has no icon field for application-menu entries, so built-in labels start with one restrained emoji. User-configured utility labels appear exactly as written. Successful Copy/Reveal actions are silent (no confirmation toast); errors still use error toasts.
 

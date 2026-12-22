@@ -63,6 +63,17 @@ module.exports = plugin.defineApp((ctx) => {
     Contracts.Provide(CONTRACT_ID, { epoch, seq: 0, action: null });
 
     // ---------------------------------------------------------------------------------
+    // File menu. OpenCode appends plugin items after its built-in rows. This action opens a
+    // new session draft in the current project or Home/draft folder on the active server.
+    // ---------------------------------------------------------------------------------
+    ctx.AddMenubarItem({
+        menu: "file",
+        id: "new-session-in-folder",
+        label: "🆕 New Session in Folder",
+        run: () => fire("new-session-in-folder"),
+    });
+
+    // ---------------------------------------------------------------------------------
     // Edit menu. OpenCode appends plugin items after its built-in rows, so registering
     // Copy Project Path first makes it lead the plugin's Edit entries, followed by Mark
     // Session, Settings, Extensions, Find, Search Sessions and Experimental Settings.
