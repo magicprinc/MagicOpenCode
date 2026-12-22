@@ -604,6 +604,11 @@ module.exports = plugin.defineWindow((ctx) => {
             let target;
             if (useClickedSession) {
                 const clicked = findClickedSession(sessionId);
+                // Desktop runs this callback checked out on the clicked row's server; a row that
+                // vanished there must not silently retarget a same-id session on another server.
+                if (normalizedServerKey(clicked.serverId) !== activeSessionServerKey()) {
+                    throw new Error("this session is no longer available on its server");
+                }
                 target = { id: clicked.id, serverId: clicked.serverId };
             } else {
                 const routed = Sessions.Routed();

@@ -3691,6 +3691,31 @@ test("row Search Messages explains a session parked on another server at render,
     assert.equal(sshWin.state.openDialog, null);
 });
 
+test("row Search Messages refuses a vanished row that would retarget a same-id local session", () => {
+    const localX = { ...SESSION_A, id: "ses_x", serverId: "local", directory: "C:\\local\\x" };
+    const env = createEnvironment({ sessions: [localX] });
+    const win = env.addWindow();
+    win.setTurns([
+        {
+            id: "local1",
+            messageId: "local1",
+            role: "assistant",
+            text: "Wrong local result",
+            timestamp: new Date(2026, 11, 21, 22, 43, 5).getTime(),
+            steps: 1,
+            completed: true,
+        },
+    ], localX.id);
+
+    // The menu was opened on an SSH row for ses_x, so Desktop checks out ssh for the callback,
+    // but that row disappeared and only the same-id local session remains.
+    win.state.currentServer = "ssh";
+    env.clickSessionRow(win, "session-row-search-messages", localX.id);
+    assert.equal(win.state.openDialog, null);
+    assert.equal(win.calls.toasts.at(-1).message, "Search Messages: this session is no longer available on its server");
+    assert.equal(win.calls.timelineTurns.includes(localX.id), false, "the local peer must not be searched");
+});
+
 test("system terminal uses the Go project or clicked workspace on macOS and Linux", async () => {
     const workspace = "/tmp/O'Brien & work ";
     const project = "/tmp/main project";
