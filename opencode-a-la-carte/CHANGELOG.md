@@ -8,6 +8,7 @@
 - Adds timeline message menu actions in order: 💬 Copy Message ID, ✍️ Insert Message Text into Composer and 🧵 Copy Session ID, each with a distinct emoji for visual separation.
 - Replaces View → 🌐 Browser with 🌐 Browse Google (`https://google.com`) and 🐋 Browse DeepSeek (`https://chat.deepseek.com`); both are in the Command Palette with default shortcuts `mod+alt+shift+b` and `mod+alt+shift+d`.
 - Adds Command Palette actions with default shortcuts: Context & Cost, Explain Experimental Options, Reveal Project Folder, Copy Logs Path and Reveal OpenCode Logs.
+- Session-row utilities expand `{sessionId}`, `{sessionTitle}` and `{server}` placeholders in their argument arrays, in addition to `{folder}`.
 
 ## 1.0.0 — 2026-12-21
 

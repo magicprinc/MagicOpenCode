@@ -523,7 +523,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // Options come from the window's active server config merged with local options, so a
     // remote server could describe an executable. Refuse to run any utility unless the active
     // server is on this computer and shares its filesystem (sameMachine).
-    function runUtility(entry, directory) {
+    function runUtility(entry, directory, sessionContext) {
         if (!entry) throw new Error("this utility is no longer configured; reload the plugin");
         if (App.Platform !== "windows") throw new Error("external utilities are currently supported on Windows only");
         let activeServer = null;
@@ -554,7 +554,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 OPENCODE_A_LA_CARTE_DIR: directory,
                 OPENCODE_A_LA_CARTE_PRESET: entry.preset,
                 OPENCODE_A_LA_CARTE_COMMAND: entry.command,
-                OPENCODE_A_LA_CARTE_ARGS: JSON.stringify(utilityArguments(entry, directory)),
+                OPENCODE_A_LA_CARTE_ARGS: JSON.stringify(utilityArguments(entry, directory, sessionContext)),
             };
             runPowerShell(entry.label, UTILITY_LAUNCH_SCRIPT, env);
         };
@@ -635,10 +635,20 @@ module.exports = plugin.defineWindow((ctx) => {
         withDirectory(entry.label, resolveProjectDirectory(), (directory) => runUtility(entry, directory));
     }
 
-    // Session-row utility: the clicked session's workspace folder.
+    // Session-row utility: the clicked session's workspace folder plus session metadata for
+    // {sessionId}, {sessionTitle} and {server} placeholders.
     function openSessionUtility(entry, sessionId) {
         try {
-            runUtility(entry, clickedSessionFolder(sessionId));
+            const session = findClickedSession(sessionId);
+            if (!isLocalServer(session.serverId)) {
+                throw new Error("the session is on a server that does not share this computer's folders");
+            }
+            const directory = checkedDirectory(session.directory, "this session has no workspace folder");
+            runUtility(entry, directory, {
+                sessionId: session.id,
+                sessionTitle: typeof session.title === "string" ? session.title : "",
+                server: session.serverId,
+            });
         } catch (error) {
             Toast.Error(PRODUCT, `${entry.label}: ${errorText(error)}`);
         }

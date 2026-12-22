@@ -771,6 +771,45 @@ test("utility arguments preserve folder text as separate data and replace only {
     assert.equal(literal.command, "C:\\Tools\\code.exe");
 });
 
+test("utility arguments expand session placeholders only with clicked-session metadata", () => {
+    const folder = "D:\\projects\\O'Brien & Co\\тест (1)";
+    const entry = readUtilityConfig({
+        utilities: {
+            "Session tool": {
+                command: "C:\\Tools\\session-tool.exe",
+                args: [
+                    "--id={sessionId}",
+                    "--title={sessionTitle}",
+                    "--server={server}",
+                    "--folder={folder}",
+                    "--literal={other}",
+                ],
+            },
+        },
+    }).entries[0];
+    const context = { sessionId: "ses_other", sessionTitle: "Fix \"quotes\" & тест", server: "local" };
+    assert.deepEqual(utilityArguments(entry, folder, context), [
+        "--id=ses_other",
+        "--title=Fix \"quotes\" & тест",
+        "--server=local",
+        `--folder=${folder}`,
+        "--literal={other}",
+    ]);
+    assert.deepEqual(utilityArguments(entry, folder), [
+        "--id={sessionId}",
+        "--title={sessionTitle}",
+        "--server={server}",
+        `--folder=${folder}`,
+        "--literal={other}",
+    ]);
+
+    // Session placeholders alone do not replace the appended folder argument.
+    const noFolder = readUtilityConfig({
+        utilities: { "Session tool": { command: "C:\\Tools\\session-tool.exe", args: ["{sessionId}"] } },
+    }).entries[0];
+    assert.deepEqual(utilityArguments(noFolder, folder, context), ["ses_other", folder]);
+});
+
 test("invalid utility entries are skipped with readable errors without discarding valid entries", () => {
     const badMap = readUtilityConfig({ utilities: [] });
     assert.deepEqual(badMap.entries, []);
@@ -2236,6 +2275,34 @@ test("session-row utilities open the clicked session workspace, not the routed o
     assert.equal(win.calls.runAsync.length, 4);
     assert.ok(win.calls.runAsync.every((call) => call.env.OPENCODE_A_LA_CARTE_DIR === "D:\\projects\\O'Brien"));
     assert.ok(win.calls.runAsync.every((call) => JSON.parse(call.env.OPENCODE_A_LA_CARTE_ARGS).includes("D:\\projects\\O'Brien")));
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("session-row utilities expand clicked-session placeholders as separate argument data", async () => {
+    const title = "Fix \"quotes\" & тест";
+    const clicked = { ...SESSION_OTHER, title };
+    const env = createEnvironment({
+        sessions: [SESSION_A, clicked],
+        pluginOptions: {
+            utilities: {
+                "Session tool": {
+                    command: "C:\\Tools\\session-tool.exe",
+                    args: ["--id={sessionId}", "--title={sessionTitle}", "--server={server}", "--folder={folder}"],
+                },
+            },
+        },
+    });
+    const win = env.addWindow({ confirmResult: true });
+    env.clickSessionRow(win, "utility-0", clicked.id);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 1);
+    assert.equal(win.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_DIR, "D:\\projects\\O'Brien");
+    assert.deepEqual(JSON.parse(win.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_ARGS), [
+        "--id=ses_other",
+        `--title=${title}`,
+        "--server=local",
+        "--folder=D:\\projects\\O'Brien",
+    ]);
     assert.deepEqual(win.calls.toasts, []);
 });
 

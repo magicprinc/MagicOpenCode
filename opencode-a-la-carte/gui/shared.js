@@ -147,15 +147,31 @@ function utilityKey(entry) {
     return JSON.stringify([entry.label, entry.preset, entry.command, entry.args]);
 }
 
-// Expand an entry's arguments for one folder. Every {folder} text inside an argument is replaced;
-// if the entry has no placeholder, the folder is appended as a final argument. The result is a
-// real argument list, never a command line joined into a shell string.
-function utilityArguments(entry, folder) {
+// Expand an entry's arguments for one folder and optional clicked-session metadata. Every
+// {folder} text is replaced; if the entry has no {folder}, the folder is appended as the final
+// argument. Session-row utilities also replace {sessionId}, {sessionTitle} and {server} when that
+// metadata is supplied; Go-menu launches leave those placeholders untouched. The result is a real
+// argument list, never a command line joined into a shell string.
+function utilityArguments(entry, folder, sessionContext) {
+    const context = sessionContext && typeof sessionContext === "object" ? sessionContext : null;
+    const placeholders = context
+        ? [
+              ["{sessionId}", String(context.sessionId ?? "")],
+              ["{sessionTitle}", String(context.sessionTitle ?? "")],
+              ["{server}", String(context.server ?? "")],
+          ]
+        : [];
     let replaced = false;
     const args = entry.args.map((part) => {
-        if (!part.includes("{folder}")) return part;
-        replaced = true;
-        return part.split("{folder}").join(folder);
+        let text = part;
+        if (text.includes("{folder}")) {
+            replaced = true;
+            text = text.split("{folder}").join(folder);
+        }
+        for (const [placeholder, value] of placeholders) {
+            if (text.includes(placeholder)) text = text.split(placeholder).join(value);
+        }
+        return text;
     });
     if (!replaced) args.push(folder);
     return args;
