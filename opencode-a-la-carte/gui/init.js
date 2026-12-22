@@ -86,6 +86,206 @@ const MARK_DIALOG_ID = "mark-session";
 const MARK_DIALOG_LIST_HEIGHT = 640;
 const MESSAGE_SEARCH_DIALOG_ID = "message-search";
 const MESSAGE_SEARCH_LIST_HEIGHT = 420;
+const MESSAGE_SEARCH_HISTORY_DEBOUNCE_MS = 180;
+const MESSAGE_SEARCH_HISTORY_TIMEOUT_SECONDS = 8;
+const MESSAGE_SEARCH_HISTORY_LIMIT = 30;
+// Read-only helper run by Node's built-in sqlite module (node:sqlite, Node 22.5+) against
+// OpenCode's local history database. The query is a bound FTS5 MATCH parameter; the helper only
+// reads session_search/session_search_document/session_search_source and never writes the DB.
+const FULL_TEXT_SEARCH_SCRIPT = String.raw`
+let DatabaseSync;
+try {
+  ({ DatabaseSync } = require("node:sqlite"));
+} catch {
+  process.stdout.write(
+    JSON.stringify({
+      ok: false,
+      unavailable: true,
+      error: "Node.js 22.5 or newer with node:sqlite is required for full-text history search.",
+    }) + "\n",
+  );
+  process.exit(0);
+}
+
+const os = require("node:os");
+const path = require("node:path");
+
+const args = process.argv.slice(1);
+const explicitDb = args[0] || "";
+const rawQuery = args[1] || "";
+const requestedLimit = Number(args[2]) || 30;
+const limit = Math.max(1, Math.min(50, requestedLimit));
+let dbPath = explicitDb;
+if (!dbPath || dbPath === "-") {
+  const xdg = process.env.XDG_DATA_HOME;
+  const dataRoot = xdg && xdg.trim() ? xdg.trim() : path.join(os.homedir(), ".local", "share");
+  dbPath = path.join(dataRoot, "opencode", "opencode.db");
+}
+
+function cleanText(value) {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+function plainOrQuery(query) {
+  const terms = query.split(/\s+/).flatMap((raw) => {
+    const cleaned = raw.replaceAll('"', "");
+    return /[\p{L}\p{N}]/u.test(cleaned) ? ['"' + cleaned + '"'] : [];
+  });
+  return terms.length > 0 ? terms.join(" OR ") : "";
+}
+
+function hasFtsSyntax(query) {
+  return /["*]|\b(?:AND|OR|NOT)\b/.test(query);
+}
+
+function queryTerms(query) {
+  return query
+    .replace(/["*]/g, " ")
+    .split(/\s+/)
+    .filter((word) => word && !/^(?:AND|OR|NOT)$/i.test(word))
+    .map((word) => word.toLowerCase());
+}
+
+function makeSnippet(text, terms) {
+  const clean = cleanText(text);
+  if (!clean) return "";
+  const lower = clean.toLowerCase();
+  let at = -1;
+  for (const term of terms) {
+    const index = lower.indexOf(term);
+    if (index >= 0 && (at < 0 || index < at)) at = index;
+  }
+  if (at < 0) return clean.length > 180 ? clean.slice(0, 179) + "…" : clean;
+  const start = Math.max(0, at - 60);
+  const end = Math.min(clean.length, start + 180);
+  return (start > 0 ? "…" : "") + clean.slice(start, end).trim() + (end < clean.length ? "…" : "");
+}
+
+function search() {
+  const query = String(rawQuery || "").trim();
+  if (!query) return { ok: true, results: [] };
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 3000");
+    const hasFts = db
+      .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'session_search'")
+      .get();
+    if (!hasFts) {
+      return {
+        ok: false,
+        unavailable: true,
+        error: "Full-text index is not available. Enable experimental.sqlite_fts in OpenCode.",
+      };
+    }
+    const sessionStmt = db.prepare("SELECT id, title, directory, time_updated FROM session_v2 WHERE id = ?");
+    const messageStmt = db.prepare("SELECT id, session_id, type, time_created FROM session_message WHERE id = ?");
+    const latestStmt = db.prepare(
+      "SELECT id, type, time_created FROM session_message WHERE session_id = ? ORDER BY seq DESC LIMIT 1",
+    );
+    const sourceStmt = db.prepare(
+      "SELECT title, summary, user_text, assistant_text FROM session_search_source WHERE source_id = ?",
+    );
+    const ftsStmt = db.prepare(
+      "SELECT d.session_id AS sessionId, d.source_id AS sourceId, s.title AS title, s.directory AS directory, " +
+        "s.time_updated AS updated, bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score " +
+        "FROM session_search JOIN session_search_document d ON d.id = session_search.rowid " +
+        "JOIN session_v2 s ON s.id = d.session_id WHERE session_search MATCH ? ORDER BY score LIMIT ?",
+    );
+
+    const direct = [];
+    if (/^(?:msg|ses)_[A-Za-z0-9]+$/.test(query)) {
+      const message = messageStmt.get(query);
+      if (message) {
+        const session = sessionStmt.get(message.session_id);
+        if (session) {
+          direct.push({
+            sessionId: message.session_id,
+            sourceId: message.id,
+            title: session.title,
+            directory: session.directory,
+            updated: session.time_updated,
+            score: -1e9,
+            direct: true,
+          });
+        }
+      } else {
+        const session = sessionStmt.get(query);
+        if (session) {
+          const latest = latestStmt.get(session.id);
+          direct.push({
+            sessionId: session.id,
+            sourceId: session.id,
+            title: session.title,
+            directory: session.directory,
+            updated: session.time_updated,
+            score: -1e9,
+            direct: true,
+          });
+          if (!latest) direct[direct.length - 1].noMessage = true;
+        }
+      }
+    }
+
+    const fallback = plainOrQuery(query);
+    const hits = [];
+    if (fallback) {
+      const expression = hasFtsSyntax(query) ? query : fallback;
+      const fetchLimit = Math.min(100, limit * 2 + direct.length);
+      try {
+        hits.push(...ftsStmt.all(expression, fetchLimit));
+      } catch (error) {
+        if (expression !== fallback) hits.push(...ftsStmt.all(fallback, fetchLimit));
+        else throw error;
+      }
+    }
+
+    const terms = queryTerms(query);
+    const results = [];
+    const seen = new Set();
+    for (const hit of direct.concat(hits)) {
+      const key = hit.sessionId + "\0" + hit.sourceId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const isTitle = hit.sourceId === hit.sessionId;
+      const source = sourceStmt.get(hit.sourceId) || {};
+      const message = isTitle ? latestStmt.get(hit.sessionId) : messageStmt.get(hit.sourceId);
+      if (isTitle && hit.noMessage) continue;
+      if (!isTitle && !message) continue;
+      if (results.length >= limit && !hit.direct) break;
+      const type = isTitle ? "title" : message.type || "message";
+      let text = "";
+      if (isTitle) text = hit.title || source.title || "";
+      else if (type === "user") text = source.user_text || "";
+      else if (type === "assistant") text = source.assistant_text || "";
+      else if (type === "compaction") text = source.summary || "";
+      if (!text) text = source.assistant_text || source.user_text || source.summary || source.title || "";
+      results.push({
+        sessionId: hit.sessionId,
+        messageId: isTitle ? (message ? message.id : null) : hit.sourceId,
+        sourceId: hit.sourceId,
+        type,
+        title: hit.title || "(untitled)",
+        directory: hit.directory || "",
+        time: Number((message && message.time_created) || hit.updated || 0) || 0,
+        snippet: makeSnippet(text, terms),
+        score: typeof hit.score === "number" ? hit.score : 0,
+        direct: Boolean(hit.direct),
+      });
+      if (results.length >= limit) break;
+    }
+    return { ok: true, results };
+  } catch (error) {
+    return { ok: false, error: cleanText(error && error.message ? error.message : String(error)).slice(0, 300) };
+  } finally {
+    try {
+      if (db) db.close();
+    } catch {}
+  }
+}
+
+process.stdout.write(JSON.stringify(search()) + "\n");
+`;
 // The native browser's contract only accepts http(s) URLs; open explicit, predictable pages.
 const BROWSE_URLS = Object.freeze({
     google: "https://google.com",
@@ -141,6 +341,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const Timeline = ctx.GetService("Timeline");
     const searchEditor = ctx.CreateEditor("");
     let messageSearchTarget = null;
+    let messageSearchHistory = { query: "", state: "idle", results: [], error: "" };
+    let messageSearchHistoryTimer = null;
+    let messageSearchHistoryRequest = 0;
     // Shared value published by the app half, plus a Changed notification.
     const menu = Contracts.Use(CONTRACT_ID);
 
@@ -456,6 +659,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (!Timeline.ScrollToMessage(session.id, messageId)) {
                 throw new Error("message is not available in the loaded timeline");
             }
+            resetMessageSearchHistory();
             ctx.GetService("Dialog").Close();
         } catch (error) {
             Toast.Error(PRODUCT, `Search Messages: ${errorText(error)}`);
@@ -474,12 +678,13 @@ module.exports = plugin.defineWindow((ctx) => {
         const targetIsActive = !target || normalizedServerKey(target.serverId) === activeServer;
         return view.Memo(
             "message-search-dialog",
-            `${searchEditor.Version()}:${favoriteMessages.Version()}:${sessionId}:${target?.serverId || ""}:${activeServer}:${targetIsActive ? "active" : "parked"}`,
+            `${searchEditor.Version()}:${favoriteMessages.Version()}:${messageSearchHistoryChanged.Version()}:${sessionId}:${target?.serverId || ""}:${activeServer}:${targetIsActive ? "active" : "parked"}`,
             () => {
                 const query = searchEditor.Text();
+                const trimmedQuery = String(query || "").trim();
                 const results = sessionId && targetIsActive ? messageSearchResults(sessionId, query) : [];
                 const favorites = favoriteMap();
-                const rows = results.map((result) => {
+                const localRows = results.map((result) => {
                     const favorite = isFavoriteMessage(favorites, sessionId, result.messageId);
                     return ui.option(
                         {
@@ -540,11 +745,128 @@ module.exports = plugin.defineWindow((ctx) => {
                         ],
                     );
                 });
+                const history = messageSearchHistory;
+                const historyMatchesQuery = trimmedQuery.length > 0 && history.query === trimmedQuery;
+                const historyResults =
+                    targetIsActive && historyMatchesQuery && history.state === "ready" ? history.results : [];
+                const localIds = new Set(results.map((result) => result.messageId));
+                const visibleHistory = historyResults.filter(
+                    (item) => !(item.sessionId === sessionId && localIds.has(item.messageId)),
+                );
+                const historyRows = visibleHistory.map((item) => {
+                    const favorite = isFavoriteMessage(favorites, item.sessionId, item.messageId);
+                    const typeLabel = item.type === "title" ? "session title" : item.type;
+                    return ui.option(
+                        {
+                            key: `message-search-history-${item.sessionId}-${item.messageId}`,
+                            w: "full",
+                            px: 10,
+                            py: 8,
+                            gap: 4,
+                            radius: 6,
+                            focusable: true,
+                            hover: "surface-hover",
+                            press: "surface-press",
+                            label: `${item.title} · ${formatMessageTimestamp(item.time)} · ${item.snippet || item.messageId}`,
+                            onPress: () => openHistoryMessageResult(item),
+                        },
+                        [
+                            ui.row({ w: "full", gap: 8, align: "center" }, [
+                                ui.text(item.title, {
+                                    key: "message-search-history-title",
+                                    grow: 1,
+                                    shrink: true,
+                                    minW: 0,
+                                    size: 13,
+                                    weight: "bold",
+                                    color: "text-strong",
+                                    noWrap: true,
+                                    truncate: true,
+                                }),
+                                favorite
+                                    ? ui.text("♥", {
+                                          key: "message-search-history-favorite",
+                                          size: 13,
+                                          color: "status-danger",
+                                          noWrap: true,
+                                      })
+                                    : null,
+                                ui.text(formatMessageTimestamp(item.time), {
+                                    key: "message-search-history-time",
+                                    size: 11,
+                                    color: "text-weak",
+                                    mono: true,
+                                    noWrap: true,
+                                }),
+                            ]),
+                            ui.text(item.snippet || "(no text)", {
+                                key: "message-search-history-snippet",
+                                w: "full",
+                                size: 12,
+                                color: "text-weak",
+                                noWrap: true,
+                                truncate: true,
+                            }),
+                            ui.row({ w: "full", gap: 8, align: "center" }, [
+                                ui.text(typeLabel, {
+                                    key: "message-search-history-type",
+                                    size: 10,
+                                    color: "text-weaker",
+                                    noWrap: true,
+                                }),
+                                ui.text(item.messageId, {
+                                    key: "message-search-history-id",
+                                    grow: 1,
+                                    shrink: true,
+                                    minW: 0,
+                                    size: 10,
+                                    color: "text-weaker",
+                                    mono: true,
+                                    noWrap: true,
+                                    truncate: true,
+                                }),
+                            ]),
+                        ],
+                    );
+                });
+                const rows = [...localRows, ...historyRows];
+                const loadedLabel = `${results.length} match${results.length === 1 ? "" : "es"} in loaded assistant turns`;
+                let countText;
+                if (!targetIsActive) {
+                    countText = "This session is on another server.";
+                } else if (!sessionId) {
+                    countText = "Open a session to search its loaded turns.";
+                } else if (!trimmedQuery) {
+                    countText = `${loadedLabel} · type to search all session history`;
+                } else if (history.state === "loading") {
+                    countText = `${loadedLabel} · searching full-text history…`;
+                } else if (history.state === "ready") {
+                    const historyCount = rows.length - localRows.length;
+                    countText = `${loadedLabel} · ${historyCount} full-text history match${historyCount === 1 ? "" : "es"}`;
+                } else if (history.state === "unavailable" || history.state === "error") {
+                    countText = `${loadedLabel} · full-text history unavailable: ${history.error}`;
+                } else {
+                    countText = loadedLabel;
+                }
+                let emptyText;
+                if (!targetIsActive) {
+                    emptyText = "Open this session on its server first, then run Search Messages again.";
+                } else if (!sessionId) {
+                    emptyText = "Open a session to search.";
+                } else if (!trimmedQuery) {
+                    emptyText = "No matching assistant turns.";
+                } else if (history.state === "loading") {
+                    emptyText = "No matches in loaded turns. Searching full-text history…";
+                } else if (history.state === "ready" || history.state === "unavailable" || history.state === "error") {
+                    emptyText = "No matches in loaded turns or full-text history.";
+                } else {
+                    emptyText = "No matching assistant turns.";
+                }
                 return ui.col({ key: "message-search-root", w: "full", gap: 10 }, [
                     ui.dialogHeader({
                         key: "message-search-header",
                         title: "Search Messages",
-                        description: "Search loaded assistant turns by time, #number, summary words or Message ID.",
+                        description: "Search loaded assistant turns and the local SQLite full-text history index.",
                         closeLabel: "Close",
                         wrapTitle: false,
                     }),
@@ -552,21 +874,14 @@ module.exports = plugin.defineWindow((ctx) => {
                         ui.field({
                             key: "message-search-field",
                             editor: searchEditor,
-                            placeholder: "e.g. 22:43, #7, summary words, msg_…",
+                            placeholder: "e.g. tree.js, 22:43, #7, summary words, msg_…",
                             icon: "magnifying-glass",
                             clearable: query.length > 0,
                             focusDown: "message-search-results",
                             w: "full",
                         }),
-                        ui.text(
-                            !targetIsActive
-                                ? "This session is on another server."
-                                : sessionId
-                                  ? `${results.length} match${results.length === 1 ? "" : "es"} in loaded assistant turns`
-                                  : "Open a session to search its loaded turns.",
-                            { key: "message-search-count", size: 12, color: "text-weak" },
-                        ),
-                        results.length > 0
+                        ui.text(countText, { key: "message-search-count", w: "full", wrap: true, size: 12, color: "text-weak" }),
+                        rows.length > 0
                             ? ui.listbox(
                                   {
                                       key: "message-search-results",
@@ -580,14 +895,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                   },
                                   rows,
                               )
-                            : ui.text(
-                                  !targetIsActive
-                                      ? "Open this session on its server first, then run Search Messages again."
-                                      : sessionId
-                                        ? "No matching assistant turns."
-                                        : "Open a session to search.",
-                                  { key: "message-search-empty", size: 13, color: "text-weak", py: 12 },
-                              ),
+                            : ui.text(emptyText, { key: "message-search-empty", w: "full", wrap: true, size: 13, color: "text-weak", py: 12 }),
                     ]),
                 ]);
             },
@@ -616,8 +924,182 @@ module.exports = plugin.defineWindow((ctx) => {
                 target = { id: routed.id, serverId: routed.serverId || activeSessionServerKey() };
             }
             messageSearchTarget = target;
+            resetMessageSearchHistory();
             searchEditor.SetText("");
             ctx.GetService("Dialog").Open(MESSAGE_SEARCH_DIALOG_ID);
+        } catch (error) {
+            Toast.Error(PRODUCT, `Search Messages: ${errorText(error)}`);
+        }
+    }
+
+    function resetMessageSearchHistory() {
+        if (messageSearchHistoryTimer !== null) {
+            clearTimeout(messageSearchHistoryTimer);
+            messageSearchHistoryTimer = null;
+        }
+        messageSearchHistoryRequest += 1;
+        messageSearchHistory = { query: "", state: "idle", results: [], error: "" };
+        messageSearchHistoryChanged.Fire();
+    }
+
+    function settleMessageSearchHistory(request, next) {
+        if (messageSearchHistoryRequest !== request) return;
+        messageSearchHistory = next;
+        messageSearchHistoryChanged.Fire();
+    }
+
+    function scheduleMessageSearchHistory(value) {
+        if (messageSearchHistoryTimer !== null) {
+            clearTimeout(messageSearchHistoryTimer);
+            messageSearchHistoryTimer = null;
+        }
+        const query = String(value || "").trim();
+        const request = ++messageSearchHistoryRequest;
+        const target = messageSearchTarget;
+        const activeServer = activeSessionServerKey();
+        const active = Boolean(target?.id) && normalizedServerKey(target.serverId) === activeServer;
+        if (!query || !active) {
+            messageSearchHistory = { query, state: "idle", results: [], error: "" };
+            messageSearchHistoryChanged.Fire();
+            return;
+        }
+        if (!isLocalServer(activeServer)) {
+            messageSearchHistory = {
+                query,
+                state: "unavailable",
+                results: [],
+                error: "available on this computer's OpenCode server",
+            };
+            messageSearchHistoryChanged.Fire();
+            return;
+        }
+        messageSearchHistory = { query, state: "loading", results: [], error: "" };
+        messageSearchHistoryChanged.Fire();
+        messageSearchHistoryTimer = setTimeout(() => {
+            messageSearchHistoryTimer = null;
+            if (!ctx.GetService("Dialog").IsOpen(MESSAGE_SEARCH_DIALOG_ID)) return;
+            runMessageSearchHistory(query, request);
+        }, MESSAGE_SEARCH_HISTORY_DEBOUNCE_MS);
+    }
+
+    function parseFullTextOutput(stdout) {
+        const lines = String(stdout || "")
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+        for (let index = lines.length - 1; index >= 0; index -= 1) {
+            try {
+                const value = JSON.parse(lines[index]);
+                if (value && typeof value === "object") return value;
+            } catch {
+                // Skip a diagnostic line before the JSON payload.
+            }
+        }
+        return null;
+    }
+
+    function historySearchRows(value) {
+        if (!Array.isArray(value)) return [];
+        const rows = [];
+        for (const item of value) {
+            if (!item || typeof item !== "object") continue;
+            if (typeof item.sessionId !== "string" || !item.sessionId) continue;
+            if (typeof item.messageId !== "string" || !item.messageId) continue;
+            rows.push({
+                sessionId: item.sessionId,
+                messageId: item.messageId,
+                type: typeof item.type === "string" ? item.type : "message",
+                title: typeof item.title === "string" && item.title ? item.title : "(untitled)",
+                time: Number(item.time) || 0,
+                snippet: typeof item.snippet === "string" ? item.snippet : "",
+            });
+            if (rows.length >= MESSAGE_SEARCH_HISTORY_LIMIT) break;
+        }
+        return rows;
+    }
+
+    function runMessageSearchHistory(query, request) {
+        let Process;
+        try {
+            Process = ctx.GetService("Process");
+        } catch (error) {
+            settleMessageSearchHistory(request, {
+                query,
+                state: "unavailable",
+                results: [],
+                error: errorText(error),
+            });
+            return;
+        }
+        try {
+            Promise.resolve(
+                Process.RunAsync({
+                    program: "node",
+                    args: [
+                        "--no-warnings",
+                        "-e",
+                        FULL_TEXT_SEARCH_SCRIPT,
+                        "-",
+                        query,
+                        String(MESSAGE_SEARCH_HISTORY_LIMIT),
+                    ],
+                    timeout: MESSAGE_SEARCH_HISTORY_TIMEOUT_SECONDS,
+                }),
+            ).then(
+                (result) => {
+                    const payload = parseFullTextOutput(result?.stdout);
+                    if (payload?.ok === true) {
+                        settleMessageSearchHistory(request, {
+                            query,
+                            state: "ready",
+                            results: historySearchRows(payload.results),
+                            error: "",
+                        });
+                        return;
+                    }
+                    const raw = payload?.error || result?.error || result?.stderr || result?.stdout || "full-text helper failed";
+                    const detail = String(raw).trim().split(/\r?\n/)[0] || "full-text helper failed";
+                    settleMessageSearchHistory(request, {
+                        query,
+                        state: payload?.unavailable === true ? "unavailable" : "error",
+                        results: [],
+                        error: detail,
+                    });
+                },
+                (error) =>
+                    settleMessageSearchHistory(request, {
+                        query,
+                        state: "error",
+                        results: [],
+                        error: errorText(error),
+                    }),
+            );
+        } catch (error) {
+            settleMessageSearchHistory(request, {
+                query,
+                state: "unavailable",
+                results: [],
+                error: errorText(error),
+            });
+        }
+    }
+
+    function openHistoryMessageResult(item) {
+        try {
+            if (!item || typeof item.sessionId !== "string" || !item.sessionId) {
+                throw new Error("no session was selected");
+            }
+            if (typeof item.messageId !== "string" || !item.messageId) {
+                throw new Error("this session has no message to open");
+            }
+            if (!isLocalServer(activeSessionServerKey())) {
+                throw new Error("available on this computer's OpenCode server");
+            }
+            if (!Timeline.ScrollToMessage(item.sessionId, item.messageId)) {
+                throw new Error("message is not available in the loaded timeline");
+            }
+            resetMessageSearchHistory();
+            ctx.GetService("Dialog").Close();
         } catch (error) {
             Toast.Error(PRODUCT, `Search Messages: ${errorText(error)}`);
         }
@@ -1875,6 +2357,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const sessionStatusChanged = ctx.CreateSignal();
     const topbarChanged = ctx.CreateSignal();
+    const messageSearchHistoryChanged = ctx.CreateSignal();
     const topbarLookupVersions = new Map();
     const topbarServerEpochs = new Map();
     const topbarObservedDisconnects = new Set();
@@ -2093,10 +2576,16 @@ module.exports = plugin.defineWindow((ctx) => {
     App.RouteChanged.Connect(refreshSessionStatus);
     Timeline.Changed.Connect(refreshSessionStatus);
     Composer.Submitted.Connect(notePromptSubmitted);
+    searchEditor.Changed.Connect((value) => scheduleMessageSearchHistory(value));
     ctx.Disposing.Connect(() => {
         activityDisposed = true;
         stopActivityWatch();
         resetTopbarRetries();
+        if (messageSearchHistoryTimer !== null) {
+            clearTimeout(messageSearchHistoryTimer);
+            messageSearchHistoryTimer = null;
+        }
+        messageSearchHistoryRequest += 1;
         if (pendingMarkDialog) {
             const pending = pendingMarkDialog;
             pendingMarkDialog = null;
@@ -2162,6 +2651,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: "Search Messages",
         size: "large",
         render: renderMessageSearchDialog,
+        onDismiss: () => resetMessageSearchHistory(),
     });
 
     // Also expose Copy Project Path and Mark Session in OpenCode's command palette.

@@ -21,6 +21,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import {
     copyFileSync,
     existsSync,
@@ -1591,7 +1592,7 @@ test("window command and surface menu contribution ids are unique", () => {
 test("permanent titlebar, message footer, and window top slots are registered; temporary UI Lab markers are gone", () => {
     const env = createEnvironment();
     const win = env.addWindow();
-    assert.equal(win.calls.signals.length, 2);
+    assert.equal(win.calls.signals.length, 3);
     assert.deepEqual(
         win.calls.slots.map((slot) => ({ id: slot.id, at: slot.at })),
         [
@@ -1900,7 +1901,266 @@ test("Search Messages filters loaded assistant turns by time, number, summary, a
     win.setSearchText("no-such-message");
     dialog = win.messageSearchDialog();
     assert.equal(dialog.options.length, 0);
-    assert.equal(uiKey(dialog.tree, "message-search-empty").content, "No matching assistant turns.");
+    assert.equal(uiKey(dialog.tree, "message-search-empty").content, "No matches in loaded turns. Searching full-text history…");
+});
+
+test("Search Messages combines loaded turns with debounced SQLite full-text history results and jumps", async () => {
+    const stamp = new Date(2026, 11, 20, 12, 34, 56).getTime();
+    const historyEntry = {
+        sessionId: "ses_a",
+        messageId: "msg_history",
+        sourceId: "msg_history",
+        type: "assistant",
+        title: "3D moving tree model",
+        directory: "C:\\projects\\tree",
+        time: stamp,
+        snippet: "…the moving tree.js model…",
+    };
+    // Same loaded message repeated by the index must be deduplicated against the local result.
+    const duplicate = {
+        ...historyEntry,
+        messageId: "msg_local",
+        sourceId: "msg_local",
+        snippet: "duplicate of the loaded turn",
+    };
+    const env = createEnvironment();
+    const win = env.addWindow({
+        runResult: {
+            ok: true,
+            code: 0,
+            stdout: `${JSON.stringify({ ok: true, results: [historyEntry, duplicate] })}\n`,
+            stderr: "",
+            timedOut: false,
+        },
+    });
+    win.setTurns([
+        {
+            id: "u1",
+            messageId: "u1",
+            role: "user",
+            text: "question",
+            timestamp: stamp - 1000,
+            steps: 1,
+            completed: true,
+        },
+        {
+            id: "msg_local",
+            messageId: "msg_local",
+            role: "assistant",
+            text: "Local tree note",
+            timestamp: stamp - 500,
+            steps: 1,
+            completed: true,
+        },
+    ], "ses_a");
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("tree.js");
+    let dialog = win.messageSearchDialog();
+    assert.equal(win.calls.runAsync.length, 0, "typing waits for the debounce interval");
+    assert.equal(
+        uiKey(dialog.tree, "message-search-count").content,
+        "0 matches in loaded assistant turns · searching full-text history…",
+    );
+
+    // A newer keystroke cancels the pending first query and runs only the last one.
+    win.setSearchText("tree");
+    win.timers.advance(179);
+    assert.equal(win.calls.runAsync.length, 0);
+    win.timers.advance(1);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 1);
+    const run = win.calls.runAsync[0];
+    assert.equal(run.program, "node");
+    assert.equal(run.timeout, 8);
+    assert.deepEqual(run.args.slice(0, 2), ["--no-warnings", "-e"]);
+    assert.match(run.args[2], /node:sqlite/);
+    assert.equal(run.args[3], "-", "the helper locates OpenCode's XDG data directory itself");
+    assert.equal(run.args[4], "tree");
+    assert.equal(run.args[5], "30");
+
+    dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 2);
+    assert.equal(dialog.options[0].props.key, "message-search-result-msg_local");
+    assert.equal(dialog.options[1].props.key, "message-search-history-ses_a-msg_history");
+    assert.equal(uiKey(dialog.options[1], "message-search-history-title").content, "3D moving tree model");
+    assert.equal(uiKey(dialog.options[1], "message-search-history-snippet").content, "…the moving tree.js model…");
+    assert.equal(uiKey(dialog.options[1], "message-search-history-time").content, "2026-12-20 12:34:56");
+    assert.equal(uiKey(dialog.options[1], "message-search-history-type").content, "assistant");
+    assert.equal(uiKey(dialog.options[1], "message-search-history-id").content, "msg_history");
+    assert.equal(
+        uiKey(dialog.tree, "message-search-count").content,
+        "1 match in loaded assistant turns · 1 full-text history match",
+        "the duplicate history row is hidden and the visible full-text count is one",
+    );
+
+    dialog.options[1].props.onPress();
+    await settle();
+    assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: "ses_a", messageId: "msg_history" }]);
+    assert.equal(win.state.openDialog, null);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Search Messages shows full-text helper failures inline and does not query history for a parked target", async () => {
+    const env = createEnvironment();
+    const failed = env.addWindow({
+        runResult: {
+            ok: false,
+            code: 1,
+            stdout: "",
+            stderr: "node helper exploded\nmore detail",
+            error: "spawn node ENOENT",
+            timedOut: false,
+        },
+    });
+    const command = failed.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    failed.setSearchText("tree.js");
+    failed.timers.advance(180);
+    await settle();
+    let dialog = failed.messageSearchDialog();
+    assert.equal(dialog.options.length, 0);
+    assert.match(
+        uiKey(dialog.tree, "message-search-count").content,
+        /0 matches in loaded assistant turns · full-text history unavailable: spawn node ENOENT/,
+    );
+    assert.equal(uiKey(dialog.tree, "message-search-empty").content, "No matches in loaded turns or full-text history.");
+
+    // A helper-level "index unavailable" result is shown inline too.
+    failed.state.runResult = {
+        ok: true,
+        code: 0,
+        stdout: `${JSON.stringify({ ok: false, unavailable: true, error: "Full-text index is not available." })}\n`,
+        stderr: "",
+        timedOut: false,
+    };
+    failed.setSearchText("tree");
+    failed.timers.advance(180);
+    await settle();
+    dialog = failed.messageSearchDialog();
+    assert.match(
+        uiKey(dialog.tree, "message-search-count").content,
+        /Full-text index is not available\./,
+    );
+    assert.deepEqual(failed.calls.toasts, [], "helper failures stay inside the dialog");
+
+    // A cross-server row shows the parked note and never launches the local DB helper.
+    const remote = { ...SESSION_OTHER, id: "ses_remote", serverId: "ssh", directory: "/remote/other" };
+    const parkedEnv = createEnvironment({ sessions: [SESSION_A, remote] });
+    const parked = parkedEnv.addWindow();
+    const rowSearch = parked.calls.sessionMenu.find((entry) => entry.id === "session-row-search-messages");
+    parked.state.currentServer = "ssh";
+    rowSearch.run(remote.id);
+    parked.state.currentServer = "local";
+    parked.setSearchText("tree.js");
+    parked.timers.advance(180);
+    await settle();
+    assert.equal(parked.calls.runAsync.length, 0);
+    dialog = parked.messageSearchDialog();
+    assert.equal(uiKey(dialog.tree, "message-search-count").content, "This session is on another server.");
+    assert.equal(
+        uiKey(dialog.tree, "message-search-empty").content,
+        "Open this session on its server first, then run Search Messages again.",
+    );
+});
+
+test("the embedded full-text helper finds FTS matches, direct message IDs, and typed or malformed queries", () => {
+    const root = mkdtempSync(join(tmpdir(), "alc-fts-"));
+    const dbPath = join(root, "history.db");
+    try {
+        const initSource = readFileSync(fileURLToPath(new URL("../gui/init.js", import.meta.url)), "utf8");
+        const match = /const FULL_TEXT_SEARCH_SCRIPT = String\.raw`\n([\s\S]*?)\n`;/.exec(initSource);
+        assert.ok(match, "the embedded helper script should be present");
+        const script = match[1];
+        const db = new DatabaseSync(dbPath);
+        db.exec(`
+            CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_updated INTEGER);
+            CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+            CREATE TABLE session_search_document (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL);
+            CREATE VIRTUAL TABLE session_search USING fts5(title, summary, user_text, assistant_text, content='', contentless_delete=1, tokenize='porter unicode61 remove_diacritics 2');
+            CREATE VIEW session_search_source AS
+                SELECT s.id AS source_id, s.id AS session_id, s.title AS title, NULL AS summary, NULL AS user_text, NULL AS assistant_text
+                FROM session_v2 s
+                UNION ALL
+                SELECT m.id, m.session_id, NULL,
+                    CASE WHEN m.type = 'compaction' THEN json_extract(m.data, '$.summary') END,
+                    CASE WHEN m.type = 'user' THEN json_extract(m.data, '$.text') END,
+                    CASE WHEN m.type = 'assistant' THEN json_extract(m.data, '$.text') END
+                FROM session_message m;
+        `);
+        db.exec(`
+            INSERT INTO session_v2 VALUES ('ses_tree', '3D moving tree model', 'C:/projects/tree', 1000);
+            INSERT INTO session_message VALUES ('msg_user', 'ses_tree', 'user', 1, 1100, '{"text":"Make tree.js move"}');
+            INSERT INTO session_message VALUES ('msg_reply', 'ses_tree', 'assistant', 2, 1200, '{"time":{"completed":1300},"text":"The tree.js model now sways in the wind."}');
+            INSERT INTO session_message VALUES ('msg_other', 'ses_tree', 'user', 3, 1400, '{"text":"Unrelated note about Three.js"}');
+            INSERT INTO session_search_document VALUES (1, 'ses_tree', 'ses_tree');
+            INSERT INTO session_search_document VALUES (2, 'msg_user', 'ses_tree');
+            INSERT INTO session_search_document VALUES (3, 'msg_reply', 'ses_tree');
+            INSERT INTO session_search_document VALUES (4, 'msg_other', 'ses_tree');
+            INSERT INTO session_search(rowid, title, summary, user_text, assistant_text) VALUES
+                (1, '3D moving tree model', NULL, NULL, NULL),
+                (2, NULL, NULL, 'Make tree.js move', NULL),
+                (3, NULL, NULL, NULL, 'The tree.js model now sways in the wind.'),
+                (4, NULL, NULL, 'Unrelated note about Three.js', NULL);
+        `);
+        db.close();
+
+        const run = (query) => {
+            const result = spawnSync(process.execPath, ["--no-warnings", "-e", script, dbPath, query, "10"], {
+                encoding: "utf8",
+            });
+            assert.equal(result.status, 0, result.stderr);
+            return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
+        };
+
+        const phrase = run("tree.js");
+        assert.equal(phrase.ok, true);
+        assert.deepEqual(
+            phrase.results.map((entry) => entry.messageId).sort(),
+            ["msg_reply", "msg_user"],
+        );
+        const reply = phrase.results.find((entry) => entry.messageId === "msg_reply");
+        assert.equal(reply.type, "assistant");
+        assert.equal(reply.sessionId, "ses_tree");
+        assert.equal(reply.title, "3D moving tree model");
+        assert.equal(reply.time, 1200);
+        assert.match(reply.snippet, /tree\.js model now sways/);
+
+        // Unquoted dotted input is converted to a quoted plain-OR query instead of failing FTS syntax.
+        const unquoted = run("tree.js");
+        assert.deepEqual(unquoted.results, phrase.results);
+
+        // Direct primary-key lookups work through normal indexes, even for IDs with punctuation tokenizers split.
+        const directMessage = run("msg_reply");
+        assert.equal(directMessage.results[0].messageId, "msg_reply");
+        assert.equal(directMessage.results[0].direct, true);
+        const directSession = run("ses_tree");
+        assert.equal(directSession.results[0].type, "title");
+        assert.equal(directSession.results[0].messageId, "msg_other");
+        assert.equal(directSession.results[0].direct, true);
+
+        // A title-only query finds the session row and carries a real message anchor for jumping.
+        const title = run("moving");
+        const sessionHit = title.results.find((entry) => entry.sessionId === "ses_tree" && entry.sourceId === "ses_tree");
+        assert.ok(sessionHit);
+        assert.equal(sessionHit.type, "title");
+        assert.equal(sessionHit.messageId, "msg_other");
+
+        // A balanced but unsupported FTS expression falls back to quoted plain terms.
+        const fallback = run('"tree.js" AND (');
+        assert.equal(fallback.ok, true);
+        assert.ok(fallback.results.some((entry) => entry.messageId === "msg_reply"));
+
+        const missingDb = spawnSync(process.execPath, ["--no-warnings", "-e", script, join(root, "missing.db"), "tree", "5"], {
+            encoding: "utf8",
+        });
+        assert.equal(missingDb.status, 0);
+        const missing = JSON.parse(missingDb.stdout.trim().split(/\r?\n/).at(-1));
+        assert.equal(missing.ok, false);
+        assert.match(missing.error, /unable to open|not a database|no such/i);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
 });
 
 test("window.top uses /api/location to show project folder, Git branch, worktree folder, and copies the project path", () => {
