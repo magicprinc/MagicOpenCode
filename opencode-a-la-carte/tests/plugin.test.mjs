@@ -1736,7 +1736,7 @@ test("message footer tooltip wraps up to five summary lines, keeps mid-length te
     assert.ok(lines.length > 1 && lines.length <= 5);
     assert.ok(lines.every((line) => line.length <= 89));
     assert.equal(lines.at(-1).endsWith("…"), false);
-    assert.equal(lines.map((line) => line.replace(/^Summary: |^         /, "")).join(" "), medium);
+    assert.equal(lines.map((line) => line.replace(/^Summary: |^ {9}/, "")).join(" "), medium);
     assert.match(footer.props.help, /\nMessage ID: a1$/);
 
     // Long summaries keep five wrapped lines and end with an ellipsis; the Message ID line stays intact.
@@ -2059,7 +2059,8 @@ test("window.top preserves exact POSIX paths with trailing spaces for lookup, di
     const pending = env.addWindow({ locationResponse: null });
     const pendingBar = pending.renderSlot("window.top", { directory: worktreeDirectory });
     const folder = uiKey(pendingBar, "project-topbar-folder");
-    assert.equal(folder.props.label, `Copy project folder path: ${worktreeDirectory}`);
+    assert.equal(folder.props.label, `Copy active folder: ${worktreeDirectory}`);
+    assert.equal(folder.props.help, `Copy active folder: ${worktreeDirectory}`);
     assert.equal(folderLabel(pendingBar), worktreeDirectory);
     folder.props.onPress();
     assert.deepEqual(pending.calls.copied, [worktreeDirectory]);
@@ -2073,6 +2074,11 @@ test("window.top handles lookup errors, loading, empty folders, and refreshes br
     const win = env.addWindow();
     const topbar = win.renderSlot("window.top");
     assert.equal(folderLabel(topbar), "C:\\worktrees\\demo");
+    const errorFolder = uiKey(topbar, "project-topbar-folder");
+    assert.equal(errorFolder.props.label, "Copy active folder: C:\\worktrees\\demo");
+    assert.equal(errorFolder.props.help, "Copy active folder: C:\\worktrees\\demo");
+    errorFolder.props.onPress();
+    assert.deepEqual(win.calls.copied, ["C:\\worktrees\\demo"]);
     const error = uiKey(topbar, "project-topbar-git-error");
     assert.ok(error);
     assert.ok(error.props.help.includes("vcs offline"));
@@ -2096,6 +2102,7 @@ test("window.top handles lookup errors, loading, empty folders, and refreshes br
     const loadingWindow = env.addWindow({ vcsResponse: null, locationResponse: null });
     const loading = loadingWindow.renderSlot("window.top");
     assert.equal(folderLabel(loading), "C:\\worktrees\\demo");
+    assert.equal(uiKey(loading, "project-topbar-folder").props.label, "Copy active folder: C:\\worktrees\\demo");
     assert.equal(uiKey(loading, "project-topbar-git"), null);
     assert.equal(uiKey(loading, "project-topbar-git-error"), null);
     assert.equal(uiKey(loading, "project-topbar-no-git"), null);
@@ -2214,7 +2221,51 @@ test("window.top scopes retries to the failing server and folder without touchin
     assert.equal(folderLabel(barAAgain), "C:\\projects\\A");
     assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:0");
     assert.equal(win.calls.resources.at(-1).version, "topbar-vcs-v1:0:0");
+    assert.equal(win.timers.pending.size, 1, "folder A going healthy leaves folder B's retry untouched");
+});
+
+test("window.top keeps an exhausted folder's retry budget across a visit to a healthy folder", () => {
+    const folderA = "C:\\worktrees\\A";
+    const folderB = "C:\\worktrees\\B";
+    const responseB = {
+        ok: true,
+        status: 200,
+        json: {
+            directory: folderB,
+            project: { id: "prj_b", directory: folderB, canonical: folderB },
+        },
+    };
+    const env = createEnvironment({
+        locationResponse: { ok: false, status: 503, error: "A offline" },
+        vcsResponse: DEFAULT_VCS_RESPONSE,
+    });
+    const win = env.addWindow();
+    const renderA = () => win.renderSlot("window.top", { directory: folderA });
+
+    renderA();
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(2000);
+    renderA();
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(5000);
+    renderA();
+    assert.equal(win.timers.pending.size, 1);
+    win.timers.advance(15000);
+    renderA();
+    assert.equal(win.timers.pending.size, 0, "folder A exhausted its 2/5/15-second retries");
+
+    win.setLocationResponse(responseB);
+    const healthyB = win.renderSlot("window.top", { directory: folderB });
+    assert.equal(folderLabel(healthyB), folderB);
     assert.equal(win.timers.pending.size, 0);
+
+    win.setLocationResponse({ ok: false, status: 503, error: "A offline" });
+    renderA();
+    assert.equal(win.timers.pending.size, 0, "visiting healthy folder B must not reset folder A's budget");
+    win.timers.advance(60000);
+    renderA();
+    assert.equal(win.timers.pending.size, 0);
+    assert.equal(win.calls.resources.at(-2).version, "topbar-location-v1:0:3", "folder A is not bumped past its exhausted retry version");
 });
 
 test("window.top remembers disconnects per server across healthy switches and refreshes only that server", () => {
@@ -2621,6 +2672,47 @@ test("a plugin reload treats an incomplete tail assistant turn as Working over s
         turns: { ses_a: [...turns.slice(0, -1), { ...turns.at(-1), completed: true }] },
     });
     assert.equal(finished.renderSlot("session-status").props.text, "◾ Idle");
+});
+
+test("transcript-derived activity settles to Idle when a snapshot later completes the tail without a terminal event", () => {
+    const stamp = new Date(2026, 11, 22, 6, 45, 0).getTime();
+    const incomplete = [
+        { id: "u1", messageId: "u1", role: "user", text: "Question", timestamp: stamp - 1000, steps: 1, completed: true },
+        { id: "a1", messageId: "a1", role: "assistant", text: "Partial reply", timestamp: stamp, steps: 1, completed: false },
+    ];
+    const completed = [...incomplete.slice(0, -1), { ...incomplete.at(-1), completed: true }];
+    const env = createEnvironment();
+
+    const warned = env.addWindow({
+        routed: { ...SESSION_A, status: "idle", busy: false },
+        turns: { ses_a: incomplete },
+    });
+    assert.equal(warned.renderSlot("session-status").props.text, "🤖 Working");
+    assert.equal(warned.timers.pending.size, 1);
+    warned.timers.advance(120_000);
+    assert.equal(warned.renderSlot("session-status").props.text, "🦥 No activity · 2m+");
+    assert.equal(warned.timers.pending.size, 0);
+    // Another idle snapshot while the tail is still incomplete keeps the warning.
+    warned.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(warned.renderSlot("session-status").props.text, "🦥 No activity · 2m+");
+    // A reconnect snapshot with a completed tail recovers without a terminal activity event.
+    warned.setTurns(completed, "ses_a");
+    warned.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(warned.renderSlot("session-status").props.text, "◾ Idle");
+    assert.equal(warned.timers.pending.size, 0);
+    warned.timers.advance(600_000);
+    assert.equal(warned.renderSlot("session-status").props.text, "◾ Idle");
+
+    const early = env.addWindow({
+        routed: { ...SESSION_A, status: "idle", busy: false },
+        turns: { ses_a: incomplete },
+    });
+    assert.equal(early.renderSlot("session-status").props.text, "🤖 Working");
+    assert.equal(early.timers.pending.size, 1);
+    early.setTurns(completed, "ses_a");
+    early.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(early.renderSlot("session-status").props.text, "◾ Idle");
+    assert.equal(early.timers.pending.size, 0, "the seeded quiet timer is retired");
 });
 
 test("prompt submission shows Working from stale idle, expires if unconfirmed, and clears a confirmed warning", () => {
@@ -3450,8 +3542,17 @@ test("session-row Search Messages searches the clicked session while the command
     assert.equal(dialog.options[0].props.key, "message-search-result-routed1");
 });
 
-test("session-row Search Messages rejects missing, ambiguous, or stale clicked sessions without searching or jumping", () => {
+test("session-row Search Messages rejects missing or ambiguous clicks and rechecks the original server-session pair on jump", () => {
     const peer = { ...SESSION_OTHER, serverId: "ssh", directory: "/remote/other" };
+    const clickedTurn = {
+        id: "other1",
+        messageId: "other1",
+        role: "assistant",
+        text: "Clicked session answer",
+        timestamp: new Date(2026, 11, 21, 22, 43, 5).getTime(),
+        steps: 1,
+        completed: true,
+    };
     const env = createEnvironment({ sessions: [SESSION_A, SESSION_OTHER] });
     const win = env.addWindow();
 
@@ -3473,38 +3574,103 @@ test("session-row Search Messages rejects missing, ambiguous, or stale clicked s
     assert.equal(win.calls.timelineTurns.includes(SESSION_OTHER.id), false);
 
     win.state.sessions.pop();
-    win.setTurns([
-        {
-            id: "other1",
-            messageId: "other1",
-            role: "assistant",
-            text: "Clicked session answer",
-            timestamp: new Date(2026, 11, 21, 22, 43, 5).getTime(),
-            steps: 1,
-            completed: true,
-        },
-    ], SESSION_OTHER.id);
+    win.calls.toasts.length = 0;
+    win.setTurns([clickedTurn], SESSION_OTHER.id);
     env.clickSessionRow(win, "session-row-search-messages", SESSION_OTHER.id);
-    const dialog = win.messageSearchDialog();
+    let dialog = win.messageSearchDialog();
     assert.equal(dialog.options.length, 1);
 
-    // The dialog's target becomes ambiguous before the result is chosen.
+    // A same-ID peer appearing while the dialog is open must not block the original (local, ses_other) pair.
     win.state.sessions.push(peer);
     dialog.options[0].props.onPress();
-    assert.deepEqual(win.calls.scrolledMessages, []);
-    assert.equal(win.state.openDialog, "message-search");
-    assert.match(win.calls.toasts.at(-1).message, /Search Messages: this session id exists on more than one server/);
+    assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: SESSION_OTHER.id, messageId: "other1" }]);
+    assert.equal(win.state.openDialog, null);
+    assert.deepEqual(win.calls.toasts, []);
 
-    // Or the target disappears before the result is chosen.
-    win.state.sessions.pop();
-    win.state.sessions.splice(win.state.sessions.findIndex((session) => session.id === SESSION_OTHER.id), 1);
+    // Open again while the local session exists, then remove it while only the same-ID SSH peer remains.
+    win.state.sessions = [SESSION_A, SESSION_OTHER];
+    env.clickSessionRow(win, "session-row-search-messages", SESSION_OTHER.id);
+    dialog = win.messageSearchDialog();
+    win.state.sessions = [SESSION_A, peer];
     dialog.options[0].props.onPress();
-    assert.deepEqual(win.calls.scrolledMessages, []);
+    assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: SESSION_OTHER.id, messageId: "other1" }]);
     assert.equal(win.state.openDialog, "message-search");
-    assert.equal(
-        win.calls.toasts.at(-1).message,
-        "Search Messages: this session is not available on a connected server",
-    );
+    assert.equal(win.calls.toasts.at(-1).message, "Search Messages: this session is no longer available on its server");
+
+    // The original pair works again while it exists.
+    win.state.sessions = [SESSION_A, SESSION_OTHER];
+    dialog.options[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, [
+        { sessionId: SESSION_OTHER.id, messageId: "other1" },
+        { sessionId: SESSION_OTHER.id, messageId: "other1" },
+    ]);
+    assert.equal(win.state.openDialog, null);
+
+    // If the window's active server changes before the jump, a still-existing local target is refused.
+    win.state.sessions = [SESSION_A, SESSION_OTHER];
+    env.clickSessionRow(win, "session-row-search-messages", SESSION_OTHER.id);
+    dialog = win.messageSearchDialog();
+    win.state.currentServer = "ssh";
+    dialog.options[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, [
+        { sessionId: SESSION_OTHER.id, messageId: "other1" },
+        { sessionId: SESSION_OTHER.id, messageId: "other1" },
+    ]);
+    assert.equal(win.state.openDialog, "message-search");
+    assert.equal(win.calls.toasts.at(-1).message, "Search Messages: open this session on its server before searching its messages");
+});
+
+test("row Search Messages refuses a session parked on another server, while the palette keeps the routed server identity", () => {
+    const remote = { ...SESSION_OTHER, id: "ses_remote", serverId: "ssh", directory: "/remote/other" };
+    const sameIdPeer = { ...SESSION_A, serverId: "ssh", directory: "/remote/a" };
+    const routedTurn = {
+        id: "routed1",
+        messageId: "routed1",
+        role: "assistant",
+        text: "Routed session answer",
+        timestamp: new Date(2026, 11, 21, 22, 44, 6).getTime(),
+        steps: 1,
+        completed: true,
+    };
+    const clickedTurn = {
+        id: "other1",
+        messageId: "other1",
+        role: "assistant",
+        text: "Clicked session answer",
+        timestamp: new Date(2026, 11, 21, 22, 43, 5).getTime(),
+        steps: 1,
+        completed: true,
+    };
+    const env = createEnvironment({ sessions: [SESSION_A, SESSION_OTHER, remote, sameIdPeer] });
+    const win = env.addWindow();
+    win.setTurns([routedTurn], SESSION_A.id);
+    win.setTurns([clickedTurn], remote.id);
+
+    // Active server is local, but the clicked row lives on ssh and cannot be read by Timeline.Turns here.
+    env.clickSessionRow(win, "session-row-search-messages", remote.id);
+    assert.equal(win.state.openDialog, null);
+    assert.equal(win.calls.toasts.at(-1).message, "Search Messages: open this session on its server before searching its messages");
+    assert.equal(win.calls.timelineTurns.includes(remote.id), false);
+
+    // The palette targets the routed session's (local, ses_a) pair even though an SSH peer shares its id.
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    let dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(dialog.options[0].props.key, "message-search-result-routed1");
+    dialog.options[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: SESSION_A.id, messageId: "routed1" }]);
+    assert.equal(win.state.openDialog, null);
+
+    // On the remote server itself, the same row action works.
+    const sshWin = env.addWindow({ currentServer: "ssh", routed: remote });
+    sshWin.setTurns([clickedTurn], remote.id);
+    env.clickSessionRow(sshWin, "session-row-search-messages", remote.id);
+    dialog = sshWin.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    dialog.options[0].props.onPress();
+    assert.deepEqual(sshWin.calls.scrolledMessages, [{ sessionId: remote.id, messageId: "other1" }]);
+    assert.equal(sshWin.state.openDialog, null);
 });
 
 test("system terminal uses the Go project or clicked workspace on macOS and Linux", async () => {

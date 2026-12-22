@@ -140,7 +140,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Composer = ctx.GetService("Composer");
     const Timeline = ctx.GetService("Timeline");
     const searchEditor = ctx.CreateEditor("");
-    let messageSearchSessionId = "";
+    let messageSearchTarget = null;
     // Shared value published by the app half, plus a Changed notification.
     const menu = Contracts.Use(CONTRACT_ID);
 
@@ -444,11 +444,16 @@ module.exports = plugin.defineWindow((ctx) => {
         return results.reverse().slice(0, 100);
     }
 
-    function openMessageSearchResult(sessionId, messageId) {
+    function openMessageSearchResult(target, messageId) {
         try {
-            // Recheck the target on jump: the clicked row may have become ambiguous or disappeared.
-            const target = findClickedSession(sessionId);
-            if (!Timeline.ScrollToMessage(target.id, messageId)) {
+            // Recheck the original (server, session) pair on jump: an ID alone can be shared by
+            // multiple servers, and the timeline can only read the window's active server.
+            const session = findSessionByIdentity(target?.id, target?.serverId);
+            if (!session) throw new Error("this session is no longer available on its server");
+            if (normalizedServerKey(session.serverId) !== activeSessionServerKey()) {
+                throw new Error("open this session on its server before searching its messages");
+            }
+            if (!Timeline.ScrollToMessage(session.id, messageId)) {
                 throw new Error("message is not available in the loaded timeline");
             }
             ctx.GetService("Dialog").Close();
@@ -458,11 +463,16 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function renderMessageSearchDialog(view) {
-        const session = Sessions.Routed();
-        const sessionId = messageSearchSessionId || session?.id || "";
+        const routed = Sessions.Routed();
+        const target = messageSearchTarget?.id
+            ? messageSearchTarget
+            : routed?.id
+              ? { id: routed.id, serverId: routed.serverId || activeSessionServerKey() }
+              : null;
+        const sessionId = target?.id || "";
         return view.Memo(
             "message-search-dialog",
-            `${searchEditor.Version()}:${favoriteMessages.Version()}:${sessionId}`,
+            `${searchEditor.Version()}:${favoriteMessages.Version()}:${sessionId}:${target?.serverId || ""}`,
             () => {
                 const query = searchEditor.Text();
                 const results = sessionId ? messageSearchResults(sessionId, query) : [];
@@ -481,7 +491,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             hover: "surface-hover",
                             press: "surface-press",
                             label: `#${result.number} ${result.timestamp} ${result.summary || result.messageId}`,
-                            onPress: () => openMessageSearchResult(sessionId, result.messageId),
+                            onPress: () => openMessageSearchResult(target, result.messageId),
                         },
                         [
                             ui.row({ w: "full", gap: 8, align: "center" }, [
@@ -576,19 +586,25 @@ module.exports = plugin.defineWindow((ctx) => {
         );
     }
 
-    function openMessageSearch(sessionId) {
+    function openMessageSearch(sessionId, useClickedSession = false) {
         try {
             // A session-row click passes the clicked id and must resolve it uniquely across
-            // connected servers; the Command Palette action passes no argument and uses the
-            // routed session.
+            // connected servers; the Command Palette action passes no session id and uses the
+            // routed session. The timeline API reads the window's active server, so a clicked
+            // row parked on another server must be opened there first.
             let target;
-            if (arguments.length > 0) {
-                target = findClickedSession(sessionId).id;
+            if (useClickedSession) {
+                const clicked = findClickedSession(sessionId);
+                if (normalizedServerKey(clicked.serverId) !== activeSessionServerKey()) {
+                    throw new Error("open this session on its server before searching its messages");
+                }
+                target = { id: clicked.id, serverId: clicked.serverId };
             } else {
-                target = Sessions.Routed()?.id || "";
-                if (!target) throw new Error("no active session");
+                const routed = Sessions.Routed();
+                if (!routed?.id) throw new Error("no active session");
+                target = { id: routed.id, serverId: routed.serverId || activeSessionServerKey() };
             }
-            messageSearchSessionId = target;
+            messageSearchTarget = target;
             searchEditor.SetText("");
             ctx.GetService("Dialog").Open(MESSAGE_SEARCH_DIALOG_ID);
         } catch (error) {
@@ -596,11 +612,11 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function copyTopbarFolder(directory) {
+    function copyTopbarFolder(directory, label) {
         try {
             System.CopyText(directory);
         } catch (error) {
-            Toast.Error(PRODUCT, `Copy project folder path: ${errorText(error)}`);
+            Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
         }
     }
 
@@ -610,9 +626,31 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Desktop's built-in server appears as `sidecar` in slot props but as `local` from
     // Servers.Current(); map both to one key so cache epochs and Resource targets agree.
+    function normalizedServerKey(value) {
+        const raw = typeof value === "string" ? value : "";
+        return raw === "sidecar" ? "local" : raw;
+    }
+
     function normalizeTopbarServer(value) {
         const raw = typeof value === "string" && value ? value : Servers.Current() || "";
-        return raw === "sidecar" ? "local" : raw;
+        return normalizedServerKey(raw);
+    }
+
+    function activeSessionServerKey() {
+        const current = Servers.Current();
+        if (typeof current === "string" && current) return normalizedServerKey(current);
+        return normalizedServerKey(Sessions.Routed()?.serverId || "");
+    }
+
+    function findSessionByIdentity(sessionId, serverId) {
+        const id = typeof sessionId === "string" ? sessionId.trim() : "";
+        const server = normalizedServerKey(serverId);
+        if (!id || !server) return null;
+        return (
+            Sessions.List({ server: "*" }).find(
+                (session) => session && session.id === id && normalizedServerKey(session.serverId) === server,
+            ) || null
+        );
     }
 
     function locationInfo(resource) {
@@ -628,23 +666,25 @@ module.exports = plugin.defineWindow((ctx) => {
         };
     }
 
-    function cancelTopbarRetry(kind) {
-        const retry = topbarRetries[kind];
-        if (retry.timer !== null) {
-            clearTimeout(retry.timer);
-            retry.timer = null;
-        }
+    function cancelTopbarRetry(retryKey) {
+        const retry = topbarRetries.get(retryKey);
+        if (!retry) return;
+        if (retry.timer !== null) clearTimeout(retry.timer);
+        topbarRetries.delete(retryKey);
     }
 
-    function resetTopbarRetry(kind) {
-        cancelTopbarRetry(kind);
-        topbarRetries[kind].index = 0;
-        topbarRetries[kind].key = "";
+    function resetTopbarRetry(kind, key, epoch) {
+        cancelTopbarRetry(`${kind}\n${key}\n${epoch}`);
     }
 
     function resetTopbarRetries() {
-        resetTopbarRetry("location");
-        resetTopbarRetry("vcs");
+        for (const retryKey of [...topbarRetries.keys()]) cancelTopbarRetry(retryKey);
+    }
+
+    function clearTopbarServerRetries(server) {
+        for (const [retryKey, retry] of [...topbarRetries]) {
+            if (retry.server === server) cancelTopbarRetry(retryKey);
+        }
     }
 
     function topbarLookupVersion(kind, key) {
@@ -664,18 +704,19 @@ module.exports = plugin.defineWindow((ctx) => {
         topbarServerEpochs.set(server, topbarServerEpoch(server) + 1);
     }
 
-    function scheduleTopbarRetry(kind, key) {
-        const retry = topbarRetries[kind];
-        if (retry.key !== key) {
-            cancelTopbarRetry(kind);
-            retry.key = key;
-            retry.index = 0;
+    function scheduleTopbarRetry(kind, key, server, epoch) {
+        const retryKey = `${kind}\n${key}\n${epoch}`;
+        let retry = topbarRetries.get(retryKey);
+        if (!retry) {
+            retry = { timer: null, index: 0, server };
+            topbarRetries.set(retryKey, retry);
         }
         if (retry.timer !== null || retry.index >= TOPBAR_RETRY_DELAYS_MS.length) return;
         const delay = TOPBAR_RETRY_DELAYS_MS[retry.index];
         retry.index += 1;
         retry.timer = setTimeout(() => {
             retry.timer = null;
+            if (topbarRetries.get(retryKey) !== retry) return;
             bumpTopbarLookupVersion(kind, key);
             topbarChanged.Fire();
         }, delay);
@@ -700,7 +741,9 @@ module.exports = plugin.defineWindow((ctx) => {
         const location = locationInfo(locationResource);
         const canonical = location?.canonical || "";
         const projectDirectory = location?.projectDirectory || "";
-        const folderPath = canonical || directory;
+        const hasCanonical = Boolean(canonical);
+        const folderPath = hasCanonical ? canonical : directory;
+        const copyActionLabel = hasCanonical ? "Copy project folder path" : "Copy active folder";
         // Desktop returns server-normalized checkout roots; compare them verbatim so a remote
         // POSIX checkout is not folded by the client OS.
         const isWorktree = Boolean(projectDirectory && canonical && projectDirectory !== canonical);
@@ -713,10 +756,10 @@ module.exports = plugin.defineWindow((ctx) => {
             false,
             resourceOptions,
         );
-        if (locationResource?.status === "error") scheduleTopbarRetry("location", lookupKey);
-        else if (locationResource?.status === "ready") resetTopbarRetry("location");
-        if (vcsResource?.status === "error") scheduleTopbarRetry("vcs", lookupKey);
-        else if (vcsResource?.status === "ready") resetTopbarRetry("vcs");
+        if (locationResource?.status === "error") scheduleTopbarRetry("location", lookupKey, server, serverEpoch);
+        else if (locationResource?.status === "ready") resetTopbarRetry("location", lookupKey, serverEpoch);
+        if (vcsResource?.status === "error") scheduleTopbarRetry("vcs", lookupKey, server, serverEpoch);
+        else if (vcsResource?.status === "ready") resetTopbarRetry("vcs", lookupKey, serverEpoch);
         let gitNode = null;
         if (vcsResource && vcsResource.status === "ready") {
             const payload = vcsResource.json;
@@ -797,7 +840,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.row({
                 key: "project-topbar-folder",
                 role: "button",
-                label: `Copy project folder path: ${folderPath}`,
+                label: `${copyActionLabel}: ${folderPath}`,
                 gap: 4,
                 align: "center",
                 px: 6,
@@ -809,8 +852,8 @@ module.exports = plugin.defineWindow((ctx) => {
                 focusable: true,
                 hover: "surface-hover",
                 press: "surface-press",
-                help: `Copy project folder path: ${folderPath}`,
-                onPress: () => copyTopbarFolder(folderPath),
+                help: `${copyActionLabel}: ${folderPath}`,
+                onPress: () => copyTopbarFolder(folderPath, copyActionLabel),
             }, [
                 ui.icon("folder", { key: "project-topbar-folder-icon", size: 14, color: "icon-weak" }),
                 ui.text(folderPath, {
@@ -1824,11 +1867,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const topbarLookupVersions = new Map();
     const topbarServerEpochs = new Map();
     const topbarObservedDisconnects = new Set();
-    const topbarRetries = {
-        location: { timer: null, index: 0, key: "" },
-        vcs: { timer: null, index: 0, key: "" },
-    };
-    let topbarServerKey = normalizeTopbarServer(Servers.Current());
+    const topbarRetries = new Map();
     let visibleStatus;
     let activityWatch = null;
     let activityDisposed = false;
@@ -1858,7 +1897,7 @@ module.exports = plugin.defineWindow((ctx) => {
             activityWatch = {
                 id: session.id, serverId: session.serverId, startedAt: System.Now(),
                 lastActivityAt: null, revision: 0, timer: null, warning: null,
-                phase: newActivityPhase(), observedActive: false, confirmedActive: false, provisionalExpired: false,
+                phase: newActivityPhase(), observedActive: false, confirmedActive: false, transcriptActive: false, provisionalExpired: false,
             };
         }
         return activityWatch;
@@ -1869,6 +1908,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (isTerminalActivityEvent(event.type)) {
             watch.observedActive = false;
             watch.confirmedActive = false;
+            watch.transcriptActive = false;
             watch.provisionalExpired = false;
             watch.warning = null;
             clearActivityTimer(watch);
@@ -1877,6 +1917,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (startsObservedActivity(event.type)) {
             watch.observedActive = true;
             watch.confirmedActive = true;
+            watch.transcriptActive = false;
             watch.provisionalExpired = false;
         }
         watch.lastActivityAt = System.Now();
@@ -1895,7 +1936,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 // callback is now retired and must neither warn nor rearm a timer.
                 if (activityWatch !== watch || watch.timer !== timer || watch.revision !== revision) return;
                 const routedNow = Sessions.Routed();
-                if (routedNow && normalizedSessionStatus(routedNow) === "idle" && !watch.confirmedActive) {
+                if (routedNow && normalizedSessionStatus(routedNow) === "idle" && !watch.confirmedActive && !watch.transcriptActive) {
                     // A local submission the server never confirmed expires back to Idle at the quiet check.
                     stopActivityWatch();
                     showSessionStatus(SESSION_STATUS_BADGES.idle);
@@ -1903,7 +1944,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
                 const time = formatBadgeTime(watch.lastActivityAt ?? watch.startedAt);
                 const detail = watch.lastActivityAt === null ? "Monitoring since" : "Last observed at";
-                if (!watch.confirmedActive) watch.provisionalExpired = true;
+                if (!watch.confirmedActive && !watch.transcriptActive) watch.provisionalExpired = true;
                 watch.warning = { text: "🦥 No activity · 2m+", help: `${detail} ${time}`, variant: "warning" };
                 showSessionStatus(watch.warning);
             } finally {
@@ -1938,6 +1979,7 @@ module.exports = plugin.defineWindow((ctx) => {
             // A fresh submission is provisional until a server activity event confirms it;
             // never downgrade a live confirmed phase already observed on the same watch.
             watch.observedActive = true;
+            watch.transcriptActive = false;
             watch.provisionalExpired = false;
         }
         watch.lastActivityAt = System.Now();
@@ -1989,7 +2031,14 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             if (sameWatch) {
                 const watch = activityWatch;
-                if (!watch.confirmedActive && watch.provisionalExpired) {
+                if (watch.transcriptActive && !lastTurnInProgress(session.id)) {
+                    // Snapshot-only evidence stays tied to the transcript: once a later snapshot
+                    // reports the tail complete (even if the terminal event was missed), settle.
+                    stopActivityWatch();
+                    showSessionStatus(SESSION_STATUS_BADGES.idle);
+                    return;
+                }
+                if (!watch.confirmedActive && !watch.transcriptActive && watch.provisionalExpired) {
                     // Provisional work whose quiet check already fired expires when Idle returns;
                     // closing events under Busy must not erase this expiry evidence.
                     stopActivityWatch();
@@ -2006,7 +2055,8 @@ module.exports = plugin.defineWindow((ctx) => {
             if (!event && lastTurnInProgress(session.id)) {
                 const watch = watchForSession(session, false);
                 watch.observedActive = true;
-                watch.confirmedActive = true;
+                watch.confirmedActive = false;
+                watch.transcriptActive = true;
                 watch.provisionalExpired = false;
                 watch.warning = null;
                 if (watch.timer === null) armQuietCheck(watch);
@@ -2055,18 +2105,12 @@ module.exports = plugin.defineWindow((ctx) => {
         const currentServer = normalizeTopbarServer(Servers.Current());
         if (!connected) {
             topbarObservedDisconnects.add(currentServer);
-            topbarServerKey = currentServer;
             return;
         }
-        const wasDisconnected = topbarObservedDisconnects.delete(currentServer);
-        const serverChanged = currentServer !== topbarServerKey;
-        topbarServerKey = currentServer;
-        if (wasDisconnected) {
-            resetTopbarRetries();
+        if (topbarObservedDisconnects.delete(currentServer)) {
+            clearTopbarServerRetries(currentServer);
             bumpTopbarServerEpoch(currentServer);
             topbarChanged.Fire();
-        } else if (serverChanged) {
-            resetTopbarRetries();
         }
     });
     refreshSessionStatus();
@@ -2267,7 +2311,7 @@ module.exports = plugin.defineWindow((ctx) => {
         menu: "session.row",
         title: "🔍 Search Messages",
         order: 40,
-        run: (sessionId) => openMessageSearch(sessionId),
+        run: (sessionId) => openMessageSearch(sessionId, true),
     });
     ctx.AddMenuItem({
         id: "copy-message-id",
