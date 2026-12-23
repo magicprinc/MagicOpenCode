@@ -85,8 +85,18 @@ const MARK_DIALOG_ID = "mark-session";
 // 640 points makes the whole card roughly twice as tall as that picker while staying under 900.
 const MARK_DIALOG_LIST_HEIGHT = 640;
 const MESSAGE_SEARCH_DIALOG_ID = "message-search";
-const MESSAGE_SEARCH_LIST_HEIGHT = 500;
+const MESSAGE_SEARCH_LIST_HEIGHT = 450;
 const MESSAGE_SEARCH_ROW_MIN_WIDTH = 1680;
+const MESSAGE_SEARCH_SCOPE_OPTIONS = [
+    { value: "all", label: "All sessions" },
+    { value: "project", label: "This project" },
+    { value: "session", label: "This session" },
+];
+const MESSAGE_SEARCH_ROLE_OPTIONS = [
+    { value: "all", label: "All roles" },
+    { value: "user", label: "User" },
+    { value: "assistant", label: "Assistant" },
+];
 const MESSAGE_SEARCH_TEXT_LIMIT = 220;
 const MESSAGE_SEARCH_HISTORY_DEBOUNCE_MS = 180;
 const MESSAGE_SEARCH_HISTORY_TIMEOUT_SECONDS = 8;
@@ -117,6 +127,12 @@ const explicitDb = args[0] || "";
 const rawQuery = args[1] || "";
 const requestedLimit = Number(args[2]) || 30;
 const limit = Math.max(1, Math.min(50, requestedLimit));
+const rawScope = args[3] || "all";
+const rawRole = args[4] || "all";
+const rawDirectory = args[5] || "";
+const rawSession = args[6] || "";
+const scope = rawScope === "session" || rawScope === "project" ? rawScope : "all";
+const role = rawRole === "user" || rawRole === "assistant" ? rawRole : "all";
 let dbPath = explicitDb;
 if (!dbPath || dbPath === "-") {
   const xdg = process.env.XDG_DATA_HOME;
@@ -192,8 +208,22 @@ function search() {
       "SELECT d.session_id AS sessionId, d.source_id AS sourceId, s.title AS title, s.directory AS directory, " +
         "s.time_updated AS updated, bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score " +
         "FROM session_search JOIN session_search_document d ON d.id = session_search.rowid " +
-        "JOIN session_v2 s ON s.id = d.session_id WHERE session_search MATCH ? ORDER BY score LIMIT ?",
+        "JOIN session_v2 s ON s.id = d.session_id LEFT JOIN session_message m ON m.id = d.source_id " +
+        "WHERE session_search MATCH ? " +
+        "AND (? = 'all' OR (? = 'session' AND d.session_id = ?) OR (? = 'project' AND s.directory = ?)) " +
+        "AND (? = 'all' OR m.type = ?) ORDER BY score LIMIT ?",
     );
+    const ftsParams = (expression, fetchLimit) => [
+      expression,
+      scope,
+      scope,
+      rawSession,
+      scope,
+      rawDirectory,
+      role,
+      role,
+      fetchLimit,
+    ];
 
     const direct = [];
     if (/^(?:msg|ses)_[A-Za-z0-9]+$/.test(query)) {
@@ -235,9 +265,9 @@ function search() {
       const expression = hasFtsSyntax(query) ? query : fallback;
       const fetchLimit = Math.min(100, limit * 2 + direct.length);
       try {
-        hits.push(...ftsStmt.all(expression, fetchLimit));
+        hits.push(...ftsStmt.all(...ftsParams(expression, fetchLimit)));
       } catch (error) {
-        if (expression !== fallback) hits.push(...ftsStmt.all(fallback, fetchLimit));
+        if (expression !== fallback) hits.push(...ftsStmt.all(...ftsParams(fallback, fetchLimit)));
         else throw error;
       }
     }
@@ -246,6 +276,8 @@ function search() {
     const results = [];
     const seen = new Set();
     for (const hit of direct.concat(hits)) {
+      if (scope === "session" && hit.sessionId !== rawSession) continue;
+      if (scope === "project" && hit.directory !== rawDirectory) continue;
       const key = hit.sessionId + "\0" + hit.sourceId;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -256,6 +288,7 @@ function search() {
       if (!isTitle && !message) continue;
       if (results.length >= limit && !hit.direct) break;
       const type = isTitle ? "title" : message.type || "message";
+      if (role !== "all" && type !== role) continue;
       let text = "";
       if (isTitle) text = hit.title || source.title || "";
       else if (type === "user") text = source.user_text || "";
@@ -359,6 +392,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Menu = ctx.GetService("Menu");
     const searchEditor = ctx.CreateEditor("");
     let messageSearchTarget = null;
+    let messageSearchFilters = { scope: "all", role: "all" };
     let messageSearchHistory = { query: "", state: "idle", results: [], error: "" };
     let messageSearchHistoryTimer = null;
     let messageSearchHistoryRequest = 0;
@@ -734,7 +768,15 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function openSearchRowMenu(event, rowText, messageId) {
+    function setMessageSearchFilter(key, value) {
+        const options = key === "scope" ? MESSAGE_SEARCH_SCOPE_OPTIONS : MESSAGE_SEARCH_ROLE_OPTIONS;
+        if (!options.some((option) => option.value === value)) return;
+        if (messageSearchFilters[key] === value) return;
+        messageSearchFilters = { ...messageSearchFilters, [key]: value };
+        scheduleMessageSearchHistory(searchEditor.Text());
+    }
+
+    function openSearchRowMenu(event, rowText, messageId, actionContext) {
         try {
             const x = Number(event?.x);
             const y = Number(event?.y);
@@ -743,6 +785,8 @@ module.exports = plugin.defineWindow((ctx) => {
                 items: [
                     { id: "copy-row", title: "Copy Whole Row" },
                     { id: "copy-message-id", title: "Copy Message ID" },
+                    { id: "explain-message", title: "🧠 Explain Message" },
+                    { id: "ask-another-agent", title: "🧐 Ask Another Agent" },
                 ],
             };
             if (Number.isFinite(x) && Number.isFinite(y)) {
@@ -753,6 +797,13 @@ module.exports = plugin.defineWindow((ctx) => {
                 (picked) => {
                     if (picked === "copy-row") copySearchResultValue("Copy Whole Row", rowText);
                     else if (picked === "copy-message-id") copySearchResultValue("Copy Message ID", messageId);
+                    else if (picked === "explain-message" || picked === "ask-another-agent") {
+                        const context = actionContext || {};
+                        const selectedId = context.messageId || messageId;
+                        ctx.GetService("Dialog").Close();
+                        if (picked === "explain-message") explainMessage(selectedId, context);
+                        else askAnotherAgent(selectedId, context);
+                    }
                 },
                 (error) => Toast.Error(PRODUCT, `Search result menu: ${errorText(error)}`),
             );
@@ -766,18 +817,25 @@ module.exports = plugin.defineWindow((ctx) => {
         const target = messageSearchTarget?.id
             ? messageSearchTarget
             : routed?.id
-              ? { id: routed.id, serverId: routed.serverId || activeSessionServerKey() }
+              ? {
+                    id: routed.id,
+                    serverId: routed.serverId || activeSessionServerKey(),
+                    directory: typeof routed.directory === "string" ? routed.directory : "",
+                }
               : null;
         const sessionId = target?.id || "";
         const activeServer = activeSessionServerKey();
         const targetIsActive = !target || normalizedServerKey(target.serverId) === activeServer;
         return view.Memo(
             "message-search-dialog",
-            `${searchEditor.Version()}:${favoriteMessages.Version()}:${messageSearchHistoryChanged.Version()}:${sessionId}:${target?.serverId || ""}:${activeServer}:${targetIsActive ? "active" : "parked"}`,
+            `${searchEditor.Version()}:${favoriteMessages.Version()}:${messageSearchHistoryChanged.Version()}:${messageSearchFilters.scope}:${messageSearchFilters.role}:${sessionId}:${target?.serverId || ""}:${activeServer}:${targetIsActive ? "active" : "parked"}`,
             () => {
                 const query = searchEditor.Text();
                 const trimmedQuery = String(query || "").trim();
-                const results = sessionId && targetIsActive ? messageSearchResults(sessionId, query) : [];
+                const results =
+                    sessionId && targetIsActive && messageSearchFilters.role !== "user"
+                        ? messageSearchResults(sessionId, query)
+                        : [];
                 const favorites = favoriteMap();
                 const localRows = results.map((result) => {
                     const favorite = isFavoriteMessage(favorites, sessionId, result.messageId);
@@ -796,7 +854,12 @@ module.exports = plugin.defineWindow((ctx) => {
                             label: `#${result.number} ${result.timestamp} ${result.summary || result.messageId}`,
                             onPress: () => openMessageSearchResult(target, result.messageId),
                             onContextMenu: (event) =>
-                                openSearchRowMenu(event, localSearchRowText(result, sessionId), result.messageId),
+                                openSearchRowMenu(event, localSearchRowText(result, sessionId), result.messageId, {
+                                    sessionId,
+                                    messageId: result.messageId,
+                                    role: "assistant",
+                                    text: result.summary || "",
+                                }),
                         },
                         [
                             ui.row({ w: "full", gap: 8, align: "center" }, [
@@ -868,7 +931,13 @@ module.exports = plugin.defineWindow((ctx) => {
                             press: "surface-press",
                             label: `${item.title} · ${formatMessageTimestamp(item.time)} · ${item.snippet || item.messageId}`,
                             onPress: () => openHistoryMessageResult(item),
-                            onContextMenu: (event) => openSearchRowMenu(event, historySearchRowText(item), item.messageId),
+                            onContextMenu: (event) =>
+                                openSearchRowMenu(event, historySearchRowText(item), item.messageId, {
+                                    sessionId: item.sessionId,
+                                    messageId: item.messageId,
+                                    role: item.type === "user" || item.type === "assistant" ? item.type : "unknown",
+                                    text: item.snippet || "",
+                                }),
                         },
                         [
                             ui.row({ w: "full", gap: 8, align: "center" }, [
@@ -982,6 +1051,24 @@ module.exports = plugin.defineWindow((ctx) => {
                             focusDown: "message-search-results",
                             w: "full",
                         }),
+                        ui.row({ key: "message-search-filters", w: "full", gap: 8, align: "center" }, [
+                            ui.select({
+                                key: "message-search-scope",
+                                w: 190,
+                                label: "Search scope",
+                                value: messageSearchFilters.scope,
+                                options: MESSAGE_SEARCH_SCOPE_OPTIONS,
+                                onChange: (event) => setMessageSearchFilter("scope", event?.value),
+                            }),
+                            ui.select({
+                                key: "message-search-role",
+                                w: 160,
+                                label: "Message role",
+                                value: messageSearchFilters.role,
+                                options: MESSAGE_SEARCH_ROLE_OPTIONS,
+                                onChange: (event) => setMessageSearchFilter("role", event?.value),
+                            }),
+                        ]),
                         ui.text(countText, { key: "message-search-count", w: "full", wrap: true, size: 12, color: "text-weak" }),
                         rows.length > 0
                             ? ui.listbox(
@@ -1020,13 +1107,22 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (normalizedServerKey(clicked.serverId) !== activeSessionServerKey()) {
                     throw new Error("this session is no longer available on its server");
                 }
-                target = { id: clicked.id, serverId: clicked.serverId };
+                target = {
+                    id: clicked.id,
+                    serverId: clicked.serverId,
+                    directory: typeof clicked.directory === "string" ? clicked.directory : "",
+                };
             } else {
                 const routed = Sessions.Routed();
                 if (!routed?.id) throw new Error("no active session");
-                target = { id: routed.id, serverId: routed.serverId || activeSessionServerKey() };
+                target = {
+                    id: routed.id,
+                    serverId: routed.serverId || activeSessionServerKey(),
+                    directory: typeof routed.directory === "string" ? routed.directory : "",
+                };
             }
             messageSearchTarget = target;
+            messageSearchFilters = { scope: "all", role: "all" };
             resetMessageSearchHistory();
             searchEditor.SetText("");
             ctx.GetService("Dialog").Open(MESSAGE_SEARCH_DIALOG_ID);
@@ -1059,6 +1155,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const query = String(value || "").trim();
         const request = ++messageSearchHistoryRequest;
         const target = messageSearchTarget;
+        const filters = { scope: messageSearchFilters.scope, role: messageSearchFilters.role };
         const activeServer = activeSessionServerKey();
         const active = Boolean(target?.id) && normalizedServerKey(target.serverId) === activeServer;
         if (!query || !active) {
@@ -1081,7 +1178,7 @@ module.exports = plugin.defineWindow((ctx) => {
         messageSearchHistoryTimer = setTimeout(() => {
             messageSearchHistoryTimer = null;
             if (!ctx.GetService("Dialog").IsOpen(MESSAGE_SEARCH_DIALOG_ID)) return;
-            runMessageSearchHistory(query, request);
+            runMessageSearchHistory(query, request, filters, target);
         }, MESSAGE_SEARCH_HISTORY_DEBOUNCE_MS);
     }
 
@@ -1121,7 +1218,7 @@ module.exports = plugin.defineWindow((ctx) => {
         return rows;
     }
 
-    function runMessageSearchHistory(query, request) {
+    function runMessageSearchHistory(query, request, filters = { scope: "all", role: "all" }, target = null) {
         let Process;
         try {
             Process = ctx.GetService("Process");
@@ -1145,6 +1242,10 @@ module.exports = plugin.defineWindow((ctx) => {
                         "-",
                         query,
                         String(MESSAGE_SEARCH_HISTORY_LIMIT),
+                        filters.scope,
+                        filters.role,
+                        target?.directory || "",
+                        target?.id || "",
                     ],
                     timeout: MESSAGE_SEARCH_HISTORY_TIMEOUT_SECONDS,
                 }),

@@ -89,6 +89,7 @@ const fakeUi = {
     icon: (name, props = {}) => ({ type: "icon", name, props }),
     listbox: (props, children = []) => ({ type: "listbox", props: props ?? {}, children }),
     option: (props, children = []) => ({ type: "option", props: props ?? {}, children }),
+    select: (props) => ({ type: "select", props: props ?? {} }),
     row: (props, children = []) => ({ type: "row", props: props ?? {}, children }),
     spacer: (props = {}) => ({ type: "spacer", props }),
     text: (content, props = {}) => ({ type: "text", content, props }),
@@ -1946,7 +1947,7 @@ test("Search Messages filters loaded assistant turns by time, number, summary, a
     assert.equal(dialog.options.length, 2);
     assert.equal(dialog.spec.size, "x-large");
     const resultsBox = uiKey(dialog.tree, "message-search-results");
-    assert.equal(resultsBox.props.h, 500);
+    assert.equal(resultsBox.props.h, 450);
     assert.equal(resultsBox.props.scrollX, true);
     assert.equal(resultsBox.props.scrollY, true);
     assert.equal(dialog.options[0].props.minW, 1680);
@@ -2071,6 +2072,10 @@ test("Search Messages combines loaded turns with debounced SQLite full-text hist
     assert.equal(run.args[3], "-", "the helper locates OpenCode's XDG data directory itself");
     assert.equal(run.args[4], "tree");
     assert.equal(run.args[5], "30");
+    assert.equal(run.args[6], "all");
+    assert.equal(run.args[7], "all");
+    assert.equal(run.args[8], "C:\\worktrees\\demo");
+    assert.equal(run.args[9], "ses_a");
 
     dialog = win.messageSearchDialog();
     assert.equal(dialog.options.length, 2);
@@ -2092,6 +2097,86 @@ test("Search Messages combines loaded turns with debounced SQLite full-text hist
     assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: "ses_a", messageId: "msg_history" }]);
     assert.equal(win.state.openDialog, null);
     assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Search Messages filter selects constrain loaded and history results and re-run the helper", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({
+        runResult: {
+            ok: true,
+            code: 0,
+            stdout: `${JSON.stringify({ ok: true, results: [] })}\n`,
+            stderr: "",
+            timedOut: false,
+        },
+    });
+    win.setTurns(
+        [{ id: "a1", messageId: "msg_local", role: "assistant", text: "Local tree answer", timestamp: 1766400000000, steps: 1, completed: true }],
+        "ses_a",
+    );
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("tree");
+    win.timers.advance(180);
+    await settle();
+    let dialog = win.messageSearchDialog();
+    const filters = uiKey(dialog.tree, "message-search-filters");
+    assert.equal(filters.type, "row");
+    const scopeSelect = uiKey(dialog.tree, "message-search-scope");
+    const roleSelect = uiKey(dialog.tree, "message-search-role");
+    assert.equal(scopeSelect.type, "select");
+    assert.equal(scopeSelect.props.value, "all");
+    assert.deepEqual(
+        scopeSelect.props.options.map((option) => [option.value, option.label]),
+        [
+            ["all", "All sessions"],
+            ["project", "This project"],
+            ["session", "This session"],
+        ],
+    );
+    assert.equal(roleSelect.type, "select");
+    assert.equal(roleSelect.props.value, "all");
+    assert.deepEqual(
+        roleSelect.props.options.map((option) => [option.value, option.label]),
+        [
+            ["all", "All roles"],
+            ["user", "User"],
+            ["assistant", "Assistant"],
+        ],
+    );
+    assert.equal(dialog.options.length, 1);
+    assert.equal(win.calls.runAsync.length, 1);
+    assert.deepEqual(win.calls.runAsync[0].args.slice(6), ["all", "all", "C:\\worktrees\\demo", "ses_a"]);
+
+    // Scope change re-runs the helper with the selected scope.
+    scopeSelect.props.onChange({ value: "session" });
+    win.timers.advance(180);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 2);
+    assert.deepEqual(win.calls.runAsync[1].args.slice(6), ["session", "all", "C:\\worktrees\\demo", "ses_a"]);
+    dialog = win.messageSearchDialog();
+    assert.equal(uiKey(dialog.tree, "message-search-scope").props.value, "session");
+
+    // Role user hides loaded assistant turns and updates the helper role argument.
+    roleSelect.props.onChange({ value: "user" });
+    win.timers.advance(180);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 3);
+    assert.deepEqual(win.calls.runAsync[2].args.slice(6), ["session", "user", "C:\\worktrees\\demo", "ses_a"]);
+    dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 0);
+    assert.equal(uiKey(dialog.tree, "message-search-role").props.value, "user");
+    assert.match(uiKey(dialog.tree, "message-search-count").content, /^0 matches in loaded assistant turns · 0 full-text history matches/);
+
+    // Invalid values are ignored; reopening resets both filters.
+    uiKey(dialog.tree, "message-search-role").props.onChange({ value: "bogus" });
+    win.timers.advance(180);
+    await settle();
+    assert.equal(win.calls.runAsync.length, 3);
+    command.run();
+    dialog = win.messageSearchDialog();
+    assert.equal(uiKey(dialog.tree, "message-search-scope").props.value, "all");
+    assert.equal(uiKey(dialog.tree, "message-search-role").props.value, "all");
 });
 
 test("Search Messages result rows open a context menu to copy the whole row or Message ID", async () => {
@@ -2152,6 +2237,8 @@ test("Search Messages result rows open a context menu to copy the whole row or M
         items: [
             { id: "copy-row", title: "Copy Whole Row" },
             { id: "copy-message-id", title: "Copy Message ID" },
+            { id: "explain-message", title: "🧠 Explain Message" },
+            { id: "ask-another-agent", title: "🧐 Ask Another Agent" },
         ],
     });
     assert.deepEqual(win.calls.copied, [
@@ -2191,6 +2278,108 @@ test("Search Messages result rows open a context menu to copy the whole row or M
     localOption.props.onContextMenu({ x: 1, y: 2 });
     await settle();
     assert.match(win.calls.toasts.at(-1).message, /Search result menu: menu unavailable/);
+});
+
+test("Search result rows can Explain or Ask Another Agent and close the search dialog", async () => {
+    const env = createEnvironment();
+    const stamp = Date.UTC(2026, 11, 23, 1, 52, 25);
+    const historyEntry = {
+        sessionId: "ses_a",
+        messageId: "msg_historyactions",
+        type: "assistant",
+        title: "Tree session",
+        time: stamp,
+        snippet: "…the moving tree.js model…",
+    };
+    const resultFor = () => ({
+        ok: true,
+        code: 0,
+        stdout: `${JSON.stringify({ ok: true, results: [historyEntry] })}\n`,
+        stderr: "",
+        timedOut: false,
+    });
+
+    // Explain Message on a loaded assistant turn closes the dialog and fills the composer.
+    const explainWin = env.addWindow({ menuResult: "explain-message", runResult: resultFor() });
+    explainWin.setTurns(
+        [{ id: "a1", messageId: "msg_local_explain", role: "assistant", text: "Local tree answer", timestamp: stamp, steps: 1, completed: true }],
+        "ses_a",
+    );
+    let command = explainWin.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    explainWin.setSearchText("tree");
+    explainWin.timers.advance(180);
+    await settle();
+    let dialog = explainWin.messageSearchDialog();
+    const localOption = dialog.options.find((option) => option.props.key === "message-search-result-msg_local_explain");
+    assert.ok(localOption);
+    localOption.props.onContextMenu({ x: 5, y: 6 });
+    await settle();
+    assert.equal(explainWin.state.openDialog, null);
+    assert.equal(
+        explainWin.state.composerText,
+        expectedExplainPrompt({
+            sessionId: "ses_a",
+            messageId: "msg_local_explain",
+            role: "assistant",
+            text: "Local tree answer",
+        }),
+    );
+    assert.deepEqual(explainWin.calls.toasts, []);
+
+    // Ask Another Agent on a history row uses its session/message IDs and closes the dialog.
+    const askWin = env.addWindow({ menuResult: "ask-another-agent", runResult: resultFor() });
+    command = askWin.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    askWin.setSearchText("tree");
+    askWin.timers.advance(180);
+    await settle();
+    dialog = askWin.messageSearchDialog();
+    const historyOption = dialog.options.find(
+        (option) => option.props.key === "message-search-history-ses_a-msg_historyactions",
+    );
+    assert.ok(historyOption);
+    askWin.calls.requests.length = 0;
+    historyOption.props.onContextMenu({ x: 7, y: 8 });
+    await settle();
+    assert.equal(askWin.state.openDialog, null);
+    assert.equal(
+        askWin.state.composerText,
+        `/other ${expectedAskPrompt({
+            sessionId: "ses_a",
+            messageId: "msg_historyactions",
+            role: "assistant",
+        })}\n\n`,
+    );
+    assert.equal(askWin.calls.requests.filter((request) => request.path.startsWith("/api/command")).length, 1);
+    assert.deepEqual(askWin.calls.toasts, []);
+
+    // Explain Message on a history row uses the visible snippet as its quoted text.
+    const historyExplainWin = env.addWindow({
+        menuResult: "explain-message",
+        runResult: resultFor(),
+    });
+    command = historyExplainWin.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    historyExplainWin.setSearchText("tree");
+    historyExplainWin.timers.advance(180);
+    await settle();
+    dialog = historyExplainWin.messageSearchDialog();
+    dialog.options
+        .find((option) => option.props.key === "message-search-history-ses_a-msg_historyactions")
+        .props.onContextMenu({ x: 9, y: 10 });
+    await settle();
+    assert.equal(historyExplainWin.state.openDialog, null);
+    assert.equal(
+        historyExplainWin.state.composerText,
+        expectedExplainPrompt({
+            sessionId: "ses_a",
+            messageId: "msg_historyactions",
+            role: "assistant",
+            text: "…the moving tree.js model…",
+        }),
+    );
+    assert.deepEqual(historyExplainWin.calls.toasts, []);
 });
 
 test("Search Messages shows full-text helper failures inline and does not query history for a parked target", async () => {
@@ -2299,13 +2488,25 @@ test("the embedded full-text helper finds FTS matches, direct message IDs, and t
                 (2, NULL, NULL, 'Make tree.js move', NULL),
                 (3, NULL, NULL, NULL, 'The tree.js model now sways in the wind.'),
                 (4, NULL, NULL, 'Unrelated note about Three.js', NULL);
+            INSERT INTO session_v2 VALUES ('ses_sibling', 'Sibling', 'C:/projects/tree', 2000);
+            INSERT INTO session_message VALUES ('msg_sib_user', 'ses_sibling', 'user', 1, 2100, '{"text":"sharedterm sibling question"}');
+            INSERT INTO session_search_document VALUES (5, 'msg_sib_user', 'ses_sibling');
+            INSERT INTO session_search(rowid, title, summary, user_text, assistant_text) VALUES
+                (5, NULL, NULL, 'sharedterm sibling question', NULL);
+            INSERT INTO session_v2 VALUES ('ses_other_dir', 'Other folder', 'C:/projects/other', 3000);
+            INSERT INTO session_message VALUES ('msg_other_assistant', 'ses_other_dir', 'assistant', 1, 3100, '{"text":"sharedterm other answer"}');
+            INSERT INTO session_search_document VALUES (6, 'msg_other_assistant', 'ses_other_dir');
+            INSERT INTO session_search(rowid, title, summary, user_text, assistant_text) VALUES
+                (6, NULL, NULL, NULL, 'sharedterm other answer');
         `);
         db.close();
 
-        const run = (query) => {
-            const result = spawnSync(process.execPath, ["--no-warnings", "-e", script, dbPath, query, "10"], {
-                encoding: "utf8",
-            });
+        const run = (query, { scope = "all", role = "all", directory = "", sessionId = "" } = {}) => {
+            const result = spawnSync(
+                process.execPath,
+                ["--no-warnings", "-e", script, dbPath, query, "10", scope, role, directory, sessionId],
+                { encoding: "utf8" },
+            );
             assert.equal(result.status, 0, result.stderr);
             return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
         };
@@ -2347,6 +2548,31 @@ test("the embedded full-text helper finds FTS matches, direct message IDs, and t
         const fallback = run('"tree.js" AND (');
         assert.equal(fallback.ok, true);
         assert.ok(fallback.results.some((entry) => entry.messageId === "msg_reply"));
+
+        // Scope and role filters constrain FTS hits, direct lookups and title rows.
+        assert.deepEqual(
+            run("sharedterm", { scope: "session", sessionId: "ses_other_dir" }).results.map((entry) => entry.messageId),
+            ["msg_other_assistant"],
+        );
+        assert.deepEqual(
+            run("sharedterm", { scope: "project", directory: "C:/projects/tree" }).results.map(
+                (entry) => entry.messageId,
+            ),
+            ["msg_sib_user"],
+        );
+        assert.deepEqual(
+            run("sharedterm", { role: "user" }).results.map((entry) => entry.messageId),
+            ["msg_sib_user"],
+        );
+        assert.deepEqual(
+            run("sharedterm", { role: "assistant" }).results.map((entry) => entry.messageId),
+            ["msg_other_assistant"],
+        );
+        assert.equal(run("moving", { role: "assistant" }).results.some((entry) => entry.type === "title"), false);
+        assert.equal(run("ses_tree", { role: "assistant" }).results.length, 0);
+        assert.equal(run("msg_reply", { role: "user" }).results.length, 0);
+        assert.equal(run("msg_reply", { scope: "project", directory: "C:/projects/other" }).results.length, 0);
+        assert.equal(run("msg_reply", { role: "assistant" }).results[0].messageId, "msg_reply");
 
         const parseHelperResult = (result) => {
             assert.equal(result.status, 0, result.stderr);
