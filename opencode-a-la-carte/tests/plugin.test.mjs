@@ -421,6 +421,7 @@ function createEnvironment(options = {}) {
             composerText: winOptions.composerText ?? "",
             logsDir: Object.hasOwn(winOptions, "logsDir") ? winOptions.logsDir : "C:\\logs\\opencode",
             now: winOptions.now ?? new Date(2026, 11, 21, 18, 1, 5).getTime(),
+            utcOffsetSeconds: Object.hasOwn(winOptions, "utcOffsetSeconds") ? winOptions.utcOffsetSeconds : null,
             commandHandler: winOptions.commandHandler ?? (() => true),
             runResult: winOptions.runResult ?? { ok: true, code: 0, stdout: "", stderr: "", timedOut: false },
             runError: winOptions.runError ?? null,
@@ -601,6 +602,8 @@ function createEnvironment(options = {}) {
                     calls.revealed.push(path);
                 },
                 Now: () => state.now,
+                UtcOffset: (ms) =>
+                    state.utcOffsetSeconds === null ? -new Date(ms).getTimezoneOffset() * 60 : state.utcOffsetSeconds,
                 RandomId: () => token,
             },
             Store: env.memoryStore,
@@ -2163,6 +2166,55 @@ test("the embedded full-text helper finds FTS matches, direct message IDs, and t
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
+});
+
+test("footer, tooltip and full-text history times use System.UtcOffset for local wall-clock time", async () => {
+    const stamp = Date.UTC(2026, 11, 23, 1, 52, 25); // 04:52:25 at UTC+03:00
+    const env = createEnvironment();
+    const win = env.addWindow({
+        utcOffsetSeconds: 3 * 3600,
+        runResult: {
+            ok: true,
+            code: 0,
+            stdout: `${JSON.stringify({
+                ok: true,
+                results: [
+                    {
+                        sessionId: "ses_a",
+                        messageId: "msg_history_time",
+                        type: "user",
+                        title: "Local time session",
+                        time: stamp,
+                        snippet: "local wall clock check",
+                    },
+                ],
+            })}\n`,
+            stderr: "",
+            timedOut: false,
+        },
+    });
+    win.setTurns(
+        [{ id: "a1", messageId: "a1", role: "assistant", text: "Local time answer", timestamp: stamp, steps: 1, completed: true }],
+        "ses_a",
+    );
+    const footer = win.renderSlot("session.message.footer", {
+        sessionId: "ses_a",
+        messageId: "a1",
+        steps: 1,
+        completed: true,
+    });
+    assert.equal(uiKey(footer, "message-time").content, "2026-12-23 04:52:25");
+    assert.match(footer.props.help, /Time: 2026-12-23 04:52:25/);
+
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("local");
+    win.timers.advance(180);
+    await settle();
+    const dialog = win.messageSearchDialog();
+    const history = dialog.options.find((option) => option.props.key === "message-search-history-ses_a-msg_history_time");
+    assert.ok(history);
+    assert.equal(uiKey(history, "message-search-history-time").content, "2026-12-23 04:52:25");
 });
 
 test("window.top uses /api/location to show project folder, Git branch, worktree folder, and copies the project path", () => {

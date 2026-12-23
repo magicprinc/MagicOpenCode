@@ -75,7 +75,7 @@ Waiting-question and waiting-permission pause the quiet timer but preserve obser
 The public `session.message.footer` slot adds one compact strip beneath each assistant turn in the timeline:
 
 - a bold assistant-turn number (`#1`, `#2`, …) counted across the loaded session assistant turns from `Timeline.Turns`; the number is relative to the currently loaded turn snapshot and can shift when older timeline pages load;
-- the assistant turn's local start time as `YYYY-MM-DD HH:mm:ss` (`—` when the host has no timestamp);
+- the assistant turn's local start time as `YYYY-MM-DD HH:mm:ss` using the host's `System.UtcOffset` for the timestamp (`—` when the host has no timestamp), so it is wall-clock local time rather than UTC;
 - a very subtle near-white tinted rectangular background band across the full width of the footer row (`opacity: 0.05`), with the tint cycling per assistant turn so adjacent turns are distinguishable at a glance without being bright;
 - the visible content order: dark turn number, local time, gray step count and total tokens, the centered dark plain-text summary excerpt (truncated with an ellipsis when it does not fit), a compact monochrome status icon, a heart favorite button, then the full Message ID at the right in monospace, visibly rendered and selectable for manual copying; the content wraps on narrow layouts, and footer typography is slightly larger than the first draft.
 - the status icon is `circle-check` for `completed`, `clock` for in progress, and `help` for an unknown state; its tooltip spells out the status. The footer API only exposes `completed: true/false`, so per-turn error or queued/deferred reasons are not available to map separately.

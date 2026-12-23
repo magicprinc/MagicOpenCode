@@ -352,19 +352,33 @@ module.exports = plugin.defineWindow((ctx) => {
         return error instanceof Error ? error.message : String(error);
     }
 
+    // The plugin VM's Date getters stay on UTC; shift by the host's local UtcOffset before
+    // reading the UTC fields, so DST and non-UTC systems show wall-clock local time.
+    function localDateAt(ms) {
+        const value = Number(ms);
+        let offsetSeconds = 0;
+        try {
+            offsetSeconds = typeof System.UtcOffset === "function" ? Number(System.UtcOffset(value)) : 0;
+        } catch {
+            offsetSeconds = 0;
+        }
+        if (!Number.isFinite(offsetSeconds)) offsetSeconds = 0;
+        return new Date(value + offsetSeconds * 1000);
+    }
+
     // Format a badge time as "d MMM HH:mm:ss" in local time, for example "21 Dec 18:01:05".
     function formatBadgeTime(ms) {
-        const date = new Date(ms);
+        const date = localDateAt(ms);
         const pad = (value) => String(value).padStart(2, "0");
-        return `${date.getDate()} ${MONTH_NAMES[date.getMonth()]} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+        return `${date.getUTCDate()} ${MONTH_NAMES[date.getUTCMonth()]} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
     }
 
     function formatMessageTimestamp(ms) {
         const value = Number(ms);
         if (!Number.isFinite(value) || value <= 0) return "—";
-        const date = new Date(value);
+        const date = localDateAt(value);
         const pad = (part) => String(part).padStart(2, "0");
-        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+        return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
     }
 
     function formatCompactNumber(value) {
