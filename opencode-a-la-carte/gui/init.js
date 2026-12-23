@@ -85,7 +85,9 @@ const MARK_DIALOG_ID = "mark-session";
 // 640 points makes the whole card roughly twice as tall as that picker while staying under 900.
 const MARK_DIALOG_LIST_HEIGHT = 640;
 const MESSAGE_SEARCH_DIALOG_ID = "message-search";
-const MESSAGE_SEARCH_LIST_HEIGHT = 700;
+const MESSAGE_SEARCH_LIST_HEIGHT = 500;
+const MESSAGE_SEARCH_ROW_MIN_WIDTH = 1680;
+const MESSAGE_SEARCH_TEXT_LIMIT = 220;
 const MESSAGE_SEARCH_HISTORY_DEBOUNCE_MS = 180;
 const MESSAGE_SEARCH_HISTORY_TIMEOUT_SECONDS = 8;
 const MESSAGE_SEARCH_HISTORY_LIMIT = 30;
@@ -680,6 +682,11 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    function clampSearchText(value, limit = MESSAGE_SEARCH_TEXT_LIMIT) {
+        const text = String(value || "");
+        return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+    }
+
     function renderMessageSearchDialog(view) {
         const routed = Sessions.Routed();
         const target = messageSearchTarget?.id
@@ -704,6 +711,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         {
                             key: `message-search-result-${result.messageId}`,
                             w: "full",
+                            minW: MESSAGE_SEARCH_ROW_MIN_WIDTH,
                             px: 10,
                             py: 8,
                             gap: 4,
@@ -739,7 +747,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                       })
                                     : null,
                             ]),
-                            ui.text(result.summary || "(no summary)", {
+                            ui.text(clampSearchText(result.summary) || "(no summary)", {
                                 key: "message-search-result-summary",
                                 w: "full",
                                 size: 13,
@@ -774,6 +782,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         {
                             key: `message-search-history-${item.sessionId}-${item.messageId}`,
                             w: "full",
+                            minW: MESSAGE_SEARCH_ROW_MIN_WIDTH,
                             px: 10,
                             py: 8,
                             gap: 4,
@@ -813,7 +822,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                     noWrap: true,
                                 }),
                             ]),
-                            ui.text(item.snippet || "(no text)", {
+                            ui.text(clampSearchText(item.snippet) || "(no text)", {
                                 key: "message-search-history-snippet",
                                 w: "full",
                                 size: 12,
@@ -901,6 +910,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                       key: "message-search-results",
                                       w: "full",
                                       h: MESSAGE_SEARCH_LIST_HEIGHT,
+                                      scrollX: true,
                                       scrollY: true,
                                       focusGroup: true,
                                       px: 2,
