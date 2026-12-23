@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { renderHexConfig } from "../scripts/deploy-hex.mjs";
+import { deploy, renderHexConfig } from "../scripts/deploy-hex.mjs";
 import { SECRET_KEY_PATTERN, validateTemplate } from "../scripts/restore-hex-settings.mjs";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -100,6 +100,9 @@ test("deploy-hex and restore-hex-settings dry-runs and a temporary deploy work w
     assert.ok(existsSync(join(target, "nuka", "routing", "route.mjs")));
     assert.ok(existsSync(join(target, "nuka", "inputs", "html-worker.mjs")));
     assert.ok(existsSync(join(target, "nuka", "models.json")));
+    assert.ok(existsSync(join(target, "nuka", "package.json")));
+    assert.ok(existsSync(join(target, "nuka", "pnpm-lock.yaml")));
+    assert.ok(existsSync(join(target, "nuka", "node_modules")));
     const copied = spawnSync(process.execPath, [join(target, "nuka", "bridge.mjs")], {
       input: JSON.stringify({ text: "Ну-ка, команда", context: { source: "dictation", application: "notepad" } }),
       encoding: "utf8",
@@ -108,11 +111,26 @@ test("deploy-hex and restore-hex-settings dry-runs and a temporary deploy work w
     });
     assert.equal(copied.status, 0, copied.stderr);
     assert.match(copied.stdout, /Команды/);
+    const smoke = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+      import { pathToFileURL } from "node:url";
+      const convert = await import(pathToFileURL(process.argv[1]).href);
+      const web = await import(pathToFileURL(process.argv[2]).href);
+      const markdown = convert.htmlToMarkdown("<article><p>Hello <strong>world</strong></p></article>");
+      if (!markdown.includes("Hello") || !markdown.includes("**world**")) process.exit(2);
+      if (!web.isPublicAddress("8.8.8.8") || web.isPublicAddress("127.0.0.1")) process.exit(3);
+    `, join(target, "nuka", "inputs", "convert.mjs"), join(target, "nuka", "inputs", "web.mjs")], {
+      encoding: "utf8",
+      env: { ...process.env, XDG_STATE_HOME: join(temp, "state") },
+      timeout: 15000,
+    });
+    assert.equal(smoke.status, 0, smoke.stderr || smoke.stdout);
     assert.equal(existsSync(join(target, "nuka", "stale.mjs")), false);
     const launcher = await readFile(join(target, "hex.config.js"), "utf8");
+    assert.ok(launcher.includes('const NODE = "node";'));
     assert.ok(launcher.includes(`const HELPER = ${JSON.stringify(join(target, "nuka", "bridge.mjs"))};`));
     const entries = await readdir(target);
     assert.ok(entries.some(name => name.startsWith("hex.config.js.bak-nuka-")));
+    assert.equal(existsSync(join(target, ".nuka-deploy.lock")), false);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
@@ -121,4 +139,157 @@ test("deploy-hex and restore-hex-settings dry-runs and a temporary deploy work w
   assert.equal(restore.status, 0, restore.stderr);
   assert.match(restore.stdout, /Rules: 124; transformations: nuka-voice; voice_prompt: off/);
   assert.match(restore.stdout, /Dry run: validation passed/);
+});
+
+test("deploy times out cleanly when another deploy holds the config lock", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-lock-"));
+  try {
+    const target = join(temp, "hex-config");
+    const oldHelper = join(target, "nuka", "bridge.mjs");
+    const lock = join(target, ".nuka-deploy.lock");
+    await mkdir(dirname(oldHelper), { recursive: true });
+    await mkdir(lock);
+    await writeFile(oldHelper, "// old helper", "utf8");
+    await assert.rejects(
+      deploy({ configDir: target, node: process.execPath, runInstall: async () => {}, verifyDeps: async () => {}, lockTimeoutMs: 50 }),
+      /Timed out waiting for another deploy/,
+    );
+    assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
+    assert.equal(existsSync(lock), true);
+    assert.equal((await readdir(target)).some(name => name.startsWith(".nuka-stage-")), false);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("deploy leaves the existing helper untouched when staged install fails", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-fail-"));
+  try {
+    const target = join(temp, "hex-config");
+    const oldHelper = join(target, "nuka", "bridge.mjs");
+    await mkdir(dirname(oldHelper), { recursive: true });
+    await writeFile(oldHelper, "// old helper", "utf8");
+    await writeFile(join(target, "hex.config.js"), "// old launcher", "utf8");
+    await assert.rejects(
+      deploy({ configDir: target, node: process.execPath, runInstall: async () => { throw new Error("forced install failure"); } }),
+      /forced install failure/,
+    );
+    assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
+    assert.equal(await readFile(join(target, "hex.config.js"), "utf8"), "// old launcher");
+    assert.equal((await readdir(target)).some(name => name.startsWith(".nuka-stage-")), false);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("deploy rejects a missing configured node executable before touching the existing helper", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-node-"));
+  try {
+    const target = join(temp, "hex-config");
+    const oldHelper = join(target, "nuka", "bridge.mjs");
+    await mkdir(dirname(oldHelper), { recursive: true });
+    await writeFile(oldHelper, "// old helper", "utf8");
+    await writeFile(join(target, "hex.config.js"), "// old launcher", "utf8");
+    await assert.rejects(
+      deploy({ configDir: target, node: join(temp, "missing-node.exe"), runInstall: async () => {} }),
+      /ENOENT/,
+    );
+    assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
+    assert.equal(await readFile(join(target, "hex.config.js"), "utf8"), "// old launcher");
+    assert.equal((await readdir(target)).some(name => name.startsWith(".nuka-stage-")), false);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("deploy restores the previous helper when moving the staged helper into place fails", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-rollback-"));
+  try {
+    const target = join(temp, "hex-config");
+    const oldHelper = join(target, "nuka", "bridge.mjs");
+    await mkdir(dirname(oldHelper), { recursive: true });
+    await writeFile(oldHelper, "// old helper", "utf8");
+    await writeFile(join(target, "hex.config.js"), "// old launcher", "utf8");
+    await assert.rejects(
+      deploy({
+        configDir: target,
+        node: process.execPath,
+        runInstall: async () => {},
+        verifyDeps: async () => {},
+        renameDir: async (from, to) => {
+          if (String(from).split(/[\\/]/u).pop().startsWith(".nuka-stage-")) throw new Error("simulated publish move failure");
+          await rename(from, to);
+        },
+      }),
+      /simulated publish move failure/,
+    );
+    assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
+    assert.equal(await readFile(join(target, "hex.config.js"), "utf8"), "// old launcher");
+    assert.equal((await readdir(target)).some(name => name.startsWith(".nuka-stage-")), false);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("deploy releases its lock even when staged cleanup fails", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-cleanup-lock-"));
+  try {
+    const target = join(temp, "hex-config");
+    const oldHelper = join(target, "nuka", "bridge.mjs");
+    const lock = join(target, ".nuka-deploy.lock");
+    await mkdir(dirname(oldHelper), { recursive: true });
+    await writeFile(oldHelper, "// old helper", "utf8");
+    await writeFile(join(target, "hex.config.js"), "// old launcher", "utf8");
+    await assert.rejects(
+      deploy({
+        configDir: target,
+        node: process.execPath,
+        runInstall: async () => {},
+        verifyDeps: async () => {},
+        renameDir: async (from, to) => {
+          if (String(from).split(/[\\/]/u).pop().startsWith(".nuka-stage-")) throw new Error("simulated publish move failure");
+          await rename(from, to);
+        },
+        removePath: async (path, options) => {
+          if (String(path).split(/[\\/]/u).pop().startsWith(".nuka-stage-")) throw new Error("simulated cleanup failure");
+          await rm(path, options);
+        },
+      }),
+      /simulated cleanup failure/,
+    );
+    assert.equal(existsSync(lock), false);
+    assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
+    assert.equal(await readFile(join(target, "hex.config.js"), "utf8"), "// old launcher");
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("deploy restores the previous helper when launcher publication fails", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-launcher-rollback-"));
+  try {
+    const target = join(temp, "hex-config");
+    const oldHelper = join(target, "nuka", "bridge.mjs");
+    await mkdir(dirname(oldHelper), { recursive: true });
+    await writeFile(oldHelper, "// old helper", "utf8");
+    await writeFile(join(target, "hex.config.js"), "// old launcher", "utf8");
+    await assert.rejects(
+      deploy({
+        configDir: target,
+        node: process.execPath,
+        runInstall: async () => {},
+        verifyDeps: async () => {},
+        renameDir: async (from, to) => {
+          if (String(from).includes(".hex.config.js.stage")) throw new Error("simulated launcher publish failure");
+          await rename(from, to);
+        },
+      }),
+      /simulated launcher publish failure/,
+    );
+    assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
+    assert.equal(await readFile(join(target, "hex.config.js"), "utf8"), "// old launcher");
+    assert.equal((await readdir(target)).some(name => name.startsWith(".nuka-stage-") || name.includes(".hex.config.js.stage")), false);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 });

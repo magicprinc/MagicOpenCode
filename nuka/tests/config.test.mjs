@@ -46,5 +46,5 @@ test("portable runtime model config has approved profiles, no secrets and valida
   assert.equal(MODELS.strong.fallback.providerID, "openapi-gpt");
   assert.equal(MODELS.fast.fallback.id, "gpt-6-luna");
   assert.equal(MODELS.fast.fallback.variant, "medium");
-  assert.equal(MODELS.none.fallback, undefined);
+  assert.deepEqual(MODELS.none.fallback, { providerID: "openapi-gpt", id: "gpt-6-luna", variant: "none" });
 });

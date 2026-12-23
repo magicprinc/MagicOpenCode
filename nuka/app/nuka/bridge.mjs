@@ -32,6 +32,7 @@ export const HELP_TEXT = [
   "• Ну-ка, кратко / саммари <текст> — краткое summary текста или страницы по ссылке.",
   "• Ну-ка, отформатируй / форматируй <текст> — почистить и красиво отформатировать текст.",
   "• Ну-ка, смайл / смайлик / эмоджи <описание> — вернуть один эмодзи.",
+  "• Ну-ка, смайл история <мини-история> — креативно перевести историю в 1–8 эмодзи.",
   "• Ну-ка, Unicode <описание> — вернуть один Unicode-символ.",
   "• Ну-ка, дело / задача <описание> — добавить дело в INBOX.md и вернуть его уникальный номер (Anchor Label).",
   "• Ну-ка, LinkedIn <фраза> — превратить обычную фразу в серьёзный, правдоподобный LinkedIn/HR-пост.",
@@ -65,6 +66,8 @@ export function isSingleEmoji(value) {
 }
 
 const SYMBOL_SEGMENTER = new Intl.Segmenter("und", { granularity: "grapheme" });
+const RGI_EMOJI = /^\p{RGI_Emoji}$/v;
+const MAX_STORY_EMOJI = 8;
 const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
 const SYMBOL_BASE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
@@ -90,6 +93,16 @@ export function isSingleSymbol(value) {
   // characters alone are invisible (e.g. U+200B, U+3164) and must not be pasted.
   if (!hasVisibleSymbolBase(value)) return false;
   return [...SYMBOL_SEGMENTER.segment(value)].length === 1;
+}
+
+/** Accept 1–8 concatenated RGI emoji graphemes, with no prose or separators. */
+export function isEmojiStory(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  let count = 0;
+  for (const { segment } of SYMBOL_SEGMENTER.segment(value)) {
+    if (!RGI_EMOJI.test(segment) || ++count > MAX_STORY_EMOJI) return false;
+  }
+  return count > 0;
 }
 
 function failed(route, original, message = COMMAND_FAILED) {
@@ -222,9 +235,11 @@ export async function handle(request, transport, {
   }
   if (response?.unavailable) return unavailable(route, text);
 
-  const result = typeof response?.text === "string" ? response.text.trim() : "";
+  const raw = typeof response?.text === "string" ? response.text : "";
+  const result = raw.trim();
   if (!result
     || (route.action === "emoji" && !isSingleEmoji(result))
+    || (route.action === "emoji_story" && !isEmojiStory(raw))
     || (route.action === "unicode" && !isSingleSymbol(result))) {
     return failed(route, text, COMMAND_INVALID_REPLY);
   }

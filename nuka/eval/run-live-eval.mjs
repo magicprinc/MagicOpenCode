@@ -6,7 +6,7 @@
 // sent; never add private transcripts or clipboard text to the case file.
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { handle, isSingleEmoji, isSingleSymbol } from "../app/nuka/bridge.mjs";
+import { handle, isSingleEmoji, isEmojiStory, isSingleSymbol } from "../app/nuka/bridge.mjs";
 import { createTransport, MODEL_TIMEOUT_MS } from "../app/nuka/opencode/opencode.mjs";
 import { resolveRoute } from "../app/nuka/routing/route.mjs";
 import { SYNTHETIC_CASES } from "./synthetic-cases.mjs";
@@ -31,6 +31,7 @@ export function checkLiveReply(item, text) {
   if (item.mustDiffer && text.trim() === item.text.trim()) return "unchanged input (model passthrough)";
   if (item.exact !== undefined && text !== item.exact) return `expected exact ${JSON.stringify(item.exact)}, got ${JSON.stringify(text)}`;
   if (item.action === "emoji" && !isSingleEmoji(text)) return "not a single emoji";
+  if (item.action === "emoji_story" && !isEmojiStory(text)) return "not a 1–8 RGI emoji sequence";
   if (item.action === "unicode" && !isSingleSymbol(text)) return "not a single symbol";
   if (item.maxLength && text.length > item.maxLength) return `too long: ${text.length} > ${item.maxLength}`;
   for (const pattern of item.mustMatch ?? []) {

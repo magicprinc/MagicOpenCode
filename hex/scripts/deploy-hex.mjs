@@ -12,15 +12,16 @@
 //   node hex/scripts/deploy-hex.mjs [--config-dir <dir>] [--node <node.exe>] [--dry-run]
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const HEX_ROOT = resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = resolve(HEX_ROOT, "..");
-export const DEFAULT_NODE = "C:\\Program Files\\nodejs\\node.exe";
+export const DEFAULT_NODE = "node";
 
 /** @returns {string} Default Hex personal-config directory for the current user. */
 export function defaultHexConfigDir() {
@@ -82,10 +83,80 @@ function parseArgs(argv) {
   return options;
 }
 
-/** @param {string} configDir @param {string} node @param {boolean} dryRun */
-async function deploy(configDir, node, dryRun) {
+/** Install production dependencies in the staged helper before publishing it. */
+function runPnpmInstall(stageDir) {
+  const result = spawnSync("pnpm", ["install", "--prod", "--frozen-lockfile", "--ignore-scripts"], {
+    cwd: stageDir,
+    encoding: "utf8",
+    shell: process.platform === "win32",
+    timeout: 120000,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const detail = [result.stderr, result.stdout].filter(Boolean).join("\n").trim().split(/\r?\n/u).slice(-8).join("\n");
+    throw new Error(`pnpm install failed in staged helper${detail ? `:\n${detail}` : ""}`);
+  }
+}
+
+/** Verify the staged helper can load its dependencies and run under the configured Node executable. */
+function verifyInstalledDeps(stageDir, node) {
+  const moduleUrl = pathToFileURL(join(stageDir, "opencode", "deps.mjs")).href;
+  const script = "const m = await import(process.argv[1]); for (const name of ['TurndownService','parseHTML','ipaddr']) if (!m[name]) process.exit(1);";
+  const deps = spawnSync(node, ["--input-type=module", "--eval", script, moduleUrl], {
+    cwd: stageDir,
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  if (deps.error) throw deps.error;
+  if (deps.status !== 0) throw new Error(`Staged dependency verification failed with ${node}: ${(deps.stderr || deps.stdout || "").trim()}`);
+  const bridge = spawnSync(node, [join(stageDir, "bridge.mjs")], {
+    input: JSON.stringify({ text: "Ну-ка, команда", context: { source: "dictation", application: "notepad" } }),
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  if (bridge.error) throw bridge.error;
+  if (bridge.status !== 0 || !bridge.stdout.includes("Команды")) {
+    throw new Error(`Staged bridge smoke failed with ${node}: ${(bridge.stderr || bridge.stdout || "").trim()}`);
+  }
+}
+
+function timestamp() {
+  return new Date().toISOString().replace(/[-:]/gu, "").replace(/\..*$/u, "").replace("T", "-");
+}
+
+async function acquireDeployLock(configDir, timeoutMs = 120000) {
+  const lockDir = join(configDir, ".nuka-deploy.lock");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    try {
+      await mkdir(lockDir);
+      return async () => { await rm(lockDir, { recursive: true, force: true }); };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+  throw new Error("Timed out waiting for another deploy to finish");
+}
+
+/**
+ * Stage, install, verify, then publish the helper and launcher.
+ * @param {{ configDir?: string, node?: string, dryRun?: boolean, runInstall?: (stageDir: string) => unknown, verifyDeps?: (stageDir: string, node: string) => unknown, renameDir?: typeof rename, removePath?: typeof rm, lockTimeoutMs?: number }} [options]
+ */
+export async function deploy({
+  configDir = defaultHexConfigDir(),
+  node = DEFAULT_NODE,
+  dryRun = false,
+  runInstall = runPnpmInstall,
+  verifyDeps = verifyInstalledDeps,
+  renameDir = rename,
+  removePath = rm,
+  lockTimeoutMs = 120000,
+} = {}) {
   const sourceLauncher = join(HEX_ROOT, "hex.config.js");
   const sourceHelper = join(REPO_ROOT, "nuka", "app", "nuka");
+  const sourcePackage = join(REPO_ROOT, "nuka", "package.json");
+  const sourceLock = join(REPO_ROOT, "nuka", "pnpm-lock.yaml");
   const targetLauncher = join(configDir, "hex.config.js");
   const targetHelper = join(configDir, "nuka");
   const helperEntry = join(targetHelper, "bridge.mjs");
@@ -101,26 +172,64 @@ async function deploy(configDir, node, dryRun) {
     return { files: files.length, targetLauncher, targetHelper };
   }
   await mkdir(configDir, { recursive: true });
-  if (existsSync(targetLauncher)) {
-    const stamp = new Date().toISOString().replace(/[-:]/gu, "").replace(/\..*$/u, "").replace("T", "-");
-    const backup = `${targetLauncher}.bak-nuka-${stamp}`;
-    await copyFile(targetLauncher, backup);
-    console.log(`Backup launcher: ${backup}`);
+  const stamp = timestamp();
+  const stageDir = await mkdtemp(join(configDir, ".nuka-stage-"));
+  const stageId = basename(stageDir).replace(/^\./u, "");
+  const stageLauncher = join(configDir, `.${stageId}.hex.config.js.stage`);
+  let helperBackup = null;
+  let helperPublished = false;
+  let releaseLock = null;
+  try {
+    for (const file of files) {
+      const source = join(sourceHelper, file);
+      const target = join(stageDir, file);
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(source, target);
+      if (await sha256(source) !== await sha256(target)) throw new Error(`Hash mismatch after copying ${file}`);
+    }
+    for (const [source, name] of [[sourcePackage, "package.json"], [sourceLock, "pnpm-lock.yaml"]]) {
+      const target = join(stageDir, name);
+      await copyFile(source, target);
+      if (await sha256(source) !== await sha256(target)) throw new Error(`Hash mismatch after copying ${name}`);
+    }
+    await runInstall(stageDir);
+    await verifyDeps(stageDir, node);
+    await writeFile(stageLauncher, launcherText, "utf8");
+    releaseLock = await acquireDeployLock(configDir, lockTimeoutMs);
+    if (existsSync(targetHelper)) helperBackup = `${targetHelper}.bak-nuka-${stamp}-${stageId}`;
+    if (existsSync(targetLauncher)) {
+      const backup = `${targetLauncher}.bak-nuka-${stamp}-${stageId}`;
+      await copyFile(targetLauncher, backup);
+      console.log(`Backup launcher: ${backup}`);
+    }
+    if (helperBackup) await renameDir(targetHelper, helperBackup);
+    try {
+      await renameDir(stageDir, targetHelper);
+      helperPublished = true;
+    } catch (error) {
+      if (helperBackup) await renameDir(helperBackup, targetHelper);
+      throw error;
+    }
+    try {
+      await renameDir(stageLauncher, targetLauncher);
+    } catch (error) {
+      await removePath(targetHelper, { recursive: true, force: true });
+      if (helperBackup) await renameDir(helperBackup, targetHelper);
+      helperPublished = false;
+      throw error;
+    }
+    if (helperBackup) await removePath(helperBackup, { recursive: true, force: true });
+    console.log(`Deployed launcher and ${files.length} helper files with dependencies; SHA-256 verified.`);
+    console.log("Next: restore Hex settings with hex/scripts/restore-hex-settings.mjs, then run `hex commands check`.");
+    return { files: files.length, targetLauncher, targetHelper };
+  } finally {
+    try {
+      if (!helperPublished) await removePath(stageDir, { recursive: true, force: true });
+      await removePath(stageLauncher, { force: true });
+    } finally {
+      if (releaseLock) await releaseLock();
+    }
   }
-  // Remove stale files (for example modules left over from an older flat layout)
-  // before copying the current helper tree.
-  await rm(targetHelper, { recursive: true, force: true });
-  for (const file of files) {
-    const source = join(sourceHelper, file);
-    const target = join(targetHelper, file);
-    await mkdir(dirname(target), { recursive: true });
-    await copyFile(source, target);
-    if (await sha256(source) !== await sha256(target)) throw new Error(`Hash mismatch after copying ${file}`);
-  }
-  await writeFile(targetLauncher, launcherText, "utf8");
-  console.log(`Deployed launcher and ${files.length} helper files; SHA-256 verified.`);
-  console.log("Next: restore Hex settings with hex/scripts/restore-hex-settings.mjs, then run `hex commands check`.");
-  return { files: files.length, targetLauncher, targetHelper };
 }
 
 async function main() {
@@ -129,7 +238,7 @@ async function main() {
     console.log("Usage: node hex/scripts/deploy-hex.mjs [--config-dir <dir>] [--node <node.exe>] [--dry-run]");
     return;
   }
-  await deploy(options.configDir, options.node, options.dryRun);
+  await deploy(options);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

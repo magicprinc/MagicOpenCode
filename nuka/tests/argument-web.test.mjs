@@ -73,7 +73,7 @@ test("readClipboardText uses fixed PowerShell command, normalizes output and hid
     },
   });
   assert.equal(result, "Привет\nмир");
-  assert.match(seen.command, /pwsh\.exe$/i);
+  assert.equal(seen.command, "pwsh");
   assert.ok(seen.args.some(arg => arg.includes("Get-Clipboard -Raw")));
   assert.equal(seen.options.timeout, 1500);
   assert.equal(seen.options.maxBuffer, 1_100_000);

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/routing/route.mjs";
 import { normalizeCleanupText } from "../app/nuka/routing/cleanup.mjs";
-import { handle, isSingleEmoji, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
+import { handle, isSingleEmoji, isEmojiStory, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
 import { UserError } from "../app/nuka/inputs/argument.mjs";
 import { createTransport, computeCallBudget, discoverService, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
 import { ACTIONS, MODELS, parseModelProfiles, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/routing/prompts.mjs";
@@ -25,6 +25,9 @@ test("all listed live paths follow the tested prompts and exact model references
   assert.match(ACTIONS.cleanup.system, /^Minimize thinking tokens\. Reason only as much as necessary\./);
   assert.match(ACTIONS.cleanup.system, /одно слово или короткий фрагмент из 2–3 слов/);
   assert.match(ACTIONS.cleanup.system, /без конечного знака препинания/);
+  for (const term of ["Java 25", "SQL", "Python", "highload System Architect and Senior Developer", "строго по-английски", "консьюмер", "consumer", "producer", "сервер", "topic", "subject", "NATS", "SMPP", "чат GPT", "ChatGPT", "GitHub", "Node.js", "Kafka"]) {
+    assert.ok(ACTIONS.cleanup.system.includes(term), term);
+  }
   const cleanup = model("почисти", "проверь смс");
   assert.deepEqual(cleanup.model, { providerID: "deepseek", id: "deepseek-flash", variant: "none" });
   assert.equal(cleanup.prompt, `${ACTIONS.cleanup.system}\n"проверь смс"`);
@@ -69,6 +72,7 @@ test("all listed live paths follow the tested prompts and exact model references
   const DEEPSEEK_LOW = { providerID: "deepseek", id: "deepseek-flash", variant: "low" };
   const DEEPSEEK_NONE = { providerID: "deepseek", id: "deepseek-flash", variant: "none" };
   const newActions = [
+    ["emoji_story", "смайл история", "Спасибо вам. Жму руку. Люблю.", DEEPSEEK_LOW],
     ["joke", "анекдот", "опоздал на работу", SOL],
     ["rephrase", "перефразируй", "эта штука не работает", SOL],
     ["summary", "кратко", "длинный текст", SOL],
@@ -175,7 +179,7 @@ test("prefix variants, a technical word starting like the prefix, and unknown co
     ["Ну-ка, смайл. старый поезд", "старый поезд"],
     ["Ну-ка, переведи,-,проверь", "-,проверь"],
   ]) assert.equal(resolveRoute(phrase, appContext).input, expected, phrase);
-  for (const phrase of ["Ну-ка", "Ну-ка, переведи", "Ну-ка, смайл", "Ну-ка, неизвестное проверь", "Нука."]) {
+  for (const phrase of ["Ну-ка", "Ну-ка, переведи", "Ну-ка, смайл", "Ну-ка, смайл история", "Ну-ка, неизвестное проверь", "Нука."]) {
     assert.deepEqual(resolveRoute(phrase, appContext), { kind: "passthrough" });
   }
 });
@@ -186,7 +190,7 @@ test("help is local, works in either form and with punctuation, and never calls 
   for (const text of ["Ну-ка, команда", "Ну-ка, команды", "нука команда.", "Ну ка, команды!"]) {
     assert.equal((await handle({ text, context: appContext }, spy)).text, HELP_TEXT, text);
   }
-  for (const token of ["переведи", "смайл", "дело", "LinkedIn", "по-русски", "LinkedIn Jargon", "перефразируй", "кратко", "отформатируй", "Unicode", "отвечай", "что от меня хотят", "анекдот", "команда", "Ctrl+NumPad 1"]) assert.ok(HELP_TEXT.includes(token), token);
+  for (const token of ["переведи", "смайл", "смайл история", "дело", "LinkedIn", "по-русски", "LinkedIn Jargon", "перефразируй", "кратко", "отформатируй", "Unicode", "отвечай", "что от меня хотят", "анекдот", "команда", "Ctrl+NumPad 1"]) assert.ok(HELP_TEXT.includes(token), token);
   assert.doesNotMatch(HELP_TEXT, /Ну-ка, почисти/);
   assert.doesNotMatch(HELP_TEXT, /Ну-ка, объясни/);
   assert.match(HELP_TEXT, /Справка \(работает всегда, даже без OpenCode\)/);
@@ -629,6 +633,14 @@ test("one transport call per routed phrase, requested result, and local failure 
   for (const bad of ["🚂.", "два 🚂🚂", "🚂 🚂", "train", "?", "©2026", "1", "🚂\u0301", "🚂\u200B", "🚂\n", "🚂🏽", "🏽", "🇷", "🚂\u200D🚂", "😀\u200D😀"]) assert.equal(isSingleEmoji(bad), false, JSON.stringify(bad));
   for (const good of ["🚂", "❤️", "👍🏽", "👩‍💻", "🇷🇺", "1️⃣"]) assert.equal(isSingleEmoji(good), true, good);
   for (const result of ["🚂.", "два", ""]) assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fake({ text: result }))).text, COMMAND_INVALID_REPLY);
+
+  const story = await handle({ text: "Ну-ка, смайл история Спасибо вам. Жму руку. Люблю.", context: appContext }, fake({ text: "🙏🤝💖" }));
+  assert.equal(story.text, "🙏🤝💖");
+  for (const good of ["🙏🤝💖", "🚂", "🐈‍⬛", "👩‍💻🇷🇺"]) assert.equal(isEmojiStory(good), true, good);
+  for (const bad of ["", "🙏 🤝", "🙏, 🤝", "train 🙏", "👩‍🚂", "😀\u200D😀", "🙏🤝💖🚂🙏🤝💖🚂🙏"]) assert.equal(isEmojiStory(bad), false, JSON.stringify(bad));
+  for (const bad of ["🙏 🤝", " 🙏\n", "🙏\uFEFF", "trained", "👩‍🚂", "🙏🤝💖🚂🙏🤝💖🚂🙏"]) {
+    assert.equal((await handle({ text: "Ну-ка, смайл история тест", context: appContext }, fake({ text: bad }))).text, COMMAND_INVALID_REPLY, JSON.stringify(bad));
+  }
 });
 
 test("rephrase, summary, format, unicode and action items call the model once and validate unicode output", async () => {
@@ -1030,22 +1042,25 @@ async function withRegistration(info, run) {
   }
 }
 
-test("model profiles carry the approved primary/fallback mapping and no fallback for none", () => {
+test("model profiles carry the approved primary/fallback mapping including none to luna none", () => {
   assert.deepEqual(MODELS.strong.primary, { providerID: "openai", id: "gpt-6.2-sol", variant: "high" });
   assert.deepEqual(MODELS.strong.fallback, { providerID: "openapi-gpt", id: "gpt-6.2-sol", variant: "high" });
   assert.deepEqual(MODELS.fast.primary, { providerID: "deepseek", id: "deepseek-flash", variant: "low" });
   assert.deepEqual(MODELS.fast.fallback, { providerID: "openapi-gpt", id: "gpt-6-luna", variant: "medium" });
   assert.deepEqual(MODELS.none.primary, { providerID: "deepseek", id: "deepseek-flash", variant: "none" });
-  assert.equal(MODELS.none.fallback, undefined);
-  assert.equal(ACTIONS.cleanup.fallbackModel, undefined);
+  assert.deepEqual(MODELS.none.fallback, { providerID: "openapi-gpt", id: "gpt-6-luna", variant: "none" });
+  assert.deepEqual(ACTIONS.cleanup.fallbackModel, MODELS.none.fallback);
   assert.deepEqual(ACTIONS.cleanup.model, MODELS.none.primary);
   assert.deepEqual(ACTIONS.translate.fallbackModel, MODELS.strong.fallback);
   assert.deepEqual(ACTIONS.emoji.fallbackModel, MODELS.fast.fallback);
+  assert.deepEqual(ACTIONS.emoji_story.fallbackModel, MODELS.fast.fallback);
   assert.deepEqual(ACTIONS.format.fallbackModel, MODELS.fast.fallback);
-  assert.deepEqual(ACTIONS.task.fallbackModel, undefined);
-  assert.equal(resolveRoute("проверь смс", appContext).fallbackModel, undefined);
+  assert.deepEqual(ACTIONS.task.fallbackModel, MODELS.none.fallback);
+  assert.deepEqual(ACTIONS.unicode.fallbackModel, MODELS.none.fallback);
+  assert.deepEqual(resolveRoute("проверь смс", appContext).fallbackModel, MODELS.none.fallback);
   assert.deepEqual(resolveRoute("Ну-ка, переведи проверь смс", appContext).fallbackModel, MODELS.strong.fallback);
   assert.deepEqual(resolveRoute("Ну-ка, смайл поезд", appContext).fallbackModel, MODELS.fast.fallback);
+  assert.deepEqual(model("смайл история", "тест").fallbackModel, MODELS.fast.fallback);
 });
 
 test("model config validation fails fast on missing profiles or malformed references", () => {
@@ -1102,13 +1117,31 @@ test("fast emoji command falls back to openapi-gpt luna medium after a deepseek 
   } finally { await server.close(); }
 });
 
-test("none/cleanup has no fallback and keeps the original inline text on a provider error", async () => {
-  const server = await mockService((entry, res) => jsonReply(502, { _tag: "ProviderRequestError", providerID: "deepseek", reason: "rate_limit", message: "rate limited" })(entry, res));
+test("none/cleanup falls back once to openapi-gpt luna none with the exact same prompt", async () => {
+  const server = await mockService((entry, res) => {
+    if (entry.body.model.providerID === "deepseek") {
+      return jsonReply(502, { _tag: "ProviderRequestError", providerID: "deepseek", reason: "rate_limit", message: "rate limited" })(entry, res);
+    }
+    return jsonReply(200, { data: { text: "Проверь SMS." } })(entry, res);
+  });
+  try {
+    const transport = createTransport({ discover: async () => ({ url: server.url }) });
+    const output = await handle({ text: "проверь смс", context: appContext }, transport);
+    assert.equal(output.text, "проверь SMS");
+    assert.equal(server.requests.length, 2);
+    assert.deepEqual(server.requests[0].body.model, { providerID: "deepseek", id: "deepseek-flash", variant: "none" });
+    assert.deepEqual(server.requests[1].body.model, { providerID: "openapi-gpt", id: "gpt-6-luna", variant: "none" });
+    assert.equal(server.requests[0].body.prompt, server.requests[1].body.prompt);
+  } finally { await server.close(); }
+});
+
+test("none/cleanup keeps the original inline text when the luna none fallback also fails", async () => {
+  const server = await mockService((entry, res) => jsonReply(502, { _tag: "ProviderRequestError", providerID: entry.body.model.providerID, reason: "rate_limit", message: "rate limited" })(entry, res));
   try {
     const transport = createTransport({ discover: async () => ({ url: server.url }) });
     const output = await handle({ text: "проверь смс", context: appContext }, transport);
     assert.equal(output.text, "проверь смс");
-    assert.equal(server.requests.length, 1);
+    assert.equal(server.requests.length, 2);
   } finally { await server.close(); }
 });
 

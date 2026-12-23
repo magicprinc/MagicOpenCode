@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const PWSH = "C:\\Program Files\\PowerShell\\pwsh.exe";
+const PWSH = "pwsh";
 export const CLIPBOARD_TIMEOUT_MS = 1500;
 
 /** Expected user-facing failures; their message may be pasted instead of raw provider errors. */

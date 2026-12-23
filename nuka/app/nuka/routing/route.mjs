@@ -13,10 +13,12 @@ const PREFIX = /^\s*ну[\s—–-]*ка(?=$|[\s,:;.!?—–-])/iu;
 // «По-русски» may be dictated with a hyphen or as two words; «что от меня
 // хотят?» is a phrase whose trailing punctuation is command syntax.
 const RUSSIAN_ACTION = /^по[\s-]*русски(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
+const EMOJI_STORY = /^смайл\s+история(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
 const ACTION_ITEMS = /^что\s+от\s+меня\s+хотят(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
 /** @type {ReadonlyArray<readonly [RegExp, string]>} */
 const SPECIAL_ACTIONS = [
   [RUSSIAN_ACTION, "по-русски"],
+  [EMOJI_STORY, "emoji_story"],
   [ACTION_ITEMS, "action_items"],
 ];
 // Punctuation directly after an action word is command syntax, not its argument.
@@ -34,6 +36,7 @@ const ACTION_ALIASES = new Map([
   ["перевод", "translate"],
   ["перевести", "translate"],
   ["смайл", "emoji"],
+  ["emoji_story", "emoji_story"],
   ["смайлик", "emoji"],
   ["эмоджи", "emoji"],
   ["эмодзи", "emoji"],

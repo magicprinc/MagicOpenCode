@@ -9,7 +9,8 @@
       "fallback": { "providerID": "openapi-gpt", "id": "gpt-6-luna", "variant": "medium" }
     },
     "none": {
-      "primary": { "providerID": "deepseek", "id": "deepseek-flash", "variant": "none" }
+      "primary": { "providerID": "deepseek", "id": "deepseek-flash", "variant": "none" },
+      "fallback": { "providerID": "openapi-gpt", "id": "gpt-6-luna", "variant": "none" }
     }
   }
 }

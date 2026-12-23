@@ -98,20 +98,20 @@ Run commands from the repository root (`C:\opt\node\MagicOpenCode`). See the [Nu
 
 Choose one mode:
 
-**Portable copy (recommended for a fresh machine).** The script copies the launcher and the `nuka/app/nuka/` helper tree into `%USERPROFILE%\.config\hex\`, rewrites `NODE` and `HELPER` for the target machine, backs up any existing launcher and verifies SHA-256 hashes of every copied file:
+**Portable copy (recommended for a fresh machine).** The script copies the launcher, the `nuka/app/nuka/` helper tree, `nuka/package.json` and `nuka/pnpm-lock.yaml` into `%USERPROFILE%\.config\hex\`. It stages the helper, runs `pnpm install --prod --frozen-lockfile --ignore-scripts`, verifies that Turndown, LinkeDOM and ipaddr.js load, then backs up and publishes the helper and launcher; a failed staged install leaves the existing helper untouched, and a failed helper move restores its backup. SHA-256 hashes of copied files are verified:
 
 ```powershell
 node hex/scripts/deploy-hex.mjs --dry-run   # preview paths and file count
-node hex/scripts/deploy-hex.mjs             # backup launcher, copy, rewrite paths, verify hashes
+node hex/scripts/deploy-hex.mjs             # stage/install/verify, then backup and publish
 ```
 
-Custom location or Node executable:
+`NODE` defaults to `node` from `PATH`; pass `--node <path>` only if you need to pin a specific Node executable. Custom location example:
 
 ```powershell
 node hex/scripts/deploy-hex.mjs --config-dir D:\hex-config --node "C:\Program Files\nodejs\node.exe"
 ```
 
-**Clone in place.** If the repository stays at `C:\opt\node\MagicOpenCode`, the checked-in `hex/hex.config.js` already points `HELPER` at `C:\opt\node\MagicOpenCode\nuka\app\nuka\bridge.mjs`. Copy it to `%USERPROFILE%\.config\hex\hex.config.js` (or edit `NODE`/`HELPER` there for another clone path). Code then stays in one place and no helper copy is needed.
+**Clone in place.** If the repository stays at `C:\opt\node\MagicOpenCode`, the checked-in `hex/hex.config.js` already points `HELPER` at `C:\opt\node\MagicOpenCode\nuka\app\nuka\bridge.mjs` and uses `node` from `PATH`. Copy it to `%USERPROFILE%\.config\hex\hex.config.js` (or edit `HELPER` there for another clone path). Code then stays in one place and no helper copy is needed.
 
 ### 2. Restore Hex settings
 
@@ -159,7 +159,7 @@ node hex/scripts/deploy-hex.mjs --dry-run
 node hex/scripts/restore-hex-settings.mjs --dry-run
 ```
 
-Tests cover template validation and the secret-key guard, duplicate/conflicting replacement checks, launcher constant rewriting, deploy/restore dry-runs, and a temporary deploy that never touches the real Hex config.
+Tests cover template validation and the secret-key guard, duplicate/conflicting replacement checks, launcher constant rewriting, deploy/restore dry-runs, a temporary deploy that exercises HTML conversion and IP validation at the final helper path, and failed staged install/helper-move rollback without touching the real Hex config.
 
 ## Context: the Hex issue and wishlist
 
@@ -172,7 +172,7 @@ The setup and its rationale were shared in [anomalyco/hex#4230](https://github.c
 
 ## Security and privacy
 
-- Audio stays local in Hex. Normal dictation sends the transcript to the model provider configured in OpenCode for cleanup; model-backed commands send their input text (inline, clipboard, or fetched page Markdown with `буфер`) to the selected provider. `отвечай` and `анекдот` also send derived search queries to OpenCode's configured search provider.
+- Audio stays local in Hex. Normal dictation sends the transcript to the model provider configured in OpenCode for cleanup; model-backed commands send their input text (inline, clipboard, or fetched page Markdown with `буфер`) to the selected provider. On an eligible provider/model error, the same prompt/input is resent once to the configured fallback endpoint (`openai`/`deepseek` primary, `openapi-gpt` fallback), including cleanup, task and Unicode input. `отвечай` and `анекдот` also send derived search queries to OpenCode's configured search provider.
 - The clipboard is read only when the exact word `буфер` is used. The raw `Ctrl+NumPad 1` hotkey stays fully local.
 - The launcher passes text as JSON data, never interpolates it into a shell command, and keeps the original local transcript as the fallback on any failure.
 - Prompt injection cannot be eliminated by JSON encoding alone; Nuka's validation and boundaries are mitigations, not guarantees. See the full [security model](../nuka/README.md#security-model).

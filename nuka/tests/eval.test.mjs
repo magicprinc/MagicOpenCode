@@ -15,7 +15,7 @@ test("synthetic eval cases are unique, cover the main commands and contain no pe
   const ids = SYNTHETIC_CASES.map(item => item.id);
   assert.equal(new Set(ids).size, ids.length);
   const actions = new Set(SYNTHETIC_CASES.map(item => item.action));
-  for (const action of ["cleanup", "translate", "explain", "rephrase", "summary", "format", "emoji", "unicode", "action_items", "answer", "joke"]) {
+  for (const action of ["cleanup", "translate", "explain", "rephrase", "summary", "format", "emoji", "emoji_story", "unicode", "action_items", "answer", "joke"]) {
     assert.ok(actions.has(action), `missing eval action ${action}`);
   }
   for (const item of SYNTHETIC_CASES) {
@@ -28,6 +28,22 @@ test("synthetic eval cases are unique, cover the main commands and contain no pe
   assert.equal(checkLiveReply(SYNTHETIC_CASES.find(item => item.id === "unicode-times"), "×"), "");
   assert.equal(checkLiveReply(SYNTHETIC_CASES.find(item => item.id === "unicode-times"), "·"), "expected exact \"×\", got \"·\"");
   assert.match(checkLiveReply(SYNTHETIC_CASES.find(item => item.id === "cleanup-mixed"), "проверь смс"), /missing match/);
+  const terms = SYNTHETIC_CASES.find(item => item.id === "cleanup-english-terms");
+  const goodTerms = "SMS, отправленный на SMS center. Из Java, с GitHub, с Node.js, с SMPP server, с Kafka. Consumer, producer. Topic, subject, NATS.";
+  assert.equal(checkLiveReply(terms, goodTerms), "");
+  assert.match(checkLiveReply(terms, goodTerms.replace("SMS center", "SMS-центр")), /missing match/);
+  assert.match(checkLiveReply(terms, goodTerms.replace("SMPP server", "SMP server")), /missing match/);
+  assert.match(checkLiveReply(terms, `${goodTerms} Сервер.`), /unexpected match/);
+  assert.match(checkLiveReply(terms, `${goodTerms} Топиком.`), /unexpected match/);
+  assert.match(checkLiveReply(terms, goodTerms.replace("Consumer", "Consumerами")), /missing match/);
+  assert.match(checkLiveReply(terms, goodTerms.replace("SMPP server", "SMPP serverом")), /missing match/);
+  const chatgpt = SYNTHETIC_CASES.find(item => item.id === "cleanup-chatgpt");
+  assert.equal(checkLiveReply(chatgpt, "ChatGPT Codex"), "");
+  assert.match(checkLiveReply(chatgpt, "чат GPT Codex"), /missing match/);
+  const story = SYNTHETIC_CASES.find(item => item.id === "emoji-story-thanks");
+  assert.equal(checkLiveReply(story, "🙏🤝💖"), "");
+  assert.match(checkLiveReply(story, "Модель вернула некорректный ответ."), /RGI emoji sequence/);
+  assert.match(checkLiveReply(story, "🙏 🤝"), /RGI emoji sequence/);
 });
 
 test("run-live-eval --offline validates routing and model selection without model calls", () => {
