@@ -2306,9 +2306,6 @@ module.exports = plugin.defineWindow((ctx) => {
                         }
                         const currentDirectory = Composer.Directory() || "";
                         if (currentDirectory !== directory) throw new Error("the active folder changed; try again");
-                        if (!isLocalServer(current.server)) {
-                            throw new Error("available on this computer's OpenCode session");
-                        }
                         if (!Composer.Active()) throw new Error("no active composer");
                         if (!Composer.Quotable()) throw new Error("not available in shell mode or this composer");
                         if (!Composer.IsEmpty()) throw new Error("clear the composer draft before asking another agent");

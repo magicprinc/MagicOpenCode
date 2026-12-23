@@ -5398,6 +5398,263 @@ test("Ask Another Agent refuses missing or stale command catalogs without editin
     assert.deepEqual(win.calls.composerOps, []);
 });
 
+test("Ask Another Agent accepts top-level catalog arrays, encodes special folders, and rejects whitespace folders", async () => {
+    const env = createEnvironment();
+    const context = { sessionId: "ses_a", messageId: "msg_ask", role: "assistant" };
+    const specialFolder = "C:\\projects\\A & B #1 (тест)";
+    const win = env.addWindow({
+        composerDirectory: specialFolder,
+        commandResponse: { ok: true, status: 200, json: [{ name: "other", description: "x" }, null] },
+    });
+    clearComposerLog(win);
+    win.calls.requests.length = 0;
+    win.calls.toasts.length = 0;
+    win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent").run("msg_ask", context);
+    await settle();
+    assert.equal(win.state.composerText.startsWith("/other "), true);
+    assert.deepEqual(
+        win.calls.requests.map((request) => request.path),
+        [`/api/command?location%5Bdirectory%5D=${encodeURIComponent(specialFolder)}`],
+    );
+    assert.deepEqual(win.calls.toasts, []);
+
+    const blank = env.addWindow({ composerDirectory: "   " });
+    clearComposerLog(blank);
+    blank.calls.requests.length = 0;
+    blank.calls.toasts.length = 0;
+    blank.calls.messageMenu.find((entry) => entry.id === "ask-another-agent").run("msg_ask", context);
+    await settle();
+    assert.equal(
+        blank.calls.toasts.at(-1).message,
+        "Ask Another Agent: the session folder is required to check the /other command",
+    );
+    assert.equal(blank.calls.requests.length, 0);
+    assert.equal(blank.state.composerText, "");
+});
+
+test("Ask Another Agent rechecks composer state and route after the catalog request resolves", async () => {
+    const env = createEnvironment();
+    const context = { sessionId: "ses_a", messageId: "msg_ask", role: "assistant" };
+    const runPending = async (mutate) => {
+        let release;
+        const pending = new Promise((resolve) => {
+            release = resolve;
+        });
+        const win = env.addWindow({ commandRequestHandler: () => pending });
+        clearComposerLog(win);
+        win.calls.toasts.length = 0;
+        win.calls.requests.length = 0;
+        win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent").run("msg_ask", context);
+        await settle();
+        mutate(win);
+        release({ ok: true, status: 200, json: { data: [{ name: "other" }] } });
+        await settle();
+        return win;
+    };
+
+    let win = await runPending((entry) => {
+        entry.state.composerActive = false;
+    });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: no active composer");
+    assert.equal(win.state.composerText, "");
+    assert.deepEqual(win.calls.composerOps, []);
+
+    win = await runPending((entry) => {
+        entry.state.composerQuotable = false;
+    });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: not available in shell mode or this composer");
+    assert.equal(win.state.composerText, "");
+    assert.deepEqual(win.calls.composerOps, []);
+
+    win = await runPending((entry) => {
+        entry.state.route = { ...ROUTE_A, server: "ssh" };
+    });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: the active session changed; try again");
+    assert.equal(win.state.composerText, "");
+    assert.deepEqual(win.calls.composerOps, []);
+});
+
+test("Ask Another Agent refuses malformed catalog payloads without editing", async () => {
+    const env = createEnvironment();
+    const context = { sessionId: "ses_a", messageId: "msg_ask", role: "assistant" };
+    for (const commandResponse of [
+        { ok: true, status: 200, json: null },
+        { ok: true, status: 200, json: { data: null } },
+        { ok: true, status: 200, json: { data: [null, { name: "review" }] } },
+    ]) {
+        const win = env.addWindow({ commandResponse });
+        clearComposerLog(win);
+        win.calls.toasts.length = 0;
+        win.calls.requests.length = 0;
+        win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent").run("msg_ask", context);
+        await settle();
+        assert.equal(win.calls.requests.length, 1);
+        assert.match(
+            win.calls.toasts.at(-1).message,
+            /^Ask Another Agent: (could not read the slash command list for this project|the \/other command is not available in this project)/,
+        );
+        assert.equal(win.state.composerText, "");
+        assert.deepEqual(win.calls.composerOps, []);
+    }
+});
+
+test("Search Messages keeps loaded turns on a remote active server and reports local-only history inline", async () => {
+    const remote = { ...SESSION_OTHER, id: "ses_remote", serverId: "ssh", directory: "/remote/other" };
+    const env = createEnvironment({ sessions: [SESSION_A, remote] });
+    const win = env.addWindow({
+        route: { kind: "session", server: "ssh", sessionId: "ses_remote", directory: "/remote/other", settingsPage: null },
+        routed: remote,
+        currentServer: "ssh",
+    });
+    win.setTurns(
+        [{ id: "a1", messageId: "msg_remote", role: "assistant", text: "Remote tree note", timestamp: 1766400000000, steps: 1, completed: true }],
+        "ses_remote",
+    );
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("tree");
+    win.timers.advance(180);
+    await settle();
+    const dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(dialog.options[0].props.key, "message-search-result-msg_remote");
+    assert.equal(
+        uiKey(dialog.tree, "message-search-count").content,
+        "1 match in loaded assistant turns · full-text history unavailable: available on this computer's OpenCode server",
+    );
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Search Messages reports a denied Process service inline and keeps loaded matches usable", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ denyServices: ["Process"] });
+    win.setTurns(
+        [{ id: "a1", messageId: "msg_local", role: "assistant", text: "Local tree note", timestamp: 1766400000000, steps: 1, completed: true }],
+        "ses_a",
+    );
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("tree");
+    win.timers.advance(180);
+    await settle();
+    const dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    assert.equal(
+        uiKey(dialog.tree, "message-search-count").content,
+        '1 match in loaded assistant turns · full-text history unavailable: Process: plugin "opencode-a-la-carte" does not declare required capability Process',
+    );
+    assert.equal(win.calls.runAsync.length, 0);
+    assert.equal(win.calls.deniedRequests.at(-1), "Process");
+    assert.deepEqual(win.calls.toasts, []);
+    dialog.options[0].props.onPress();
+    await settle();
+    assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: "ses_a", messageId: "msg_local" }]);
+});
+
+test("Search Messages parses noisy helper output and sanitizes malformed history rows", async () => {
+    const env = createEnvironment();
+    const payload = {
+        ok: true,
+        results: [
+            null,
+            "not an object",
+            {},
+            { sessionId: "ses_a" },
+            { sessionId: "ses_a", messageId: "" },
+            { sessionId: "ses_a", messageId: "msg_noise", type: 7, title: "", time: "bad", snippet: 9 },
+            { sessionId: "ses_a", messageId: "msg_second", type: "user", title: "Title", time: 1766400000000, snippet: "snippet" },
+        ],
+    };
+    const win = env.addWindow({
+        runResult: {
+            ok: true,
+            code: 0,
+            stdout: `diagnostic before\n${JSON.stringify(payload)}\ndiagnostic after\n`,
+            stderr: "",
+            timedOut: false,
+        },
+    });
+    win.setTurns([], "ses_a");
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("query");
+    win.timers.advance(180);
+    await settle();
+    const dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 2);
+    const first = dialog.options[0];
+    assert.equal(first.props.key, "message-search-history-ses_a-msg_noise");
+    assert.equal(uiKey(first, "message-search-history-title").content, "(untitled)");
+    assert.equal(uiKey(first, "message-search-history-type").content, "message");
+    assert.equal(uiKey(first, "message-search-history-time").content, "—");
+    assert.equal(uiKey(first, "message-search-history-id").content, "msg_noise");
+    assert.equal(dialog.options[1].props.key, "message-search-history-ses_a-msg_second");
+    assert.equal(uiKey(dialog.options[1], "message-search-history-title").content, "Title");
+    assert.equal(uiKey(dialog.options[1], "message-search-history-snippet").content, "snippet");
+    assert.equal(
+        uiKey(dialog.tree, "message-search-count").content,
+        "0 matches in loaded assistant turns · 2 full-text history matches",
+    );
+});
+
+test("Search Messages reports an asynchronous Process rejection inline without crashing", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ runError: new Error("node helper crashed") });
+    win.setTurns([], "ses_a");
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("tree");
+    win.timers.advance(180);
+    await settle();
+    const dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 0);
+    assert.match(
+        uiKey(dialog.tree, "message-search-count").content,
+        /0 matches in loaded assistant turns · full-text history unavailable: node helper crashed$/,
+    );
+    assert.equal(uiKey(dialog.tree, "message-search-empty").content, "No matches in loaded turns.");
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Search Messages reports a failed history jump and keeps the dialog open", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({
+        scrollResult: false,
+        runResult: {
+            ok: true,
+            code: 0,
+            stdout: `${JSON.stringify({
+                ok: true,
+                results: [
+                    {
+                        sessionId: "ses_a",
+                        messageId: "msg_h",
+                        type: "assistant",
+                        title: "T",
+                        time: 1766400000000,
+                        snippet: "snippet",
+                    },
+                ],
+            })}\n`,
+            stderr: "",
+            timedOut: false,
+        },
+    });
+    win.setTurns([], "ses_a");
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("query");
+    win.timers.advance(180);
+    await settle();
+    const dialog = win.messageSearchDialog();
+    assert.equal(dialog.options.length, 1);
+    dialog.options[0].props.onPress();
+    await settle();
+    assert.equal(win.calls.toasts.at(-1).message, "Search Messages: message is not available in the loaded timeline");
+    assert.equal(win.state.openDialog, "message-search");
+});
+
 test("Search Messages keeps loaded results usable and reports failed full-text history honestly", async () => {
     const stamp = new Date(2026, 11, 22, 12, 0, 0).getTime();
     const env = createEnvironment();
