@@ -2237,7 +2237,7 @@ test("the embedded full-text helper finds FTS matches, direct message IDs, and t
     const dbPath = join(root, "history.db");
     try {
         const initSource = readFileSync(fileURLToPath(new URL("../gui/init.js", import.meta.url)), "utf8");
-        const match = /const FULL_TEXT_SEARCH_SCRIPT = String\.raw`\n([\s\S]*?)\n`;/.exec(initSource);
+        const match = /const FULL_TEXT_SEARCH_SCRIPT = String\.raw`\r?\n([\s\S]*?)\r?\n`;/.exec(initSource);
         assert.ok(match, "the embedded helper script should be present");
         const script = match[1];
         const db = new DatabaseSync(dbPath);
