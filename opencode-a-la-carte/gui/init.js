@@ -341,6 +341,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Store = ctx.GetService("Store");
     const Composer = ctx.GetService("Composer");
     const Timeline = ctx.GetService("Timeline");
+    const Menu = ctx.GetService("Menu");
     const searchEditor = ctx.CreateEditor("");
     let messageSearchTarget = null;
     let messageSearchHistory = { query: "", state: "idle", results: [], error: "" };
@@ -687,6 +688,57 @@ module.exports = plugin.defineWindow((ctx) => {
         return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
     }
 
+    function localSearchRowText(result) {
+        return [`#${result.number}`, result.timestamp, result.summary || "(no summary)", result.messageId].join(" | ");
+    }
+
+    function historySearchRowText(item) {
+        const typeLabel = item.type === "title" ? "session title" : item.type;
+        return [
+            item.title,
+            formatMessageTimestamp(item.time),
+            item.snippet || "(no text)",
+            typeLabel,
+            item.messageId,
+        ].join(" | ");
+    }
+
+    function copySearchResultValue(label, value) {
+        try {
+            if (typeof value !== "string" || !value) throw new Error("nothing to copy");
+            System.CopyText(value);
+        } catch (error) {
+            Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
+        }
+    }
+
+    function openSearchRowMenu(event, rowText, messageId) {
+        try {
+            const x = Number(event?.x);
+            const y = Number(event?.y);
+            const spec = {
+                label: "Search result actions",
+                items: [
+                    { id: "copy-row", title: "Copy Whole Row" },
+                    { id: "copy-message-id", title: "Copy Message ID" },
+                ],
+            };
+            if (Number.isFinite(x) && Number.isFinite(y)) {
+                spec.x = x;
+                spec.y = y;
+            }
+            Promise.resolve(Menu.OpenAsync(spec)).then(
+                (picked) => {
+                    if (picked === "copy-row") copySearchResultValue("Copy Whole Row", rowText);
+                    else if (picked === "copy-message-id") copySearchResultValue("Copy Message ID", messageId);
+                },
+                (error) => Toast.Error(PRODUCT, `Search result menu: ${errorText(error)}`),
+            );
+        } catch (error) {
+            Toast.Error(PRODUCT, `Search result menu: ${errorText(error)}`);
+        }
+    }
+
     function renderMessageSearchDialog(view) {
         const routed = Sessions.Routed();
         const target = messageSearchTarget?.id
@@ -721,6 +773,8 @@ module.exports = plugin.defineWindow((ctx) => {
                             press: "surface-press",
                             label: `#${result.number} ${result.timestamp} ${result.summary || result.messageId}`,
                             onPress: () => openMessageSearchResult(target, result.messageId),
+                            onContextMenu: (event) =>
+                                openSearchRowMenu(event, localSearchRowText(result), result.messageId),
                         },
                         [
                             ui.row({ w: "full", gap: 8, align: "center" }, [
@@ -792,6 +846,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             press: "surface-press",
                             label: `${item.title} · ${formatMessageTimestamp(item.time)} · ${item.snippet || item.messageId}`,
                             onPress: () => openHistoryMessageResult(item),
+                            onContextMenu: (event) => openSearchRowMenu(event, historySearchRowText(item), item.messageId),
                         },
                         [
                             ui.row({ w: "full", gap: 8, align: "center" }, [

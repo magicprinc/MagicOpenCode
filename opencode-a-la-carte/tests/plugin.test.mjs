@@ -365,6 +365,7 @@ function createEnvironment(options = {}) {
         const calls = {
             settings: [],
             panels: [],
+            menus: [],
             drafts: [],
             commands: [],
             toasts: [],
@@ -425,6 +426,8 @@ function createEnvironment(options = {}) {
             commandHandler: winOptions.commandHandler ?? (() => true),
             runResult: winOptions.runResult ?? { ok: true, code: 0, stdout: "", stderr: "", timedOut: false },
             runError: winOptions.runError ?? null,
+            menuResult: Object.hasOwn(winOptions, "menuResult") ? winOptions.menuResult : null,
+            menuError: winOptions.menuError ?? null,
             hostWindowCount: winOptions.hostWindowCount ?? env.hostWindowCount,
             currentServer: winOptions.currentServer ?? "local",
             confirmResult: winOptions.confirmResult ?? true,
@@ -624,6 +627,13 @@ function createEnvironment(options = {}) {
                     if (state.dialogImpl) return state.dialogImpl(spec);
                     if (state.dialogError) return Promise.reject(state.dialogError);
                     return Promise.resolve(state.confirmResult);
+                },
+            },
+            Menu: {
+                OpenAsync(spec) {
+                    calls.menus.push(copy(spec));
+                    if (state.menuError) return Promise.reject(state.menuError);
+                    return Promise.resolve(state.menuResult);
                 },
             },
             Process: {
@@ -2008,6 +2018,105 @@ test("Search Messages combines loaded turns with debounced SQLite full-text hist
     assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: "ses_a", messageId: "msg_history" }]);
     assert.equal(win.state.openDialog, null);
     assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Search Messages result rows open a context menu to copy the whole row or Message ID", async () => {
+    const stamp = Date.UTC(2026, 11, 23, 1, 52, 25);
+    const longSummary = `${"long local summary ".repeat(20)}tail`;
+    const historyEntry = {
+        sessionId: "ses_a",
+        messageId: "msg_history_menu",
+        type: "assistant",
+        title: "3D moving tree model",
+        time: stamp,
+        snippet: "…the moving tree.js model…",
+    };
+    const env = createEnvironment();
+    const win = env.addWindow({
+        utcOffsetSeconds: 3 * 3600,
+        menuResult: "copy-row",
+        runResult: {
+            ok: true,
+            code: 0,
+            stdout: `${JSON.stringify({ ok: true, results: [historyEntry] })}\n`,
+            stderr: "",
+            timedOut: false,
+        },
+    });
+    win.setTurns(
+        [
+            {
+                id: "a1",
+                messageId: "msg_local_menu",
+                role: "assistant",
+                text: longSummary,
+                timestamp: stamp,
+                steps: 1,
+                completed: true,
+            },
+        ],
+        "ses_a",
+    );
+    const command = win.calls.registeredCommands.find((entry) => entry.id === "search-messages");
+    command.run();
+    win.setSearchText("long");
+    // The history list is empty for this query; it is independent from the local row context menu test.
+    win.timers.advance(180);
+    await settle();
+    let dialog = win.messageSearchDialog();
+    const localOption = dialog.options.find((option) => option.props.key === "message-search-result-msg_local_menu");
+    assert.ok(localOption);
+    assert.equal(localOption.props.onContextMenu instanceof Function, true);
+    assert.equal(uiKey(localOption, "message-search-result-summary").content.endsWith("…"), true);
+
+    localOption.props.onContextMenu({ x: 123, y: 234 });
+    await settle();
+    assert.deepEqual(win.calls.menus.at(-1), {
+        label: "Search result actions",
+        x: 123,
+        y: 234,
+        items: [
+            { id: "copy-row", title: "Copy Whole Row" },
+            { id: "copy-message-id", title: "Copy Message ID" },
+        ],
+    });
+    assert.deepEqual(win.calls.copied, [
+        `#1 | 2026-12-23 04:52:25 | ${longSummary} | msg_local_menu`,
+    ]);
+
+    // History rows get the same menu; Copy Message ID copies just the message id.
+    win.setSearchText("tree");
+    win.timers.advance(180);
+    await settle();
+    dialog = win.messageSearchDialog();
+    const historyOption = dialog.options.find(
+        (option) => option.props.key === "message-search-history-ses_a-msg_history_menu",
+    );
+    assert.ok(historyOption);
+    win.state.menuResult = "copy-message-id";
+    historyOption.props.onContextMenu({ x: 10, y: 20 });
+    await settle();
+    assert.deepEqual(win.calls.copied.at(-1), "msg_history_menu");
+
+    // Copy Whole Row on a history row uses the visible row fields, with local time.
+    win.state.menuResult = "copy-row";
+    historyOption.props.onContextMenu({ x: 10, y: 20 });
+    await settle();
+    assert.equal(
+        win.calls.copied.at(-1),
+        "3D moving tree model | 2026-12-23 04:52:25 | …the moving tree.js model… | assistant | msg_history_menu",
+    );
+
+    // Cancelling the menu copies nothing; a failing menu reports a toast.
+    const copiesBeforeCancel = win.calls.copied.length;
+    win.state.menuResult = null;
+    localOption.props.onContextMenu({ x: 1, y: 2 });
+    await settle();
+    assert.equal(win.calls.copied.length, copiesBeforeCancel);
+    win.state.menuError = new Error("menu unavailable");
+    localOption.props.onContextMenu({ x: 1, y: 2 });
+    await settle();
+    assert.match(win.calls.toasts.at(-1).message, /Search result menu: menu unavailable/);
 });
 
 test("Search Messages shows full-text helper failures inline and does not query history for a parked target", async () => {
