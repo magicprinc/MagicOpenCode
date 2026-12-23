@@ -688,8 +688,14 @@ module.exports = plugin.defineWindow((ctx) => {
         return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
     }
 
-    function localSearchRowText(result) {
-        return [`#${result.number}`, result.timestamp, result.summary || "(no summary)", result.messageId].join(" | ");
+    function localSearchRowText(result, sessionId) {
+        return [
+            `#${result.number}`,
+            result.timestamp,
+            result.summary || "(no summary)",
+            result.messageId,
+            sessionId,
+        ].join(" | ");
     }
 
     function historySearchRowText(item) {
@@ -700,6 +706,7 @@ module.exports = plugin.defineWindow((ctx) => {
             item.snippet || "(no text)",
             typeLabel,
             item.messageId,
+            item.sessionId,
         ].join(" | ");
     }
 
@@ -774,7 +781,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             label: `#${result.number} ${result.timestamp} ${result.summary || result.messageId}`,
                             onPress: () => openMessageSearchResult(target, result.messageId),
                             onContextMenu: (event) =>
-                                openSearchRowMenu(event, localSearchRowText(result), result.messageId),
+                                openSearchRowMenu(event, localSearchRowText(result, sessionId), result.messageId),
                         },
                         [
                             ui.row({ w: "full", gap: 8, align: "center" }, [

@@ -2081,7 +2081,7 @@ test("Search Messages result rows open a context menu to copy the whole row or M
         ],
     });
     assert.deepEqual(win.calls.copied, [
-        `#1 | 2026-12-23 04:52:25 | ${longSummary} | msg_local_menu`,
+        `#1 | 2026-12-23 04:52:25 | ${longSummary} | msg_local_menu | ses_a`,
     ]);
 
     // History rows get the same menu; Copy Message ID copies just the message id.
@@ -2104,7 +2104,7 @@ test("Search Messages result rows open a context menu to copy the whole row or M
     await settle();
     assert.equal(
         win.calls.copied.at(-1),
-        "3D moving tree model | 2026-12-23 04:52:25 | …the moving tree.js model… | assistant | msg_history_menu",
+        "3D moving tree model | 2026-12-23 04:52:25 | …the moving tree.js model… | assistant | msg_history_menu | ses_a",
     );
 
     // Cancelling the menu copies nothing; a failing menu reports a toast.
