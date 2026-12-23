@@ -3230,6 +3230,165 @@ test("routed session changes show, update and hide the session-status badge", ()
     });
 });
 
+test("silent completion warns only after an observed step succeeds with a blank matching tail", () => {
+    const env = createEnvironment();
+    const stamp = new Date(2026, 11, 22, 6, 45, 0).getTime();
+    const blankTail = (completed = true, text = "") => [
+        { id: "u1", messageId: "u1", role: "user", text: "Question", timestamp: stamp - 1000, steps: 1, completed: true },
+        { id: "m1", messageId: "m1", role: "assistant", text, timestamp: stamp, steps: 1, completed },
+    ];
+    const win = env.addWindow({ routed: { ...SESSION_A, status: "busy", busy: true } });
+    const badge = () => win.renderSlot("session-status").props;
+    win.renderSlot("session-status");
+
+    // Success while still busy waits for Idle; an incomplete tail must not warn.
+    win.setTurns(blankTail(false));
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.execution.succeeded");
+    assert.equal(badge().text, "🤖 Working");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.notEqual(badge().text, "⚠️ No reply");
+    win.setTurns(blankTail(true));
+    win.emitTimelineChanged();
+    assert.deepEqual(badge(), {
+        key: "session-status-badge",
+        text: "⚠️ No reply",
+        help: "Last turn ended without assistant text.",
+        variant: "warning",
+    });
+    assert.equal(win.timers.pending.size, 0, "the silent-completion check adds no timer");
+
+    // Duplicate Idle notifications keep the warning; late matching text retracts it.
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    win.emitActivity("session.idle", SESSION_A, { outcome: "succeeded" });
+    assert.equal(badge().text, "⚠️ No reply");
+    win.setTurns(blankTail(true, "Late reply"));
+    win.emitTimelineChanged();
+    assert.equal(badge().text, "◾ Idle");
+
+    // A non-blank matching tail is a normal completion.
+    win.emitActivity("session.execution.started");
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.execution.succeeded");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge().text, "◾ Idle");
+
+    // A new prompt clears an active warning; a later idle/success does not revive it.
+    win.emitActivity("session.execution.started");
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.setTurns(blankTail(true));
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    win.emitActivity("session.execution.succeeded");
+    assert.equal(badge().text, "⚠️ No reply");
+    win.emitComposerSubmitted("ses_a");
+    assert.notEqual(badge().text, "⚠️ No reply");
+    win.emitActivity("session.execution.succeeded");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge().text, "◾ Idle");
+
+    // Switching away and back does not resurrect a warning from old history.
+    win.emitActivity("session.execution.started");
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.execution.succeeded");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge().text, "⚠️ No reply");
+    win.emitRoutedChanged({ ...SESSION_OTHER, status: "idle", busy: false });
+    assert.equal(badge().text, "◾ Idle");
+    win.emitRoutedChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge().text, "◾ Idle");
+});
+
+test("silent completion ignores no-step success, failures, waiting/error, old turns and initial idle", () => {
+    const env = createEnvironment();
+    const stamp = new Date(2026, 11, 22, 6, 45, 0).getTime();
+    const blankTurn = { id: "m1", messageId: "m1", role: "assistant", text: "", timestamp: stamp, steps: 1, completed: true };
+    const userTurn = { id: "u1", messageId: "u1", role: "user", text: "Question", timestamp: stamp - 1000, steps: 1, completed: true };
+    const badge = (win) => win.renderSlot("session-status").props;
+
+    // Initial Idle with an old blank turn and bare session.idle without an explicit success outcome.
+    let win = env.addWindow({
+        routed: { ...SESSION_A, status: "idle", busy: false },
+        turns: { ses_a: [userTurn, blankTurn] },
+    });
+    assert.equal(badge(win).text, "◾ Idle");
+    win = env.addWindow({
+        routed: { ...SESSION_A, status: "busy", busy: true },
+        turns: { ses_a: [userTurn, blankTurn] },
+    });
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.idle");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge(win).text, "◾ Idle");
+
+    // No observed step, interrupted run, and failed run never warn.
+    win = env.addWindow({
+        routed: { ...SESSION_A, status: "busy", busy: true },
+        turns: { ses_a: [userTurn, blankTurn] },
+    });
+    win.emitActivity("session.execution.succeeded");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge(win).text, "◾ Idle");
+    win = env.addWindow({
+        routed: { ...SESSION_A, status: "busy", busy: true },
+        turns: { ses_a: [userTurn, blankTurn] },
+    });
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.execution.interrupted");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge(win).text, "◾ Idle");
+
+    // session.idle with an explicit succeeded outcome is accepted.
+    win = env.addWindow({
+        routed: { ...SESSION_A, status: "idle", busy: false },
+        turns: { ses_a: [userTurn, blankTurn] },
+    });
+    win.emitActivity("session.execution.started");
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.idle", SESSION_A, { outcome: "succeeded" });
+    assert.equal(badge(win).text, "⚠️ No reply");
+
+    // Waiting and Error states win over the idle warning.
+    for (const [session, expected] of [
+        [{ status: "waiting-question", busy: true }, "❓ Question"],
+        [{ status: "waiting-permission", busy: true }, "⏸️ Permission"],
+        [{ status: "error", busy: false }, "⚠️ Error"],
+    ]) {
+        win = env.addWindow({
+            routed: { ...SESSION_A, status: "idle", busy: false },
+            turns: { ses_a: [userTurn, blankTurn] },
+        });
+        win.emitActivity("session.execution.started");
+        win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+        win.emitSessionChanged({ ...SESSION_A, ...session });
+        win.emitActivity("session.execution.succeeded");
+        assert.equal(badge(win).text, expected);
+        if (session.status !== "error") {
+            win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+            assert.equal(badge(win).text, "◾ Idle");
+        }
+    }
+
+    // Old blank turn followed by a newer user turn, or a mismatched tail ID, never warn.
+    win = env.addWindow({
+        routed: { ...SESSION_A, status: "busy", busy: true },
+        turns: {
+            ses_a: [...[userTurn, blankTurn], { id: "u2", messageId: "u2", role: "user", text: "Again", timestamp: stamp + 1000, steps: 1, completed: true }],
+        },
+    });
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.execution.succeeded");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge(win).text, "◾ Idle");
+    win = env.addWindow({
+        routed: { ...SESSION_A, status: "busy", busy: true },
+        turns: { ses_a: [userTurn, { ...blankTurn, id: "m2", messageId: "m2" }] },
+    });
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.execution.succeeded");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.equal(badge(win).text, "◾ Idle");
+});
+
 test("observed activity phases drive the titlebar and clear on lifecycle boundaries", () => {
     const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
     const badge = () => win.renderSlot("session-status").props;

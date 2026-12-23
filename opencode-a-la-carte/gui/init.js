@@ -2582,6 +2582,11 @@ module.exports = plugin.defineWindow((ctx) => {
         error: { text: "⚠️ Error", help: "The last turn failed", variant: "danger" },
         idle: { text: "◾ Idle", help: "No turn is running", variant: "neutral" },
     };
+    const NO_REPLY_BADGE = {
+        text: "⚠️ No reply",
+        help: "Last turn ended without assistant text.",
+        variant: "warning",
+    };
     // Shared badge objects keep repeated deltas in the same phase from changing the memo.
     const ACTIVITY_PHASE_BADGES = {
         thinking: { text: "🤖 Working · 🧠 Thinking", help: "The agent is thinking", variant: "accent" },
@@ -2748,6 +2753,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const topbarRetries = new Map();
     let visibleStatus;
     let activityWatch = null;
+    let silentCompletion = null;
     let activityDisposed = false;
 
     function showSessionStatus(badge) {
@@ -2817,7 +2823,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (routedNow && normalizedSessionStatus(routedNow) === "idle" && !watch.confirmedActive && !watch.transcriptActive) {
                     // A local submission the server never confirmed expires back to Idle at the quiet check.
                     stopActivityWatch();
-                    showSessionStatus(SESSION_STATUS_BADGES.idle);
+                    showSessionStatus(idleCompletionBadge(routedNow));
                     return;
                 }
                 const time = formatBadgeTime(watch.lastActivityAt ?? watch.startedAt);
@@ -2846,10 +2852,114 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    function clearSilentCompletion() {
+        silentCompletion = null;
+    }
+
+    function resetSilentRun(session) {
+        if (!silentCompletion || silentCompletion.id !== session.id || silentCompletion.serverId !== session.serverId) {
+            silentCompletion = null;
+            return;
+        }
+        silentCompletion.stepId = "";
+        silentCompletion.sawStep = false;
+        silentCompletion.succeeded = false;
+        silentCompletion.warning = false;
+    }
+
+    function silentStateFor(session) {
+        if (!silentCompletion || silentCompletion.id !== session.id || silentCompletion.serverId !== session.serverId) {
+            silentCompletion = {
+                id: session.id,
+                serverId: session.serverId,
+                stepId: "",
+                sawStep: false,
+                succeeded: false,
+                warning: false,
+            };
+        }
+        return silentCompletion;
+    }
+
+    function noteSilentCompletionEvent(session, event) {
+        if (!event) return;
+        const type = event.type;
+        const data = event.data || {};
+        if (type === "session.execution.started") {
+            resetSilentRun(session);
+            return;
+        }
+        if (type === "session.step.started") {
+            const state = silentStateFor(session);
+            if (!state.sawStep) {
+                const stepId = typeof data.assistantMessageID === "string" ? data.assistantMessageID : "";
+                if (stepId) {
+                    state.stepId = stepId;
+                    state.sawStep = true;
+                }
+            }
+            state.succeeded = false;
+            state.warning = false;
+            return;
+        }
+        if (type === "session.execution.succeeded" || (type === "session.idle" && data.outcome === "succeeded")) {
+            const state = silentStateFor(session);
+            if (!state.sawStep || !state.stepId) {
+                state.succeeded = false;
+                state.warning = false;
+                return;
+            }
+            state.succeeded = true;
+            state.warning = false;
+            return;
+        }
+        if (
+            type === "session.execution.failed" ||
+            type === "session.execution.interrupted" ||
+            (type === "session.idle" && (data.outcome === "failed" || data.outcome === "interrupted"))
+        ) {
+            resetSilentRun(session);
+        }
+    }
+
+    function idleCompletionBadge(session) {
+        const fallback = SESSION_STATUS_BADGES.idle;
+        const state = silentCompletion;
+        if (!state || state.id !== session.id || state.serverId !== session.serverId) return fallback;
+        if (!state.sawStep || !state.stepId || !state.succeeded) {
+            state.warning = false;
+            return fallback;
+        }
+        let turns;
+        try {
+            turns = Timeline.Turns(session.id);
+        } catch {
+            state.warning = false;
+            return fallback;
+        }
+        if (!Array.isArray(turns) || turns.length === 0) {
+            state.warning = false;
+            return fallback;
+        }
+        const last = turns[turns.length - 1];
+        if (last?.role !== "assistant" || last.completed !== true || typeof last.text !== "string") {
+            state.warning = false;
+            return fallback;
+        }
+        const lastId = typeof last.messageId === "string" && last.messageId ? last.messageId : last.id;
+        if (lastId !== state.stepId || last.text.trim() !== "") {
+            state.warning = false;
+            return fallback;
+        }
+        state.warning = true;
+        return NO_REPLY_BADGE;
+    }
+
     function notePromptSubmitted(submitted) {
         if (activityDisposed) return;
         const session = Sessions.Routed();
         if (!session || !submitted || submitted.sessionId !== session.id) return;
+        resetSilentRun(session);
         const status = normalizedSessionStatus(session);
         if (status === "waiting-permission" || status === "waiting-question" || status === "error") return;
         const watch = watchForSession(session, false);
@@ -2871,15 +2981,21 @@ module.exports = plugin.defineWindow((ctx) => {
         if (activityDisposed) return;
         const session = Sessions.Routed();
         if (!session) {
+            clearSilentCompletion();
             stopActivityWatch();
             showSessionStatus(null);
             return;
         }
+        if (silentCompletion && (silentCompletion.id !== session.id || silentCompletion.serverId !== session.serverId)) {
+            clearSilentCompletion();
+        }
         const status = normalizedSessionStatus(session);
         const matches = Boolean(event && event.serverId === session.serverId && event.data?.sessionID === session.id);
+        if (matches) noteSilentCompletionEvent(session, event);
         if (status === "waiting-permission" || status === "waiting-question") {
             // Waiting pauses the quiet timer, but keeps observed phase state for this session.
             const watch = watchForSession(session, matches && event.type === "session.execution.started");
+            resetSilentRun(session);
             clearActivityTimer(watch);
             watch.warning = null;
             if (matches) recordActivity(watch, event);
@@ -2887,6 +3003,7 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
         if (status === "error") {
+            resetSilentRun(session);
             stopActivityWatch();
             showSessionStatus(SESSION_STATUS_BADGES.error);
             return;
@@ -2894,7 +3011,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (status === "idle") {
             if (matches && isTerminalActivityEvent(event.type)) {
                 stopActivityWatch();
-                showSessionStatus(SESSION_STATUS_BADGES.idle);
+                showSessionStatus(idleCompletionBadge(session));
                 return;
             }
             const sameWatch = activityWatch?.id === session.id && activityWatch.serverId === session.serverId && activityWatch.observedActive;
@@ -2913,14 +3030,14 @@ module.exports = plugin.defineWindow((ctx) => {
                     // Snapshot-only evidence stays tied to the transcript: once a later snapshot
                     // reports the tail complete (even if the terminal event was missed), settle.
                     stopActivityWatch();
-                    showSessionStatus(SESSION_STATUS_BADGES.idle);
+                    showSessionStatus(idleCompletionBadge(session));
                     return;
                 }
                 if (!watch.confirmedActive && !watch.transcriptActive && watch.provisionalExpired) {
                     // Provisional work whose quiet check already fired expires when Idle returns;
                     // closing events under Busy must not erase this expiry evidence.
                     stopActivityWatch();
-                    showSessionStatus(SESSION_STATUS_BADGES.idle);
+                    showSessionStatus(idleCompletionBadge(session));
                     return;
                 }
                 if (matches && ACTIVITY_EVENT_TYPES.has(event.type)) recordActivity(watch, event);
@@ -2942,11 +3059,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 return;
             }
             stopActivityWatch();
-            showSessionStatus(SESSION_STATUS_BADGES.idle);
+            showSessionStatus(idleCompletionBadge(session));
             return;
         }
 
         // Authoritative status busy.
+        if (silentCompletion?.warning) resetSilentRun(session);
         const watch = watchForSession(session, matches && event.type === "session.execution.started");
         if (matches) recordActivity(watch, event);
         else if (hasActivePhase(watch.phase)) watch.observedActive = true;
@@ -2963,6 +3081,7 @@ module.exports = plugin.defineWindow((ctx) => {
     searchEditor.Changed.Connect((value) => scheduleMessageSearchHistory(value));
     ctx.Disposing.Connect(() => {
         activityDisposed = true;
+        clearSilentCompletion();
         stopActivityWatch();
         resetTopbarRetries();
         if (messageSearchHistoryTimer !== null) {
