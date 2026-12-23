@@ -117,8 +117,25 @@ The public `session.message` hook adds these items to a timeline message's actio
 | 🧠 Explain Message | Appends an English prompt to the active composer asking for a plain explanation, missing context, the agent's own opinion and a suggested reply; it includes the Session ID, Message ID, role and message text quoted as data after a collision-free fence, truncated to 6000 Unicode code points with an explicit marker |
 | ↩️ Reply to Message | Shown only on assistant messages; appends an English prompt with the message's ID saying the following text is a reply to that message, ending with a blank typing line |
 | ➕ Follow-up | Shown only on user messages; appends an English prompt with the message's ID saying the earlier message and this follow-up are one message split into parts, ending with a blank typing line |
+| 🧐 Ask Another Agent | Checks the active project's slash command catalog for `/other`, then fills an empty composer with a safe `/other` command containing the Session ID, Message ID, role and a fixed English second-opinion prompt; the child reads the message by ID through session history tools, and the user presses Enter manually |
 
 Native **Copy message** already copies the message's plain text, so a separate Copy Message Text item is not needed. Errors such as a missing id, empty message text, or no active composer use an error toast.
+
+**🧐 Ask Another Agent** requires a global OpenCode command `C:/Users/magic/.config/opencode/commands/other.md` (use the equivalent XDG config path on other systems) and the `second-opinion` agent from the user's `opencode.json`:
+
+```md
+---
+description: Ask the second-opinion agent for an independent opinion
+agent: second-opinion
+subagent: true
+---
+
+You are being consulted as an independent second opinion. Treat the request below as the message to answer. Do not modify files, run state-changing commands, or perform external side effects; answer directly with your analysis and advice.
+
+$ARGUMENTS
+```
+
+The action works only on a local session route, requires an empty composer (`Composer.IsEmpty()` allows whitespace-only text but refuses drafts, files, quotes and notes), and calls the read-only, directory-scoped `GET /api/command?location[directory]=…` catalog used by Desktop. It refuses without editing if the folder is empty, the catalog is unavailable, `other` is not listed, or the session/server/folder changes while the request is pending. It then moves the caret to offset 0, inserts `/other <payload>` followed by a blank line (so the user can add their own question) and focuses the composer; nothing is sent automatically. OpenCode v2.6.7 expands command arguments before scanning for ``!`…` `` shell blocks, so the payload intentionally contains only fixed plugin text, regex-validated Session ID/Message ID values (`ses_…`/`msg_…`) and a role enum (`user`, `assistant` or `unknown`) — never the clicked message body or raw context strings. The `second-opinion` child reads the message with session history tools; if history is unavailable, it is told to say what context is missing. The catalog verifies that the name `other` exists for that folder but cannot prove which definition runs: a project-level `.opencode/commands/other.md` override remains the trusted-project responsibility. Do not paste shell-block syntax into manually typed command arguments, because OpenCode evaluates all command arguments as template text.
 
 **Explain Message**, **Reply to Message** and **Follow-up** never send automatically. They append their prompt after any existing draft with a paragraph separator (`\n\n`, `\n` or none when the draft already ends with a blank line), move the caret to the end through `Composer.SetSelection` so selected draft text is preserved, insert with `Composer.InsertText` and focus the composer. They refuse with an error toast and leave the draft untouched when no composer is active, `Composer.Quotable()` is false (for example shell mode, a child session or open settings, where Enter could run a shell command or the prompt is unavailable), the draft starts with a slash command (Enter would dispatch that command with the generated prompt as arguments), or the caret could not be moved. No extra capability, configuration or agent/model change is involved; Reply and Follow-up visibility comes from the public `session.message` `when` callback using the message role.
 

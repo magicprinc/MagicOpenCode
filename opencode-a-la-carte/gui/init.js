@@ -327,6 +327,14 @@ const MESSAGE_EXPLAIN_PROMPT_PREFIX =
 const MESSAGE_EXPLAIN_PROMPT_SUFFIX =
     "If you can read the surrounding conversation through session history tools, use the " +
     "Session ID and Message ID above for more context; otherwise say what context is missing.";
+const ASK_ANOTHER_AGENT_PROMPT =
+    "Act as an independent second opinion on the OpenCode message identified below. Use the " +
+    "session history tools with this Session ID and Message ID to read the message and its " +
+    "surrounding conversation when available. Explain its key points plainly, point out what I " +
+    "may be missing or any risks, give your own view, and suggest what I should reply or do next. " +
+    "If you cannot read that session history, say what context is missing instead of guessing.";
+const ASK_ANOTHER_AGENT_SESSION_ID = /^ses_[A-Za-z0-9]+$/;
+const ASK_ANOTHER_AGENT_MESSAGE_ID = /^msg_[A-Za-z0-9]+$/;
 
 // In-memory name shared by all windows. It is never saved to disk.
 const CLAIM_KEY = "windowClaims";
@@ -2238,6 +2246,89 @@ module.exports = plugin.defineWindow((ctx) => {
         insertMessagePrompt("Follow-up", messageId, context, (id) => buildFollowUpMessagePrompt(id));
     }
 
+    function buildAskAnotherAgentPrompt(messageId, context) {
+        const sessionId = context && typeof context.sessionId === "string" ? context.sessionId.trim() : "";
+        if (!sessionId) throw new Error("the message has no session context");
+        if (!ASK_ANOTHER_AGENT_SESSION_ID.test(sessionId)) throw new Error("the session id has an unexpected format");
+        if (!ASK_ANOTHER_AGENT_MESSAGE_ID.test(messageId)) throw new Error("the message id has an unexpected format");
+        const role = context.role === "user" || context.role === "assistant" ? context.role : "unknown";
+        return [
+            ASK_ANOTHER_AGENT_PROMPT,
+            "",
+            `Session ID: ${sessionId}`,
+            `Message ID: ${messageId}`,
+            `Role: ${role}`,
+        ].join("\n");
+    }
+
+    function commandListPath(directory) {
+        return `/api/command?location%5Bdirectory%5D=${encodeURIComponent(directory)}`;
+    }
+
+    function assertOtherCommandAvailable(response) {
+        const payload = response?.json;
+        const list = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload) ? payload : null;
+        if (!response?.ok || !list) throw new Error("could not read the slash command list for this project");
+        if (!list.some((entry) => entry && entry.name === "other")) {
+            throw new Error("the /other command is not available in this project; add commands/other.md or remove the project override");
+        }
+    }
+
+    // Ask the configured second-opinion subagent via /other. The command template expands
+    // arguments before scanning for shell blocks, so the payload carries only validated ids,
+    // an enum role and fixed text; the child reads the message by id through session history.
+    function askAnotherAgent(messageId, context) {
+        try {
+            const id = selectedMessageId(messageId, context);
+            const prompt = buildAskAnotherAgentPrompt(id, context);
+            const route = App.Route() || {};
+            if (route.kind !== "session" || !isLocalServer(route.server)) {
+                throw new Error("available on this computer's OpenCode session");
+            }
+            if (!Composer.Active()) throw new Error("no active composer");
+            if (!Composer.Quotable()) throw new Error("not available in shell mode or this composer");
+            if (!Composer.IsEmpty()) throw new Error("clear the composer draft before asking another agent");
+            const directory = Composer.Directory() || "";
+            if (!directory.trim()) throw new Error("the session folder is required to check the /other command");
+            const target = { server: route.server, sessionId: route.sessionId };
+            Promise.resolve(
+                Server.RequestAsync("GET", commandListPath(directory), undefined, { server: target.server }),
+            ).then(
+                (response) => {
+                    try {
+                        const current = App.Route() || {};
+                        if (
+                            current.kind !== "session" ||
+                            current.server !== target.server ||
+                            current.sessionId !== target.sessionId
+                        ) {
+                            throw new Error("the active session changed; try again");
+                        }
+                        const currentDirectory = Composer.Directory() || "";
+                        if (currentDirectory !== directory) throw new Error("the active folder changed; try again");
+                        if (!isLocalServer(current.server)) {
+                            throw new Error("available on this computer's OpenCode session");
+                        }
+                        if (!Composer.Active()) throw new Error("no active composer");
+                        if (!Composer.Quotable()) throw new Error("not available in shell mode or this composer");
+                        if (!Composer.IsEmpty()) throw new Error("clear the composer draft before asking another agent");
+                        assertOtherCommandAvailable(response);
+                        if (!Composer.SetSelection(0, 0)) throw new Error("could not move the composer caret");
+                        Composer.InsertText(`/other ${prompt}\n\n`);
+                        Composer.Focus();
+                    } catch (error) {
+                        Toast.Error(PRODUCT, `Ask Another Agent: ${errorText(error)}`);
+                    }
+                },
+                (error) => {
+                    Toast.Error(PRODUCT, `Ask Another Agent: ${errorText(error)}`);
+                },
+            );
+        } catch (error) {
+            Toast.Error(PRODUCT, `Ask Another Agent: ${errorText(error)}`);
+        }
+    }
+
     // Reveal the clicked session's workspace folder in the system file manager.
     function revealSessionFolder(sessionId) {
         try {
@@ -3052,6 +3143,13 @@ module.exports = plugin.defineWindow((ctx) => {
         order: 50,
         when: (_messageId, context) => context?.role === "user",
         run: (messageId, context) => followUpMessage(messageId, context),
+    });
+    ctx.AddMenuItem({
+        id: "ask-another-agent",
+        menu: "session.message",
+        title: "🧐 Ask Another Agent",
+        order: 60,
+        run: (messageId, context) => askAnotherAgent(messageId, context),
     });
     for (let index = 0; index < utilities.length; index += 1) {
         const entry = utilities[index];

@@ -425,8 +425,13 @@ function createEnvironment(options = {}) {
             composerActive: winOptions.composerActive ?? true,
             composerQuotable: winOptions.composerQuotable ?? true,
             composerText: winOptions.composerText ?? "",
+            composerAttachments: winOptions.composerAttachments ?? false,
+            composerEmptyOverride: Object.hasOwn(winOptions, "composerIsEmpty") ? winOptions.composerIsEmpty : null,
+            composerDirectory: winOptions.composerDirectory ?? "C:\\projects\\demo",
             composerSelection: Object.hasOwn(winOptions, "composerSelection") ? copy(winOptions.composerSelection) : null,
             composerSelectionResult: winOptions.composerSelectionResult ?? true,
+            commandResponse: Object.hasOwn(winOptions, "commandResponse") ? winOptions.commandResponse : null,
+            commandRequestHandler: winOptions.commandRequestHandler ?? null,
             logsDir: Object.hasOwn(winOptions, "logsDir") ? winOptions.logsDir : "C:\\logs\\opencode",
             now: winOptions.now ?? new Date(2026, 11, 21, 18, 1, 5).getTime(),
             utcOffsetSeconds: Object.hasOwn(winOptions, "utcOffsetSeconds") ? winOptions.utcOffsetSeconds : null,
@@ -555,6 +560,21 @@ function createEnvironment(options = {}) {
                 },
                 RequestAsync(method, path, body, requestOptions) {
                     calls.requests.push({ method, path, body, options: copy(requestOptions) });
+                    if (path.startsWith("/api/command")) {
+                        if (state.commandRequestHandler) {
+                            try {
+                                return Promise.resolve(state.commandRequestHandler(path, requestOptions));
+                            } catch (error) {
+                                return Promise.reject(error);
+                            }
+                        }
+                        if (state.commandResponse) return Promise.resolve(copy(state.commandResponse));
+                        return Promise.resolve({
+                            ok: true,
+                            status: 200,
+                            json: { data: [{ name: "review" }, { name: "other" }] },
+                        });
+                    }
                     if (state.projectResponse) return Promise.resolve(copy(state.projectResponse));
                     return Promise.resolve({ ok: true, status: 200, json: copy(state.projects) });
                 },
@@ -676,6 +696,15 @@ function createEnvironment(options = {}) {
                 Text() {
                     calls.composerReads.push("Text");
                     return state.composerText;
+                },
+                IsEmpty() {
+                    calls.composerReads.push("IsEmpty");
+                    if (state.composerEmptyOverride !== null) return state.composerEmptyOverride;
+                    return state.composerText.trim() === "" && !state.composerAttachments;
+                },
+                Directory() {
+                    calls.composerReads.push("Directory");
+                    return state.composerDirectory;
                 },
                 SetText(text) {
                     calls.composerOps.push("SetText");
@@ -4665,6 +4694,7 @@ test("Timeline message menu copies the session id and inserts message text", asy
         ["explain-message", "🧠 Explain Message", 30],
         ["reply-message", "↩️ Reply to Message", 40],
         ["follow-up-message", "➕ Follow-up", 50],
+        ["ask-another-agent", "🧐 Ask Another Agent", 60],
     ]);
     assert.equal(win.calls.messageMenu.filter((entry) => entry.title.endsWith("Copy Message ID")).length, 1);
     assert.equal(win.calls.messageMenu.some((entry) => /Project Path/.test(entry.title)), false);
@@ -4706,6 +4736,46 @@ function expectedExplainPrompt({ sessionId, messageId, role, text, open = "<<<",
         "",
         "If you can read the surrounding conversation through session history tools, use the Session ID and Message ID above for more context; otherwise say what context is missing.",
     ].join("\n");
+}
+
+function expectedAskPrompt({ sessionId = "ses_a", messageId = "msg_ask", role = "assistant" } = {}) {
+    return [
+        "Act as an independent second opinion on the OpenCode message identified below. Use the session history tools with this Session ID and Message ID to read the message and its surrounding conversation when available. Explain its key points plainly, point out what I may be missing or any risks, give your own view, and suggest what I should reply or do next. If you cannot read that session history, say what context is missing instead of guessing.",
+        "",
+        `Session ID: ${sessionId}`,
+        `Message ID: ${messageId}`,
+        `Role: ${role}`,
+    ].join("\n");
+}
+
+const OTHER_COMMAND_TEMPLATE =
+    "You are being consulted as an independent second opinion. Treat the request below as the message to answer. Do not modify files, run state-changing commands, or perform external side effects; answer directly with your analysis and advice.\n\n$ARGUMENTS";
+
+// Mirrors OpenCode v2.6.7 `packages/core/src/config/plugin/command.ts` `evaluateTemplate`:
+// arguments are substituted/appended first, then shell blocks are scanned and run.
+function evaluateOpenCodeCommandTemplate(template, input, runShell) {
+    const args = input.trim() ? input.trim().split(/\s+/) : [];
+    const placeholders = template.match(/\$([1-9]\d*)/g) ?? [];
+    const last = Math.max(0, ...placeholders.map((item) => Number(item.slice(1))));
+    const withArguments = template.replaceAll(/\$(?:ARGUMENTS|([1-9]\d*))/g, (match) => {
+        if (match === "$ARGUMENTS") return input;
+        const position = Number(match.slice(1));
+        const argIndex = position - 1;
+        if (argIndex >= args.length) return "";
+        if (position === last) return args.slice(argIndex).join(" ");
+        return args[argIndex];
+    });
+    const text =
+        placeholders.length === 0 && !template.includes("$ARGUMENTS") && input.trim()
+            ? `${withArguments}\n\n${input}`.trim()
+            : withArguments.trim();
+    const matches = Array.from(text.matchAll(/!`([^`]+)`/g));
+    const outputs = matches.map((match) => runShell(match[1] ?? ""));
+    let index = 0;
+    return {
+        text: text.replace(/!`([^`]+)`/g, () => outputs[index++] ?? ""),
+        shells: matches.map((match) => match[1] ?? ""),
+    };
 }
 
 function clearComposerLog(win) {
@@ -5032,6 +5102,300 @@ test("message prompt actions refuse shell composers, slash drafts and invalid co
     assert.equal(missing.calls.toasts.at(-1).message, "Follow-up: no message was selected");
     assert.equal(missing.state.composerText, "");
     assert.equal(missing.calls.composerFocus, 0);
+});
+
+test("session.message registers Ask Another Agent last without role restriction", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const ask = win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent");
+    assert.ok(ask);
+    assert.equal(ask.menu, "session.message");
+    assert.equal(ask.title, "🧐 Ask Another Agent");
+    assert.equal(ask.order, 60);
+    assert.equal(ask.when, undefined);
+});
+
+test("Ask Another Agent checks the command catalog and inserts /other without sending", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const prompt = expectedAskPrompt({ sessionId: "ses_a", messageId: "msg_ask", role: "assistant" });
+    const inserted = `/other ${prompt}\n\n`;
+    clearComposerLog(win);
+    win.calls.requests.length = 0;
+    const ask = win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent");
+    ask.run("msg_ask", { sessionId: "ses_a", messageId: "msg_ask", role: "assistant" });
+    await settle();
+
+    assert.equal(win.state.composerText, inserted);
+    assert.deepEqual(win.calls.composerReads, [
+        "Active",
+        "Quotable",
+        "IsEmpty",
+        "Directory",
+        "Directory",
+        "Active",
+        "Quotable",
+        "IsEmpty",
+    ]);
+    assert.deepEqual(win.calls.composerOps, ["SetSelection", "InsertText", "Focus"]);
+    assert.deepEqual(win.calls.composerSetSelection, [[0, 0]]);
+    assert.deepEqual(win.calls.composerInsertText, [inserted]);
+    assert.deepEqual(win.calls.composerSetText, []);
+    assert.equal(win.calls.composerFocus, 1);
+    assert.deepEqual(win.calls.requests, [
+        {
+            method: "GET",
+            path: `/api/command?location%5Bdirectory%5D=${encodeURIComponent("C:\\projects\\demo")}`,
+            body: undefined,
+            options: { server: "local" },
+        },
+    ]);
+    assert.deepEqual(win.calls.commands, []);
+    assert.deepEqual(win.calls.runAsync, []);
+    assert.deepEqual(win.calls.spawned, []);
+    assert.deepEqual(win.calls.copied, []);
+    assert.deepEqual(win.calls.menus, []);
+    assert.deepEqual(win.calls.toasts, []);
+});
+
+test("Ask Another Agent keeps hostile message text and roles out of shell-expanded /other arguments", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const prompt = expectedAskPrompt({ sessionId: "ses_a", messageId: "msg_ask", role: "unknown" });
+    const ask = win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent");
+    ask.run("msg_ask", {
+        sessionId: "ses_a",
+        messageId: "msg_ask",
+        role: "assistant!`x`",
+        text: "!`touch pwned`\n$ARGUMENTS\n`backticks`",
+    });
+    await settle();
+
+    const inserted = win.state.composerText;
+    assert.equal(inserted, `/other ${prompt}\n\n`);
+    assert.equal(inserted.includes("touch pwned"), false);
+    assert.equal(inserted.includes("$ARGUMENTS"), false);
+    assert.equal(inserted.includes("`"), false);
+    const parsed = /^\/other\s+([\s\S]*)$/.exec(inserted.trim());
+    assert.ok(parsed, "the inserted text should be a /other command with arguments");
+    const stubCalls = [];
+    const inert = (source) => {
+        stubCalls.push(source);
+        return `STUB:${source}`;
+    };
+    const evaluated = evaluateOpenCodeCommandTemplate(OTHER_COMMAND_TEMPLATE, parsed[1], inert);
+    assert.deepEqual(evaluated.shells, []);
+    assert.deepEqual(stubCalls, []);
+    assert.match(evaluated.text, /\nRole: unknown$/);
+
+    // Positive control: the same evaluator does call the stub for a real shell block.
+    const control = evaluateOpenCodeCommandTemplate(OTHER_COMMAND_TEMPLATE, "!`echo control`", inert);
+    assert.deepEqual(control.shells, ["echo control"]);
+    assert.deepEqual(stubCalls, ["echo control"]);
+});
+
+test("Ask Another Agent validates IDs and guards optional callback arguments", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const ask = win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent");
+    const base = { sessionId: "ses_a", messageId: "msg_ask", role: "user" };
+    const reset = () => {
+        clearComposerLog(win);
+        win.state.composerText = "";
+        win.state.composerSelection = null;
+        win.calls.toasts.length = 0;
+        win.calls.requests.length = 0;
+    };
+
+    ask.run(undefined, base);
+    await settle();
+    assert.match(win.state.composerText, /Message ID: msg_ask/);
+    assert.match(win.state.composerText, /Role: user/);
+    assert.deepEqual(win.calls.toasts, []);
+
+    reset();
+    ask.run("", base);
+    await settle();
+    assert.match(win.state.composerText, /Message ID: msg_ask/);
+    assert.deepEqual(win.calls.toasts, []);
+
+    reset();
+    ask.run("msg_ask", { ...base, text: "   " });
+    await settle();
+    assert.match(win.state.composerText, /Message ID: msg_ask/);
+    assert.deepEqual(win.calls.toasts, []);
+
+    reset();
+    ask.run("msg_ask", { ...base, sessionId: "ses_x!`y`" });
+    await settle();
+    assert.equal(win.state.composerText, "");
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: the session id has an unexpected format");
+    assert.equal(win.calls.requests.length, 0);
+
+    reset();
+    ask.run("msg_<script>", base);
+    await settle();
+    assert.equal(win.state.composerText, "");
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: the message id has an unexpected format");
+    assert.equal(win.calls.requests.length, 0);
+
+    reset();
+    ask.run("msg_ask");
+    await settle();
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: the message has no session context");
+
+    reset();
+    ask.run("", {});
+    await settle();
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: no message was selected");
+    assert.equal(win.state.composerText, "");
+    assert.equal(win.calls.composerFocus, 0);
+});
+
+test("Ask Another Agent refuses inactive, shell, remote and non-empty drafts before any request", async () => {
+    const env = createEnvironment();
+    const context = { sessionId: "ses_a", messageId: "msg_ask", role: "assistant" };
+    const runCase = async (options, route) => {
+        const win = env.addWindow({ ...options, route });
+        clearComposerLog(win);
+        win.calls.toasts.length = 0;
+        win.calls.requests.length = 0;
+        win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent").run("msg_ask", context);
+        await settle();
+        return win;
+    };
+
+    let win = await runCase({ composerActive: false });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: no active composer");
+    assert.equal(win.calls.requests.length, 0);
+    assert.deepEqual(win.calls.composerOps, []);
+
+    win = await runCase({ composerQuotable: false });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: not available in shell mode or this composer");
+    assert.equal(win.calls.requests.length, 0);
+    assert.deepEqual(win.calls.composerOps, []);
+
+    win = await runCase({}, { ...ROUTE_A, server: "ssh" });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: available on this computer's OpenCode session");
+    assert.equal(win.calls.requests.length, 0);
+
+    win = await runCase({}, { ...ROUTE_A, kind: "home" });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: available on this computer's OpenCode session");
+    assert.equal(win.calls.requests.length, 0);
+
+    for (const options of [
+        { composerText: "Draft" },
+        { composerText: "/review" },
+        { composerText: "", composerAttachments: true },
+        { composerText: "  ", composerIsEmpty: false },
+    ]) {
+        win = await runCase(options);
+        assert.equal(
+            win.calls.toasts.at(-1).message,
+            "Ask Another Agent: clear the composer draft before asking another agent",
+        );
+        assert.equal(win.calls.requests.length, 0);
+        assert.deepEqual(win.calls.composerOps, []);
+        assert.equal(win.state.composerText, options.composerText ?? "");
+    }
+
+    // Whitespace-only draft counts as empty and /other still starts at offset 0.
+    win = await runCase({ composerText: "  " });
+    assert.deepEqual(win.calls.toasts, []);
+    assert.equal(win.state.composerText.startsWith("/other "), true);
+    assert.deepEqual(win.calls.composerOps, ["SetSelection", "InsertText", "Focus"]);
+    assert.deepEqual(win.calls.composerSetSelection, [[0, 0]]);
+
+    // Failed caret move refuses without inserting.
+    win = await runCase({ composerText: "", composerSelectionResult: false });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: could not move the composer caret");
+    assert.equal(win.state.composerText, "");
+    assert.deepEqual(win.calls.composerOps, ["SetSelection"]);
+    assert.equal(win.calls.composerFocus, 0);
+});
+
+test("Ask Another Agent refuses missing or stale command catalogs without editing the composer", async () => {
+    const env = createEnvironment();
+    const context = { sessionId: "ses_a", messageId: "msg_ask", role: "assistant" };
+    const runCase = async (options) => {
+        const win = env.addWindow(options);
+        clearComposerLog(win);
+        win.calls.toasts.length = 0;
+        win.calls.requests.length = 0;
+        win.calls.messageMenu.find((entry) => entry.id === "ask-another-agent").run("msg_ask", context);
+        await settle();
+        return win;
+    };
+
+    let win = await runCase({ composerDirectory: "" });
+    assert.equal(
+        win.calls.toasts.at(-1).message,
+        "Ask Another Agent: the session folder is required to check the /other command",
+    );
+    assert.equal(win.calls.requests.length, 0);
+    assert.deepEqual(win.calls.composerOps, []);
+
+    for (const commandResponse of [
+        { ok: false, status: 500, error: "catalog unavailable" },
+        { ok: true, status: 200, json: { data: [{ name: "review" }] } },
+        { ok: true, status: 200, json: "not a list" },
+    ]) {
+        win = await runCase({ commandResponse });
+        assert.equal(win.calls.requests.length, 1);
+        assert.match(
+            win.calls.toasts.at(-1).message,
+            /^Ask Another Agent: (could not read the slash command list for this project|the \/other command is not available in this project)/,
+        );
+        assert.equal(win.state.composerText, "");
+        assert.deepEqual(win.calls.composerOps, []);
+    }
+
+    win = await runCase({ commandRequestHandler: () => Promise.reject(new Error("network down")) });
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: network down");
+    assert.equal(win.state.composerText, "");
+    assert.deepEqual(win.calls.composerOps, []);
+
+    // Same server and session but a different folder while the catalog request is pending.
+    let releaseFolder;
+    const pendingFolder = new Promise((resolve) => {
+        releaseFolder = resolve;
+    });
+    win = await runCase({ commandRequestHandler: () => pendingFolder });
+    win.state.composerDirectory = "D:\\other-folder";
+    releaseFolder({ ok: true, status: 200, json: { data: [{ name: "other" }] } });
+    await settle();
+    assert.equal(win.state.composerText, "");
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: the active folder changed; try again");
+    assert.deepEqual(win.calls.composerOps, []);
+
+    // Same server and folder but a different session while the catalog request is pending.
+    let releaseSession;
+    const pendingSession = new Promise((resolve) => {
+        releaseSession = resolve;
+    });
+    win = await runCase({ commandRequestHandler: () => pendingSession });
+    win.state.route = { ...ROUTE_A, sessionId: "ses_b" };
+    releaseSession({ ok: true, status: 200, json: { data: [{ name: "other" }] } });
+    await settle();
+    assert.equal(win.state.composerText, "");
+    assert.equal(win.calls.toasts.at(-1).message, "Ask Another Agent: the active session changed; try again");
+    assert.deepEqual(win.calls.composerOps, []);
+
+    // Draft becomes non-empty while the catalog request is pending.
+    let releaseDraft;
+    const pendingDraft = new Promise((resolve) => {
+        releaseDraft = resolve;
+    });
+    win = await runCase({ commandRequestHandler: () => pendingDraft });
+    win.state.composerText = "late draft";
+    releaseDraft({ ok: true, status: 200, json: { data: [{ name: "other" }] } });
+    await settle();
+    assert.equal(win.state.composerText, "late draft");
+    assert.equal(
+        win.calls.toasts.at(-1).message,
+        "Ask Another Agent: clear the composer draft before asking another agent",
+    );
+    assert.deepEqual(win.calls.composerOps, []);
 });
 
 test("Search Messages keeps loaded results usable and reports failed full-text history honestly", async () => {
