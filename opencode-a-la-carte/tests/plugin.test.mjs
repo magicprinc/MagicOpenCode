@@ -1857,6 +1857,8 @@ test("Search Messages filters loaded assistant turns by time, number, summary, a
     command.run();
     let dialog = win.messageSearchDialog();
     assert.equal(dialog.options.length, 2);
+    assert.equal(dialog.spec.size, "x-large");
+    assert.equal(uiKey(dialog.tree, "message-search-results").props.h, 700);
     const searchBody = uiKey(dialog.tree, "message-search-body");
     assert.equal(searchBody.type, "col");
     assert.equal(searchBody.props.w, "full");

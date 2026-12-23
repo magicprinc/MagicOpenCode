@@ -85,7 +85,7 @@ const MARK_DIALOG_ID = "mark-session";
 // 640 points makes the whole card roughly twice as tall as that picker while staying under 900.
 const MARK_DIALOG_LIST_HEIGHT = 640;
 const MESSAGE_SEARCH_DIALOG_ID = "message-search";
-const MESSAGE_SEARCH_LIST_HEIGHT = 420;
+const MESSAGE_SEARCH_LIST_HEIGHT = 700;
 const MESSAGE_SEARCH_HISTORY_DEBOUNCE_MS = 180;
 const MESSAGE_SEARCH_HISTORY_TIMEOUT_SECONDS = 8;
 const MESSAGE_SEARCH_HISTORY_LIMIT = 30;
@@ -2649,7 +2649,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddDialog({
         id: MESSAGE_SEARCH_DIALOG_ID,
         title: "Search Messages",
-        size: "large",
+        size: "x-large",
         render: renderMessageSearchDialog,
         onDismiss: () => resetMessageSearchHistory(),
     });
