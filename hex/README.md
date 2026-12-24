@@ -98,7 +98,7 @@ Run commands from the repository root (`C:\opt\node\MagicOpenCode`). See the [Nu
 
 Choose one mode:
 
-**Portable copy (recommended for a fresh machine).** The script copies the launcher, the `nuka/app/nuka/` helper tree, `nuka/package.json` and `nuka/pnpm-lock.yaml` into `%USERPROFILE%\.config\hex\`. It stages the helper, runs `pnpm install --prod --frozen-lockfile --ignore-scripts`, verifies that Turndown, LinkeDOM and ipaddr.js load, then backs up and publishes the helper and launcher; a failed staged install leaves the existing helper untouched, and a failed helper move restores its backup. SHA-256 hashes of copied files are verified:
+**Portable copy (recommended for a fresh machine).** The script copies the launcher, the `nuka/app/nuka/` helper tree, `nuka/package.json` and `nuka/pnpm-lock.yaml` into `%USERPROFILE%\.config\hex\`. It stages the helper, runs `pnpm install --prod --frozen-lockfile --ignore-scripts`, verifies that Turndown, LinkeDOM and ipaddr.js load, then publishes the helper in a versioned `nuka-<id>` directory and atomically switches the launcher to it. Existing helper directories stay in place for already-loaded launchers and in-flight calls; a failed staged install or launcher switch leaves the old helper untouched. A config-dir lock serializes concurrent deploys, and locks older than 5 minutes are treated as stale. SHA-256 hashes of copied files are verified:
 
 ```powershell
 node hex/scripts/deploy-hex.mjs --dry-run   # preview paths and file count
@@ -111,7 +111,7 @@ node hex/scripts/deploy-hex.mjs             # stage/install/verify, then backup 
 node hex/scripts/deploy-hex.mjs --config-dir D:\hex-config --node "C:\Program Files\nodejs\node.exe"
 ```
 
-**Clone in place.** If the repository stays at `C:\opt\node\MagicOpenCode`, the checked-in `hex/hex.config.js` already points `HELPER` at `C:\opt\node\MagicOpenCode\nuka\app\nuka\bridge.mjs` and uses `node` from `PATH`. Copy it to `%USERPROFILE%\.config\hex\hex.config.js` (or edit `HELPER` there for another clone path). Code then stays in one place and no helper copy is needed.
+**Clone in place.** If the repository stays at `C:\opt\node\MagicOpenCode`, the checked-in `hex/hex.config.js` already points `HELPER` at `C:\opt\node\MagicOpenCode\nuka\app\nuka\bridge.mjs` and uses `node` from `PATH`. Copy it to `%USERPROFILE%\.config\hex\hex.config.js` (or edit `HELPER` there for another clone path). Code then stays in one place and no helper copy is needed. Run `pnpm install --prod --frozen-lockfile --ignore-scripts` in `nuka/` once so the URL/clipboard branch has its declared dependencies.
 
 ### 2. Restore Hex settings
 
@@ -159,7 +159,7 @@ node hex/scripts/deploy-hex.mjs --dry-run
 node hex/scripts/restore-hex-settings.mjs --dry-run
 ```
 
-Tests cover template validation and the secret-key guard, duplicate/conflicting replacement checks, launcher constant rewriting, deploy/restore dry-runs, a temporary deploy that exercises HTML conversion and IP validation at the final helper path, and failed staged install/helper-move rollback without touching the real Hex config.
+Tests cover template validation and the secret-key guard, duplicate/conflicting replacement checks, literal launcher constant rewriting, deploy/restore dry-runs, a temporary deploy that exercises HTML conversion and IP validation at the final helper path, old-helper availability during cutover, lock/stale-lock handling, and failed staged install/launcher publication without touching the real Hex config.
 
 ## Context: the Hex issue and wishlist
 

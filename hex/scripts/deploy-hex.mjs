@@ -10,9 +10,9 @@
 //
 // Usage:
 //   node hex/scripts/deploy-hex.mjs [--config-dir <dir>] [--node <node.exe>] [--dry-run]
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -22,6 +22,8 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const HEX_ROOT = resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = resolve(HEX_ROOT, "..");
 export const DEFAULT_NODE = "node";
+export const DEPLOY_LOCK_TIMEOUT_MS = 120000;
+export const DEPLOY_LOCK_STALE_MS = 5 * 60 * 1000;
 
 /** @returns {string} Default Hex personal-config directory for the current user. */
 export function defaultHexConfigDir() {
@@ -39,8 +41,9 @@ export function renderHexConfig(source, { node, helper }) {
   const nodeLine = `const NODE = ${JSON.stringify(node)};`;
   const helperLine = `const HELPER = ${JSON.stringify(helper)};`;
   const text = String(source);
-  const withNode = text.replace(/^const NODE = .*;$/mu, nodeLine);
-  const withHelper = withNode.replace(/^const HELPER = .*;$/mu, helperLine);
+  // Use callbacks so `$&`, `$$` and similar sequences in paths stay literal.
+  const withNode = text.replace(/^const NODE = .*;$/mu, () => nodeLine);
+  const withHelper = withNode.replace(/^const HELPER = .*;$/mu, () => helperLine);
   if (!withNode.includes(nodeLine) || !withHelper.includes(helperLine)) {
     throw new Error("Hex launcher template must contain top-level NODE and HELPER constants");
   }
@@ -124,7 +127,11 @@ function timestamp() {
   return new Date().toISOString().replace(/[-:]/gu, "").replace(/\..*$/u, "").replace("T", "-");
 }
 
-async function acquireDeployLock(configDir, timeoutMs = 120000) {
+/**
+ * Serialize publication of helper and launcher files under a config-dir lock.
+ * A lock older than `staleMs` is assumed to belong to a dead deploy and is removed.
+ */
+async function acquireDeployLock(configDir, { timeoutMs = DEPLOY_LOCK_TIMEOUT_MS, staleMs = DEPLOY_LOCK_STALE_MS } = {}) {
   const lockDir = join(configDir, ".nuka-deploy.lock");
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
@@ -133,6 +140,16 @@ async function acquireDeployLock(configDir, timeoutMs = 120000) {
       return async () => { await rm(lockDir, { recursive: true, force: true }); };
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
+      try {
+        const info = await stat(lockDir);
+        if (Date.now() - info.mtimeMs > staleMs) {
+          await rm(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch (statError) {
+        if (statError?.code !== "ENOENT") throw statError;
+        continue;
+      }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
@@ -140,8 +157,10 @@ async function acquireDeployLock(configDir, timeoutMs = 120000) {
 }
 
 /**
- * Stage, install, verify, then publish the helper and launcher.
- * @param {{ configDir?: string, node?: string, dryRun?: boolean, runInstall?: (stageDir: string) => unknown, verifyDeps?: (stageDir: string, node: string) => unknown, renameDir?: typeof rename, removePath?: typeof rm, lockTimeoutMs?: number }} [options]
+ * Stage, install, verify, then publish a versioned helper and atomically switch
+ * the launcher to it. Existing helper directories stay available to loaded
+ * launchers and in-flight calls.
+ * @param {{ configDir?: string, node?: string, dryRun?: boolean, runInstall?: (stageDir: string) => unknown, verifyDeps?: (stageDir: string, node: string) => unknown, renameDir?: typeof rename, removePath?: typeof rm, lockTimeoutMs?: number, lockStaleMs?: number }} [options]
  */
 export async function deploy({
   configDir = defaultHexConfigDir(),
@@ -151,14 +170,15 @@ export async function deploy({
   verifyDeps = verifyInstalledDeps,
   renameDir = rename,
   removePath = rm,
-  lockTimeoutMs = 120000,
+  lockTimeoutMs = DEPLOY_LOCK_TIMEOUT_MS,
+  lockStaleMs = DEPLOY_LOCK_STALE_MS,
 } = {}) {
   const sourceLauncher = join(HEX_ROOT, "hex.config.js");
   const sourceHelper = join(REPO_ROOT, "nuka", "app", "nuka");
   const sourcePackage = join(REPO_ROOT, "nuka", "package.json");
   const sourceLock = join(REPO_ROOT, "nuka", "pnpm-lock.yaml");
   const targetLauncher = join(configDir, "hex.config.js");
-  const targetHelper = join(configDir, "nuka");
+  const targetHelper = join(configDir, `nuka-${timestamp()}-${randomUUID().slice(0, 8)}`);
   const helperEntry = join(targetHelper, "bridge.mjs");
   const launcherText = renderHexConfig(await readFile(sourceLauncher, "utf8"), { node, helper: helperEntry });
   const files = await listFiles(sourceHelper);
@@ -172,11 +192,10 @@ export async function deploy({
     return { files: files.length, targetLauncher, targetHelper };
   }
   await mkdir(configDir, { recursive: true });
-  const stamp = timestamp();
   const stageDir = await mkdtemp(join(configDir, ".nuka-stage-"));
   const stageId = basename(stageDir).replace(/^\./u, "");
   const stageLauncher = join(configDir, `.${stageId}.hex.config.js.stage`);
-  let helperBackup = null;
+  const stamp = timestamp();
   let helperPublished = false;
   let releaseLock = null;
   try {
@@ -195,31 +214,27 @@ export async function deploy({
     await runInstall(stageDir);
     await verifyDeps(stageDir, node);
     await writeFile(stageLauncher, launcherText, "utf8");
-    releaseLock = await acquireDeployLock(configDir, lockTimeoutMs);
-    if (existsSync(targetHelper)) helperBackup = `${targetHelper}.bak-nuka-${stamp}-${stageId}`;
+    releaseLock = await acquireDeployLock(configDir, { timeoutMs: lockTimeoutMs, staleMs: lockStaleMs });
     if (existsSync(targetLauncher)) {
       const backup = `${targetLauncher}.bak-nuka-${stamp}-${stageId}`;
       await copyFile(targetLauncher, backup);
       console.log(`Backup launcher: ${backup}`);
     }
-    if (helperBackup) await renameDir(targetHelper, helperBackup);
-    try {
-      await renameDir(stageDir, targetHelper);
-      helperPublished = true;
-    } catch (error) {
-      if (helperBackup) await renameDir(helperBackup, targetHelper);
-      throw error;
-    }
+    await renameDir(stageDir, targetHelper);
+    helperPublished = true;
     try {
       await renameDir(stageLauncher, targetLauncher);
     } catch (error) {
-      await removePath(targetHelper, { recursive: true, force: true });
-      if (helperBackup) await renameDir(helperBackup, targetHelper);
+      try {
+        await removePath(targetHelper, { recursive: true, force: true });
+      } catch (cleanupError) {
+        console.warn(`Warning: could not remove unpublished helper ${targetHelper}: ${cleanupError.message}`);
+      }
       helperPublished = false;
       throw error;
     }
-    if (helperBackup) await removePath(helperBackup, { recursive: true, force: true });
     console.log(`Deployed launcher and ${files.length} helper files with dependencies; SHA-256 verified.`);
+    console.log(`Previous helper directories were left in place for loaded launchers: ${configDir}`);
     console.log("Next: restore Hex settings with hex/scripts/restore-hex-settings.mjs, then run `hex commands check`.");
     return { files: files.length, targetLauncher, targetHelper };
   } finally {

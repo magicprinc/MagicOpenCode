@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -79,6 +79,11 @@ test("deploy-hex renderHexConfig rewrites NODE and HELPER constants and rejects 
   assert.ok(rendered.includes(`const NODE = ${JSON.stringify(node)};`));
   assert.ok(rendered.includes(`const HELPER = ${JSON.stringify(helper)};`));
   assert.equal(rendered.includes("C:\\\\opt\\\\node\\\\MagicOpenCode"), false);
+  const literalNode = "D:\\$$\\$&\\node.exe";
+  const literalHelper = "E:\\$&\\$$\\nuka\\bridge.mjs";
+  const literal = renderHexConfig(source, { node: literalNode, helper: literalHelper });
+  assert.ok(literal.includes(`const NODE = ${JSON.stringify(literalNode)};`));
+  assert.ok(literal.includes(`const HELPER = ${JSON.stringify(literalHelper)};`));
   assert.throws(() => renderHexConfig("no constants here", { node, helper }), /NODE and HELPER/);
 });
 
@@ -96,14 +101,20 @@ test("deploy-hex and restore-hex-settings dry-runs and a temporary deploy work w
     await writeFile(join(target, "hex.config.js"), "// old launcher", "utf8");
     const deployed = spawnSync(process.execPath, [deployScript, "--config-dir", target], { encoding: "utf8" });
     assert.equal(deployed.status, 0, deployed.stderr);
-    assert.ok(existsSync(join(target, "nuka", "bridge.mjs")));
-    assert.ok(existsSync(join(target, "nuka", "routing", "route.mjs")));
-    assert.ok(existsSync(join(target, "nuka", "inputs", "html-worker.mjs")));
-    assert.ok(existsSync(join(target, "nuka", "models.json")));
-    assert.ok(existsSync(join(target, "nuka", "package.json")));
-    assert.ok(existsSync(join(target, "nuka", "pnpm-lock.yaml")));
-    assert.ok(existsSync(join(target, "nuka", "node_modules")));
-    const copied = spawnSync(process.execPath, [join(target, "nuka", "bridge.mjs")], {
+    const launcher = await readFile(join(target, "hex.config.js"), "utf8");
+    const helperMatch = /^const HELPER = (".*");$/mu.exec(launcher);
+    assert.ok(helperMatch);
+    const helperEntry = JSON.parse(helperMatch[1]);
+    const helperDir = dirname(helperEntry);
+    assert.ok(helperDir.startsWith(join(target, "nuka-")));
+    assert.ok(existsSync(join(helperDir, "bridge.mjs")));
+    assert.ok(existsSync(join(helperDir, "routing", "route.mjs")));
+    assert.ok(existsSync(join(helperDir, "inputs", "html-worker.mjs")));
+    assert.ok(existsSync(join(helperDir, "models.json")));
+    assert.ok(existsSync(join(helperDir, "package.json")));
+    assert.ok(existsSync(join(helperDir, "pnpm-lock.yaml")));
+    assert.ok(existsSync(join(helperDir, "node_modules")));
+    const copied = spawnSync(process.execPath, [join(helperDir, "bridge.mjs")], {
       input: JSON.stringify({ text: "Ну-ка, команда", context: { source: "dictation", application: "notepad" } }),
       encoding: "utf8",
       env: { ...process.env, XDG_STATE_HOME: join(temp, "state") },
@@ -118,16 +129,16 @@ test("deploy-hex and restore-hex-settings dry-runs and a temporary deploy work w
       const markdown = convert.htmlToMarkdown("<article><p>Hello <strong>world</strong></p></article>");
       if (!markdown.includes("Hello") || !markdown.includes("**world**")) process.exit(2);
       if (!web.isPublicAddress("8.8.8.8") || web.isPublicAddress("127.0.0.1")) process.exit(3);
-    `, join(target, "nuka", "inputs", "convert.mjs"), join(target, "nuka", "inputs", "web.mjs")], {
+    `, join(helperDir, "inputs", "convert.mjs"), join(helperDir, "inputs", "web.mjs")], {
       encoding: "utf8",
       env: { ...process.env, XDG_STATE_HOME: join(temp, "state") },
       timeout: 15000,
     });
     assert.equal(smoke.status, 0, smoke.stderr || smoke.stdout);
-    assert.equal(existsSync(join(target, "nuka", "stale.mjs")), false);
-    const launcher = await readFile(join(target, "hex.config.js"), "utf8");
+    assert.equal(await readFile(join(target, "nuka", "stale.mjs"), "utf8"), "// old flat layout file");
+    assert.equal(existsSync(join(helperDir, "stale.mjs")), false);
     assert.ok(launcher.includes('const NODE = "node";'));
-    assert.ok(launcher.includes(`const HELPER = ${JSON.stringify(join(target, "nuka", "bridge.mjs"))};`));
+    assert.ok(launcher.includes(`const HELPER = ${JSON.stringify(helperEntry)};`));
     const entries = await readdir(target);
     assert.ok(entries.some(name => name.startsWith("hex.config.js.bak-nuka-")));
     assert.equal(existsSync(join(target, ".nuka-deploy.lock")), false);
@@ -157,6 +168,60 @@ test("deploy times out cleanly when another deploy holds the config lock", async
     assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
     assert.equal(existsSync(lock), true);
     assert.equal((await readdir(target)).some(name => name.startsWith(".nuka-stage-")), false);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("deploy removes a stale lock before publishing", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-stale-lock-"));
+  try {
+    const target = join(temp, "hex-config");
+    const lock = join(target, ".nuka-deploy.lock");
+    await mkdir(target, { recursive: true });
+    await mkdir(lock);
+    const oldTime = new Date(Date.now() - 10_000);
+    await utimes(lock, oldTime, oldTime);
+    const result = await deploy({
+      configDir: target,
+      node: process.execPath,
+      runInstall: async () => {},
+      verifyDeps: async () => {},
+      lockStaleMs: 1_000,
+      lockTimeoutMs: 1_000,
+    });
+    assert.ok(existsSync(result.targetHelper));
+    assert.ok(existsSync(join(target, "hex.config.js")));
+    assert.equal(existsSync(lock), false);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("deploy keeps the old helper runnable during helper cutover", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-cutover-"));
+  try {
+    const target = join(temp, "hex-config");
+    const oldHelper = join(target, "nuka", "bridge.mjs");
+    await mkdir(dirname(oldHelper), { recursive: true });
+    await writeFile(oldHelper, "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(JSON.stringify({ text: 'OLD-OK' })));", "utf8");
+    let oldOutput = null;
+    const result = await deploy({
+      configDir: target,
+      node: process.execPath,
+      runInstall: async () => {},
+      verifyDeps: async () => {},
+      renameDir: async (from, to) => {
+        if (String(from).split(/[\\/]/u).pop().startsWith(".nuka-stage-")) {
+          const probe = spawnSync(process.execPath, [oldHelper], { input: "{}", encoding: "utf8", timeout: 5000 });
+          oldOutput = probe.status === 0 ? probe.stdout : probe.stderr;
+        }
+        await rename(from, to);
+      },
+    });
+    assert.equal(oldOutput, JSON.stringify({ text: "OLD-OK" }));
+    assert.ok(existsSync(join(result.targetHelper, "bridge.mjs")));
+    assert.equal(await readFile(oldHelper, "utf8"), "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(JSON.stringify({ text: 'OLD-OK' })));");
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
