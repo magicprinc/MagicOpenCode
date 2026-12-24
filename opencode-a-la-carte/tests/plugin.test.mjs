@@ -3389,6 +3389,31 @@ test("silent completion ignores no-step success, failures, waiting/error, old tu
     assert.equal(badge(win).text, "◾ Idle");
 });
 
+test("silent completion treats a single U+0085 reply as no reply", () => {
+    const stamp = new Date(2026, 11, 22, 6, 45, 0).getTime();
+    const win = createEnvironment().addWindow({
+        routed: { ...SESSION_A, status: "busy", busy: true },
+        turns: {
+            ses_a: [
+                { id: "u1", messageId: "u1", role: "user", text: "Question", timestamp: stamp - 1000, steps: 1, completed: true },
+                { id: "m1", messageId: "m1", role: "assistant", text: "\u0085", timestamp: stamp, steps: 1, completed: true },
+            ],
+        },
+    });
+    const badge = () => win.renderSlot("session-status").props;
+    win.renderSlot("session-status");
+
+    win.emitActivity("session.step.started", SESSION_A, { assistantMessageID: "m1" });
+    win.emitActivity("session.execution.succeeded");
+    win.emitSessionChanged({ ...SESSION_A, status: "idle", busy: false });
+    assert.deepEqual(badge(), {
+        key: "session-status-badge",
+        text: "⚠️ No reply",
+        help: "Last turn ended without assistant text.",
+        variant: "warning",
+    });
+});
+
 test("observed activity phases drive the titlebar and clear on lifecycle boundaries", () => {
     const win = createEnvironment().addWindow({ routed: { ...SESSION_A, status: "busy" } });
     const badge = () => win.renderSlot("session-status").props;

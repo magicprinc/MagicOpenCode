@@ -2587,6 +2587,8 @@ module.exports = plugin.defineWindow((ctx) => {
         help: "Last turn ended without assistant text.",
         variant: "warning",
     };
+    // ECMAScript trim excludes U+0085 NEXT LINE, which OpenCode's timeline treats as blank.
+    const BLANK_REPLY_TEXT = /^[\s\u0085]*$/u;
     // Shared badge objects keep repeated deltas in the same phase from changing the memo.
     const ACTIVITY_PHASE_BADGES = {
         thinking: { text: "🤖 Working · 🧠 Thinking", help: "The agent is thinking", variant: "accent" },
@@ -2947,7 +2949,7 @@ module.exports = plugin.defineWindow((ctx) => {
             return fallback;
         }
         const lastId = typeof last.messageId === "string" && last.messageId ? last.messageId : last.id;
-        if (lastId !== state.stepId || last.text.trim() !== "") {
+        if (lastId !== state.stepId || !BLANK_REPLY_TEXT.test(last.text)) {
             state.warning = false;
             return fallback;
         }
