@@ -12,7 +12,7 @@
 //   node hex/scripts/deploy-hex.mjs [--config-dir <dir>] [--node <node.exe>] [--dry-run]
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -23,7 +23,6 @@ const HEX_ROOT = resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = resolve(HEX_ROOT, "..");
 export const DEFAULT_NODE = "node";
 export const DEPLOY_LOCK_TIMEOUT_MS = 120000;
-export const DEPLOY_LOCK_STALE_MS = 5 * 60 * 1000;
 
 /** @returns {string} Default Hex personal-config directory for the current user. */
 export function defaultHexConfigDir() {
@@ -129,9 +128,10 @@ function timestamp() {
 
 /**
  * Serialize publication of helper and launcher files under a config-dir lock.
- * A lock older than `staleMs` is assumed to belong to a dead deploy and is removed.
+ * The lock is deliberately never removed by another deploy: age alone cannot
+ * distinguish a dead owner from a suspended live one. A timeout fails closed.
  */
-async function acquireDeployLock(configDir, { timeoutMs = DEPLOY_LOCK_TIMEOUT_MS, staleMs = DEPLOY_LOCK_STALE_MS } = {}) {
+async function acquireDeployLock(configDir, { timeoutMs = DEPLOY_LOCK_TIMEOUT_MS } = {}) {
   const lockDir = join(configDir, ".nuka-deploy.lock");
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
@@ -140,27 +140,17 @@ async function acquireDeployLock(configDir, { timeoutMs = DEPLOY_LOCK_TIMEOUT_MS
       return async () => { await rm(lockDir, { recursive: true, force: true }); };
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
-      try {
-        const info = await stat(lockDir);
-        if (Date.now() - info.mtimeMs > staleMs) {
-          await rm(lockDir, { recursive: true, force: true });
-          continue;
-        }
-      } catch (statError) {
-        if (statError?.code !== "ENOENT") throw statError;
-        continue;
-      }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
-  throw new Error("Timed out waiting for another deploy to finish");
+  throw new Error(`Timed out waiting for another deploy to finish (lock: ${lockDir}); remove it manually only after confirming no deploy is running`);
 }
 
 /**
  * Stage, install, verify, then publish a versioned helper and atomically switch
  * the launcher to it. Existing helper directories stay available to loaded
  * launchers and in-flight calls.
- * @param {{ configDir?: string, node?: string, dryRun?: boolean, runInstall?: (stageDir: string) => unknown, verifyDeps?: (stageDir: string, node: string) => unknown, renameDir?: typeof rename, removePath?: typeof rm, lockTimeoutMs?: number, lockStaleMs?: number }} [options]
+ * @param {{ configDir?: string, node?: string, dryRun?: boolean, runInstall?: (stageDir: string) => unknown, verifyDeps?: (stageDir: string, node: string) => unknown, renameDir?: typeof rename, removePath?: typeof rm, lockTimeoutMs?: number }} [options]
  */
 export async function deploy({
   configDir = defaultHexConfigDir(),
@@ -171,7 +161,6 @@ export async function deploy({
   renameDir = rename,
   removePath = rm,
   lockTimeoutMs = DEPLOY_LOCK_TIMEOUT_MS,
-  lockStaleMs = DEPLOY_LOCK_STALE_MS,
 } = {}) {
   const sourceLauncher = join(HEX_ROOT, "hex.config.js");
   const sourceHelper = join(REPO_ROOT, "nuka", "app", "nuka");
@@ -214,7 +203,7 @@ export async function deploy({
     await runInstall(stageDir);
     await verifyDeps(stageDir, node);
     await writeFile(stageLauncher, launcherText, "utf8");
-    releaseLock = await acquireDeployLock(configDir, { timeoutMs: lockTimeoutMs, staleMs: lockStaleMs });
+    releaseLock = await acquireDeployLock(configDir, { timeoutMs: lockTimeoutMs });
     if (existsSync(targetLauncher)) {
       const backup = `${targetLauncher}.bak-nuka-${stamp}-${stageId}`;
       await copyFile(targetLauncher, backup);
@@ -239,8 +228,18 @@ export async function deploy({
     return { files: files.length, targetLauncher, targetHelper };
   } finally {
     try {
-      if (!helperPublished) await removePath(stageDir, { recursive: true, force: true });
-      await removePath(stageLauncher, { force: true });
+      if (!helperPublished) {
+        try {
+          await removePath(stageDir, { recursive: true, force: true });
+        } catch (error) {
+          console.warn(`Warning: could not clean staged helper ${stageDir}: ${error.message}`);
+        }
+      }
+      try {
+        await removePath(stageLauncher, { force: true });
+      } catch (error) {
+        console.warn(`Warning: could not clean staged launcher ${stageLauncher}: ${error.message}`);
+      }
     } finally {
       if (releaseLock) await releaseLock();
     }

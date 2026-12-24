@@ -163,7 +163,7 @@ test("deploy times out cleanly when another deploy holds the config lock", async
     await writeFile(oldHelper, "// old helper", "utf8");
     await assert.rejects(
       deploy({ configDir: target, node: process.execPath, runInstall: async () => {}, verifyDeps: async () => {}, lockTimeoutMs: 50 }),
-      /Timed out waiting for another deploy/,
+      /remove it manually only after confirming no deploy is running/,
     );
     assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
     assert.equal(existsSync(lock), true);
@@ -173,26 +173,21 @@ test("deploy times out cleanly when another deploy holds the config lock", async
   }
 });
 
-test("deploy removes a stale lock before publishing", async () => {
-  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-stale-lock-"));
+test("deploy never removes an old lock automatically", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-deploy-old-lock-"));
   try {
     const target = join(temp, "hex-config");
     const lock = join(target, ".nuka-deploy.lock");
     await mkdir(target, { recursive: true });
     await mkdir(lock);
-    const oldTime = new Date(Date.now() - 10_000);
+    const oldTime = new Date(Date.now() - 10 * 60 * 1000);
     await utimes(lock, oldTime, oldTime);
-    const result = await deploy({
-      configDir: target,
-      node: process.execPath,
-      runInstall: async () => {},
-      verifyDeps: async () => {},
-      lockStaleMs: 1_000,
-      lockTimeoutMs: 1_000,
-    });
-    assert.ok(existsSync(result.targetHelper));
-    assert.ok(existsSync(join(target, "hex.config.js")));
-    assert.equal(existsSync(lock), false);
+    await assert.rejects(
+      deploy({ configDir: target, node: process.execPath, runInstall: async () => {}, verifyDeps: async () => {}, lockTimeoutMs: 50 }),
+      /remove it manually only after confirming no deploy is running/,
+    );
+    assert.equal(existsSync(lock), true);
+    assert.equal(existsSync(join(target, "hex.config.js")), false);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
@@ -320,7 +315,7 @@ test("deploy releases its lock even when staged cleanup fails", async () => {
           await rm(path, options);
         },
       }),
-      /simulated cleanup failure/,
+      /simulated publish move failure/,
     );
     assert.equal(existsSync(lock), false);
     assert.equal(await readFile(oldHelper, "utf8"), "// old helper");
