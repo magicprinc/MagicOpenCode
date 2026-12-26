@@ -1238,6 +1238,7 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
             ["edit", "search-sessions", "🔍 Search Sessions", "mod+shift+f"],
             ["edit", "experimental-settings", "🧪 Experimental Settings", null],
             ["view", "browse-google", "🌐 Browse Google", null],
+            ["view", "browse-gemini", "✨ Browse Gemini", null],
             ["view", "browse-deepseek", "🐋 Browse DeepSeek", null],
             ["view", "browse-opencode", "🌐 Browse OpenCode", null],
             ["view", "command-palette", "⌨️ Command Palette", "mod+k"],
@@ -4129,15 +4130,17 @@ test("late activity respects waiting, error, idle and missing routes before thei
 // Browser, Knobs and new session commands
 // ---------------------------------------------------------------------------------------
 
-test("the browser contract receives the routed session id for Google, DeepSeek and OpenCode", async () => {
+test("the browser contract receives the routed session id for Google, Gemini, DeepSeek and OpenCode", async () => {
     const env = createEnvironment();
     const win = env.addWindow();
     env.clickMenubar("browse-google", win);
+    env.clickMenubar("browse-gemini", win);
     env.clickMenubar("browse-deepseek", win);
     env.clickMenubar("browse-opencode", win);
     await settle();
     assert.deepEqual(win.calls.browserContractOpen, [
         { sessionId: "ses_a", url: "https://google.com" },
+        { sessionId: "ses_a", url: "https://gemini.google.com/" },
         { sessionId: "ses_a", url: "https://chat.deepseek.com" },
         { sessionId: "ses_a", url: "https://app.opencode.ai/" },
     ]);
@@ -5122,6 +5125,7 @@ test("remaining plugin actions are registered in the command palette with unique
             ["search-messages", "Search Messages", "Session", "mod+alt+shift+m"],
             ["new-session-in-folder", "New Session in Folder", "Session", "mod+alt+shift+n"],
             ["browse-google", "Browse Google", "View", "mod+alt+shift+b"],
+            ["browse-gemini", "Browse Gemini", "View", "mod+alt+shift+g"],
             ["browse-deepseek", "Browse DeepSeek", "View", "mod+alt+shift+d"],
             ["browse-opencode", "Browse OpenCode", "View", "mod+alt+shift+h"],
             ["context-and-cost", "Context & Cost", "View", "mod+alt+shift+c"],
@@ -5136,12 +5140,14 @@ test("remaining plugin actions are registered in the command palette with unique
     const command = (id) => win.calls.registeredCommands.find((entry) => entry.id === id);
 
     command("browse-google").run();
+    command("browse-gemini").run();
     command("browse-deepseek").run();
     command("browse-opencode").run();
     command("new-session-in-folder").run();
     await settle();
     assert.deepEqual(win.calls.browserContractOpen, [
         { sessionId: "ses_a", url: "https://google.com" },
+        { sessionId: "ses_a", url: "https://gemini.google.com/" },
         { sessionId: "ses_a", url: "https://chat.deepseek.com" },
         { sessionId: "ses_a", url: "https://app.opencode.ai/" },
     ]);
@@ -6643,6 +6649,7 @@ test("composer commands menu has the required entries and dispatches existing pl
         { id: "search-messages", title: "🔍 Search Messages" },
         { id: "reveal-session-folder", title: "📂 Reveal Session Folder" },
         { id: "browse-google", title: "🌐 Browse Google" },
+        { id: "browse-gemini", title: "✨ Browse Gemini" },
         { id: "browse-deepseek", title: "🐋 Browse DeepSeek" },
         { kind: "separator" },
         { id: "go-back", title: "Back", keybind: "back" },
@@ -6665,6 +6672,11 @@ test("composer commands menu has the required entries and dispatches existing pl
     assert.deepEqual(win.calls.browserContractOpen.at(-1), {
         sessionId: "ses_a",
         url: "https://google.com",
+    });
+    await pick("browse-gemini");
+    assert.deepEqual(win.calls.browserContractOpen.at(-1), {
+        sessionId: "ses_a",
+        url: "https://gemini.google.com/",
     });
     await pick("browse-deepseek");
     assert.deepEqual(win.calls.browserContractOpen.at(-1), {

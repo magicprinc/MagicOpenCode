@@ -20,7 +20,7 @@
  *   contract "opencode-a-la-carte". Each window ignores old clicks and clicks in old epochs.
  * - The focused window runs the action after `task.defer`; unfocused windows do nothing.
  * - Actions call OpenCode services: Layout (Settings pages), Commands (built-in commands),
- *   Browser (Browse Google/DeepSeek URLs), Sessions/Server/Servers (sessions, project folders and
+ *   Browser (Browse Google/Gemini/DeepSeek URLs), Sessions/Server/Servers (sessions, project folders and
  *   local-machine checks), System (clipboard and file manager), Composer (prompt insertion),
  *   Dialog (utility approval and Mark Session picker), Process (hidden helpers for Windows
  *   external utilities), and @opencode/ui (the titlebar session-status badge).
@@ -110,6 +110,7 @@ const COMPOSER_MENU_ITEMS = Object.freeze([
     { id: "search-messages", title: "🔍 Search Messages" },
     { id: "reveal-session-folder", title: "📂 Reveal Session Folder" },
     { id: "browse-google", title: "🌐 Browse Google" },
+    { id: "browse-gemini", title: "✨ Browse Gemini" },
     { id: "browse-deepseek", title: "🐋 Browse DeepSeek" },
     { kind: "separator" },
     { id: "go-back", title: "Back", keybind: "back" },
@@ -354,6 +355,7 @@ process.stdout.write(JSON.stringify(search()) + "\n");
 // The native browser's contract only accepts http(s) URLs; open explicit, predictable pages.
 const BROWSE_URLS = Object.freeze({
     google: "https://google.com",
+    gemini: "https://gemini.google.com/",
     deepseek: "https://chat.deepseek.com",
     opencode: "https://app.opencode.ai/",
 });
@@ -2851,6 +2853,7 @@ module.exports = plugin.defineWindow((ctx) => {
             picked === "search-messages" ||
             picked === "reveal-session-folder" ||
             picked === "browse-google" ||
+            picked === "browse-gemini" ||
             picked === "browse-deepseek"
         ) {
             if (!targetStillRouted(target)) {
@@ -2876,6 +2879,9 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             case "browse-google":
                 openBrowser(BROWSE_URLS.google, "Browse Google");
+                break;
+            case "browse-gemini":
+                openBrowser(BROWSE_URLS.gemini, "Browse Gemini");
                 break;
             case "browse-deepseek":
                 openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek");
@@ -3649,12 +3655,22 @@ module.exports = plugin.defineWindow((ctx) => {
         run: () => openBrowser(BROWSE_URLS.google, "Browse Google"),
     });
     ctx.AddCommand({
+        id: "browse-gemini",
+        title: "Browse Gemini",
+        description: "Open gemini.google.com in the current session browser",
+        keywords: "browser gemini google ai chat web internet view",
+        group: "View",
+        order: 721,
+        bind: "mod+alt+shift+g",
+        run: () => openBrowser(BROWSE_URLS.gemini, "Browse Gemini"),
+    });
+    ctx.AddCommand({
         id: "browse-deepseek",
         title: "Browse DeepSeek",
         description: "Open chat.deepseek.com in the current session browser",
         keywords: "browser deepseek chat web internet view",
         group: "View",
-        order: 721,
+        order: 722,
         bind: "mod+alt+shift+d",
         run: () => openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek"),
     });
@@ -3664,7 +3680,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: "Open the OpenCode web app in the current session browser",
         keywords: "browser opencode web app internet view",
         group: "View",
-        order: 722,
+        order: 723,
         bind: "mod+alt+shift+h",
         run: () => openBrowser(BROWSE_URLS.opencode, "Browse OpenCode"),
     });
@@ -3850,6 +3866,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 break;
             case "browse-google":
                 openBrowser(BROWSE_URLS.google, "Browse Google");
+                break;
+            case "browse-gemini":
+                openBrowser(BROWSE_URLS.gemini, "Browse Gemini");
                 break;
             case "browse-deepseek":
                 openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek");
