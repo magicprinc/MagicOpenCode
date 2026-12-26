@@ -127,7 +127,7 @@ module.exports = plugin.defineApp((ctx) => {
     });
 
     // ---------------------------------------------------------------------------------
-    // View menu. Browse Google/Gemini/DeepSeek, Command Palette, Automations and Experimental
+    // View menu. Browse Google/Gemini/DeepSeek/ChatGPT, Command Palette, Automations and Experimental
     // Tuning Panel keep their positions. Open File and Review Changes expose session actions
     // that otherwise live only in the side panel's + menu, command palette or shortcuts. The
     // tuning-panel item has no `bind`: OpenCode's own View → Developer Tools already owns
@@ -150,6 +150,12 @@ module.exports = plugin.defineApp((ctx) => {
         id: "browse-deepseek",
         label: "🐋 Browse DeepSeek",
         run: () => fire("browse-deepseek"),
+    });
+    ctx.AddMenubarItem({
+        menu: "view",
+        id: "browse-chatgpt",
+        label: "💬 Browse ChatGPT",
+        run: () => fire("browse-chatgpt"),
     });
     ctx.AddMenubarItem({
         menu: "view",

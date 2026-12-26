@@ -402,6 +402,7 @@ function createEnvironment(options = {}) {
             slots: [],
             signals: [],
             runAsync: [],
+            realpath: [],
             spawned: [],
             sessionMenu: [],
             messageMenu: [],
@@ -435,6 +436,8 @@ function createEnvironment(options = {}) {
             locationResponse: Object.hasOwn(winOptions, "locationResponse")
                 ? copy(winOptions.locationResponse)
                 : copy(env.locationResponse),
+            realpathPath: winOptions.realpathPath ?? null,
+            realpathUnavailable: winOptions.realpathUnavailable ?? false,
             turns: copy(winOptions.turns ?? {}),
             timelineError: winOptions.timelineError ?? null,
             pluginOptions: winOptions.pluginOptions ?? env.pluginOptions,
@@ -722,6 +725,35 @@ function createEnvironment(options = {}) {
                 },
                 RunAsync(spec) {
                     calls.runAsync.push(copy(spec));
+                    if (
+                        spec.program === "node" &&
+                        Array.isArray(spec.args) &&
+                        typeof spec.args[2] === "string" &&
+                        spec.args[2].includes("realpathSync.native")
+                    ) {
+                        // Mimic Node's `-e script [--] arg`: without `--`, a leading "-" is
+                        // argv[1] and the folder shifts to argv[2].
+                        const tail = spec.args.slice(spec.args.indexOf("-e") + 2);
+                        const argv = tail[0] === "--" ? tail.slice(1) : tail;
+                        calls.realpath.push({ path: argv[0] });
+                        if (state.realpathUnavailable) return Promise.reject(new Error("spawn node ENOENT"));
+                        if (state.realpathPath) {
+                            return Promise.resolve({
+                                ok: true,
+                                code: 0,
+                                stdout: `${JSON.stringify({ ok: true, path: state.realpathPath })}\n`,
+                                stderr: "",
+                                timedOut: false,
+                            });
+                        }
+                        return Promise.resolve({
+                            ok: true,
+                            code: 1,
+                            stdout: `${JSON.stringify({ ok: false, error: "ENOENT" })}\n`,
+                            stderr: "",
+                            timedOut: false,
+                        });
+                    }
                     if (state.runError) return Promise.reject(state.runError);
                     return Promise.resolve(copy(state.runResult));
                 },
@@ -1240,6 +1272,7 @@ test("app half registers the Edit, View and Go menu layout without a duplicate K
             ["view", "browse-google", "🌐 Browse Google", null],
             ["view", "browse-gemini", "✨ Browse Gemini", null],
             ["view", "browse-deepseek", "🐋 Browse DeepSeek", null],
+            ["view", "browse-chatgpt", "💬 Browse ChatGPT", null],
             ["view", "browse-opencode", "🌐 Browse OpenCode", null],
             ["view", "command-palette", "⌨️ Command Palette", "mod+k"],
             ["view", "automations", "⏱️ Automations", null],
@@ -2037,7 +2070,11 @@ test("Search Messages filters loaded assistant turns by time, number, summary, a
     assert.equal(dialog.options.length, 1);
     assert.equal(dialog.options[0].props.key, "message-search-result-a1");
     assert.equal(uiKey(dialog.options[0], "message-search-result-summary").content, "Deploy the router");
-    assert.match(uiKey(dialog.options[0], "message-search-result-time").content, /22:43:05$/);
+    const resultTime = uiKey(dialog.options[0], "message-search-result-time");
+    assert.match(resultTime.content, /^\d{4}-\d{2}-\d{2} 22:43:05$/);
+    assert.equal(resultTime.props.size, 11);
+    assert.equal(resultTime.props.color, "text-weak");
+    assert.equal(resultTime.props.mono, true);
     dialog.options[0].props.onPress();
     assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: "ses_a", messageId: "a1" }]);
     assert.equal(win.state.openDialog, null);
@@ -2152,7 +2189,21 @@ test("Search Messages combines loaded turns with debounced SQLite full-text hist
     assert.equal(dialog.options[1].props.key, "message-search-history-ses_a-msg_history");
     assert.equal(uiKey(dialog.options[1], "message-search-history-title").content, "3D moving tree model");
     assert.equal(uiKey(dialog.options[1], "message-search-history-snippet").content, "…the moving tree.js model…");
-    assert.equal(uiKey(dialog.options[1], "message-search-history-time").content, "2026-12-20 12:34:56");
+    const historyTime = uiKey(dialog.options[1], "message-search-history-time");
+    assert.equal(historyTime.content, "2026-12-20 12:34:56");
+    assert.equal(historyTime.props.size, 11);
+    assert.equal(historyTime.props.color, "text-weak");
+    assert.equal(historyTime.props.mono, true);
+    const historyTitleRow = uiNodes(dialog.options[1], "row").find((node) =>
+        node.children?.some((child) => child?.props?.key === "message-search-history-time"),
+    );
+    assert.ok(historyTitleRow);
+    const historyTitleKeys = historyTitleRow.children.map((child) => child?.props?.key).filter(Boolean);
+    assert.ok(
+        historyTitleKeys.indexOf("message-search-history-time") <
+            historyTitleKeys.indexOf("message-search-history-title"),
+        "the timestamp precedes the title so it stays visible without horizontal scrolling",
+    );
     assert.equal(uiKey(dialog.options[1], "message-search-history-type").content, "assistant");
     assert.equal(uiKey(dialog.options[1], "message-search-history-id").content, "msg_history");
     assert.equal(
@@ -4130,18 +4181,20 @@ test("late activity respects waiting, error, idle and missing routes before thei
 // Browser, Knobs and new session commands
 // ---------------------------------------------------------------------------------------
 
-test("the browser contract receives the routed session id for Google, Gemini, DeepSeek and OpenCode", async () => {
+test("the browser contract receives the routed session id for Google, Gemini, DeepSeek, ChatGPT and OpenCode", async () => {
     const env = createEnvironment();
     const win = env.addWindow();
     env.clickMenubar("browse-google", win);
     env.clickMenubar("browse-gemini", win);
     env.clickMenubar("browse-deepseek", win);
+    env.clickMenubar("browse-chatgpt", win);
     env.clickMenubar("browse-opencode", win);
     await settle();
     assert.deepEqual(win.calls.browserContractOpen, [
         { sessionId: "ses_a", url: "https://google.com" },
         { sessionId: "ses_a", url: "https://gemini.google.com/" },
         { sessionId: "ses_a", url: "https://chat.deepseek.com" },
+        { sessionId: "ses_a", url: "https://chatgpt.com/" },
         { sessionId: "ses_a", url: "https://app.opencode.ai/" },
     ]);
     assert.deepEqual(win.calls.browserOpen, []);
@@ -4844,8 +4897,9 @@ test("remote or missing session folders produce errors and never launch or revea
     assert.equal(win.calls.runAsync.length, 0);
     assert.deepEqual(win.calls.revealed, []);
     assert.equal(win.calls.toasts.length, 3);
-    assert.match(win.calls.toasts[0].message, /does not share this computer/);
-    assert.match(win.calls.toasts[2].message, /not available/);
+    assert.ok(win.calls.toasts.every((toast) => toast.kind === "error"));
+    assert.equal(win.calls.toasts.filter((toast) => /does not share this computer/.test(toast.message)).length, 2);
+    assert.equal(win.calls.toasts.filter((toast) => /not available/.test(toast.message)).length, 1);
 });
 
 test("Go external utilities and copy/reveal resolve Home and draft folders locally and reject remote ones", async () => {
@@ -4955,14 +5009,16 @@ test("removing every utility removes all Go and session-row utility items", () =
     ]);
 });
 
-test("a remote active-server configuration cannot choose a local executable for Go or session-row utilities", async () => {
+test("a remote active-server configuration cannot choose a local executable for Go, session-row or composer utilities", async () => {
     const env = createEnvironment();
     const win = env.addWindow({ currentServer: "ssh" });
     env.clickMenubar("utility-0", win);
     env.clickSessionRow(win, "utility-0", "ses_other");
+    win.state.menuResult = "composer-utility-0";
+    uiKey(win.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
     await settle();
     assert.equal(win.calls.runAsync.length, 0);
-    assert.equal(win.calls.toasts.length, 2);
+    assert.equal(win.calls.toasts.length, 3);
     assert.ok(win.calls.toasts.every((toast) => toast.kind === "error" && /active OpenCode server/.test(toast.message)));
 });
 
@@ -5127,6 +5183,7 @@ test("remaining plugin actions are registered in the command palette with unique
             ["browse-google", "Browse Google", "View", "mod+alt+shift+b"],
             ["browse-gemini", "Browse Gemini", "View", "mod+alt+shift+g"],
             ["browse-deepseek", "Browse DeepSeek", "View", "mod+alt+shift+d"],
+            ["browse-chatgpt", "Browse ChatGPT", "View", "mod+alt+shift+t"],
             ["browse-opencode", "Browse OpenCode", "View", "mod+alt+shift+h"],
             ["context-and-cost", "Context & Cost", "View", "mod+alt+shift+c"],
             ["explain-experimental-options", "Explain Experimental Options", "View", "mod+alt+shift+e"],
@@ -5142,6 +5199,7 @@ test("remaining plugin actions are registered in the command palette with unique
     command("browse-google").run();
     command("browse-gemini").run();
     command("browse-deepseek").run();
+    command("browse-chatgpt").run();
     command("browse-opencode").run();
     command("new-session-in-folder").run();
     await settle();
@@ -5149,6 +5207,7 @@ test("remaining plugin actions are registered in the command palette with unique
         { sessionId: "ses_a", url: "https://google.com" },
         { sessionId: "ses_a", url: "https://gemini.google.com/" },
         { sessionId: "ses_a", url: "https://chat.deepseek.com" },
+        { sessionId: "ses_a", url: "https://chatgpt.com/" },
         { sessionId: "ses_a", url: "https://app.opencode.ai/" },
     ]);
     assert.deepEqual(win.calls.drafts, [{ serverKey: "local", directory: "C:\\projects\\demo" }]);
@@ -6267,18 +6326,94 @@ test("Help menu copies and reveals the OpenCode logs folder and reports missing 
     assert.ok(missing.calls.toasts.every((toast) => toast.kind === "error" && /log folder/.test(toast.message)));
 });
 
-test("Reveal Session Folder uses the clicked session's folder and the row menu omits Copy Session ID", () => {
+test("Reveal Session Folder uses the clicked session's folder and the row menu omits Copy Session ID", async () => {
     const env = createEnvironment();
     const win = env.addWindow();
     assert.equal(win.calls.sessionMenu.some((item) => item.id === "copy-session-id" || item.title === "Copy Session ID"), false);
     env.clickSessionRow(win, "reveal-session-folder", "ses_other");
+    await settle();
     assert.deepEqual(win.calls.revealed, ["D:\\projects\\O'Brien"]);
     assert.deepEqual(win.calls.copied, []);
     assert.deepEqual(win.calls.toasts, []);
 });
-// ---------------------------------------------------------------------------------------
-// Real PowerShell helper (Windows): folder and arguments stay data
-// ---------------------------------------------------------------------------------------
+
+test("Reveal Session Folder resolves the exact physical folder through junctions, subdirectories and worktrees", async () => {
+    // Windows junction alias: Node realpath returns an extended-length path that must be
+    // normalized before System.Reveal.
+    const alias = { ...SESSION_A, directory: "C:\\REPO\\github_af\\AtlaWire" };
+    const physical = "D:\\REPO\\github_af\\AtlaWire";
+    const env = createEnvironment({ sessions: [alias, SESSION_OTHER] });
+    const win = env.addWindow({ routed: alias, realpathPath: `\\\\?\\${physical}` });
+    env.clickSessionRow(win, "reveal-session-folder", alias.id);
+    await settle();
+    assert.deepEqual(win.calls.revealed, [physical]);
+    assert.deepEqual(win.calls.realpath, [{ path: alias.directory }]);
+
+    win.state.menuResult = "reveal-session-folder";
+    uiKey(win.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+    await settle();
+    assert.deepEqual(win.calls.revealed, [physical, physical]);
+    assert.deepEqual(win.calls.toasts, []);
+
+    // A session subdirectory stays the subdirectory; it is never collapsed to the checkout root.
+    const subdir = { ...SESSION_A, id: "ses_subdir", directory: "C:\\REPO\\DB.DATABASE\\sql" };
+    const subEnv = createEnvironment({
+        sessions: [subdir, SESSION_OTHER],
+        locationResponse: {
+            ok: true,
+            status: 200,
+            json: { directory: "C:\\repo\\src", project: { id: "prj_a", directory: "C:\\repo", canonical: "C:\\repo" } },
+        },
+    });
+    const subWin = subEnv.addWindow({ routed: subdir, realpathPath: "D:\\REPO\\DB.DATABASE\\sql" });
+    subEnv.clickSessionRow(subWin, "reveal-session-folder", subdir.id);
+    await settle();
+    assert.deepEqual(subWin.calls.revealed, ["D:\\REPO\\DB.DATABASE\\sql"]);
+
+    // A linked-worktree session reveals the worktree workspace, not the main checkout canonical.
+    const worktree = { ...SESSION_A, id: "ses_worktree", directory: "C:\\wt\\feature" };
+    const wtEnv = createEnvironment({
+        sessions: [worktree, SESSION_OTHER],
+        locationResponse: {
+            ok: true,
+            status: 200,
+            json: { directory: "C:\\wt\\feature", project: { id: "prj_a", directory: "C:\\wt\\feature", canonical: "C:\\main" } },
+        },
+    });
+    const wtWin = wtEnv.addWindow({ routed: worktree, realpathPath: "C:\\wt\\feature" });
+    wtEnv.clickSessionRow(wtWin, "reveal-session-folder", worktree.id);
+    await settle();
+    assert.deepEqual(wtWin.calls.revealed, ["C:\\wt\\feature"]);
+
+    // If the realpath helper cannot run or fails, keep the previously validated raw folder.
+    const unavailable = env.addWindow({ routed: alias, realpathUnavailable: true });
+    env.clickSessionRow(unavailable, "reveal-session-folder", alias.id);
+    await settle();
+    assert.deepEqual(unavailable.calls.revealed, [alias.directory]);
+    assert.deepEqual(unavailable.calls.toasts, []);
+});
+test("the embedded reveal realpath helper resolves the folder passed after the production arguments", () => {
+    const root = mkdtempSync(join(tmpdir(), "alc-reveal-"));
+    try {
+        const initSource = readFileSync(fileURLToPath(new URL("../gui/init.js", import.meta.url)), "utf8");
+        const match = /const REVEAL_REALPATH_SCRIPT = String\.raw`\r?\n([\s\S]*?)\r?\n`;/.exec(initSource);
+        assert.ok(match, "the embedded reveal helper script should be present");
+        const result = spawnSync(process.execPath, ["--no-warnings", "-e", match[1], "--", root], {
+            encoding: "utf8",
+            timeout: 15000,
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const payload = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
+        assert.equal(payload.ok, true);
+        assert.equal(
+            realpathSync.native(payload.path).toLowerCase(),
+            realpathSync.native(root).toLowerCase(),
+            "the helper must resolve the folder argument, not the `-`/`--` separator",
+        );
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
 
 test(
     "the real PowerShell launcher passes Unicode, quotes and metacharacters as exact argv and cwd",
@@ -6651,6 +6786,11 @@ test("composer commands menu has the required entries and dispatches existing pl
         { id: "browse-google", title: "🌐 Browse Google" },
         { id: "browse-gemini", title: "✨ Browse Gemini" },
         { id: "browse-deepseek", title: "🐋 Browse DeepSeek" },
+        { id: "browse-chatgpt", title: "💬 Browse ChatGPT" },
+        { id: "command-palette", title: "⌨️ Command Palette", keybind: "command.palette" },
+        { id: "find-session", title: "🔎 Find in Session", keybind: "session.search" },
+        { id: "composer-utility-0", title: "💡 IntelliJ IDEA" },
+        { id: "composer-utility-2", title: "🔀 Rebased" },
         { kind: "separator" },
         { id: "go-back", title: "Back", keybind: "back" },
         { id: "go-forward", title: "Forward", keybind: "forward" },
@@ -6683,6 +6823,27 @@ test("composer commands menu has the required entries and dispatches existing pl
         sessionId: "ses_a",
         url: "https://chat.deepseek.com",
     });
+    await pick("browse-chatgpt");
+    assert.deepEqual(win.calls.browserContractOpen.at(-1), {
+        sessionId: "ses_a",
+        url: "https://chatgpt.com/",
+    });
+
+    await pick("command-palette");
+    assert.equal(win.calls.commands.at(-1), "file.open");
+
+    await pick("find-session");
+    assert.equal(win.calls.commands.at(-1), "find");
+
+    await pick("composer-utility-0");
+    await settle();
+    assert.equal(win.calls.runAsync.at(-1).env.OPENCODE_A_LA_CARTE_PRESET, "idea");
+    assert.equal(win.calls.runAsync.at(-1).env.OPENCODE_A_LA_CARTE_DIR, "C:\\projects\\demo");
+
+    await pick("composer-utility-2");
+    await settle();
+    assert.equal(win.calls.runAsync.at(-1).env.OPENCODE_A_LA_CARTE_PRESET, "rebased");
+    assert.equal(win.calls.runAsync.at(-1).env.OPENCODE_A_LA_CARTE_DIR, "C:\\projects\\demo");
 
     for (const [pickId, commandId] of [
         ["go-back", "back"],
@@ -6734,6 +6895,157 @@ test("composer commands menu guards pending session-scoped picks but still runs 
     await settle();
     assert.equal(goWin.calls.commands.at(-1), "back");
     assert.equal(goWin.calls.toasts.length, 0);
+});
+
+test("composer utility entries preserve configured labels, order and exact definitions", async () => {
+    const env = createEnvironment({
+        pluginOptions: {
+            utilities: {
+                "First editor": { command: "idea", args: ["--first", "{folder}"] },
+                "Unrelated": { command: "C:\\Tools\\other.exe", args: ["{folder}"] },
+                "Second editor": { command: "idea", args: ["--second", "{folder}"] },
+                "🧠 IntelliJ IDEA": { command: "C:\\Tools\\idea-one.exe", args: ["--literal-idea", "{folder}"] },
+                "🔀 Rebased custom": { command: "C:\\Tools\\rebased-one.exe", args: ["--literal-rebased", "{folder}"] },
+                "Terminal wrapper": "rebased",
+            },
+        },
+    });
+    const openMenu = async (win, picked) => {
+        if (picked !== undefined) win.state.menuResult = picked;
+        uiKey(win.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+        await settle();
+    };
+
+    const preview = env.addWindow();
+    await openMenu(preview);
+    const utilityItems = preview.calls.menus.at(-1).items.filter(
+        (item) => typeof item.id === "string" && item.id.startsWith("composer-utility-"),
+    );
+    assert.deepEqual(utilityItems, [
+        { id: "composer-utility-0", title: "First editor" },
+        { id: "composer-utility-2", title: "Second editor" },
+        { id: "composer-utility-3", title: "🧠 IntelliJ IDEA" },
+        { id: "composer-utility-4", title: "🔀 Rebased custom" },
+        { id: "composer-utility-5", title: "Terminal wrapper" },
+    ]);
+    assert.deepEqual(
+        utilityItems.map((item) => item.title),
+        env.appItems
+            .filter((item) => item.menu === "go" && item.id.startsWith("utility-"))
+            .map((item) => item.label)
+            .filter((label) => label !== "Unrelated"),
+        "composer labels/emoji match the matching configured Main Menu entries",
+    );
+
+    // Selecting the second generic-labelled idea alias must preview and, once approved, launch
+    // that exact definition rather than the first same-preset entry.
+    const denied = env.addWindow({ confirmResult: false });
+    await openMenu(denied, "composer-utility-2");
+    assert.equal(denied.calls.dialogs.length, 1);
+    assert.match(denied.calls.dialogs[0].body, /Built-in alias "idea" \(IntelliJ IDEA\)/);
+    assert.match(denied.calls.dialogs[0].body, /--second/);
+    assert.equal(denied.calls.runAsync.length, 0);
+    assert.equal(denied.calls.toasts.at(-1).kind, "info");
+
+    let finishApproval;
+    const pendingApproval = new Promise((resolve) => {
+        finishApproval = resolve;
+    });
+    const allowed = env.addWindow({ dialogImpl: () => pendingApproval });
+    await openMenu(allowed, "composer-utility-2");
+    assert.equal(allowed.calls.dialogs.length, 1);
+    assert.match(allowed.calls.dialogs[0].body, /--second/);
+    assert.equal(allowed.calls.runAsync.length, 0, "no process may start while approval is pending");
+    finishApproval(true);
+    await settle();
+    assert.equal(allowed.calls.runAsync.length, 1);
+    assert.equal(allowed.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_DIR, "C:\\projects\\demo");
+    assert.equal(allowed.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_PRESET, "idea");
+    assert.equal(allowed.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_COMMAND, "");
+    assert.deepEqual(JSON.parse(allowed.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_ARGS), ["--second", "C:\\projects\\demo"]);
+
+    // Literal executable entries whose labels name IntelliJ IDEA or Rebased are included and
+    // launch by their exact configured command/arguments after approval.
+    const literalIdea = env.addWindow({ confirmResult: true });
+    await openMenu(literalIdea, "composer-utility-3");
+    assert.equal(literalIdea.calls.dialogs.length, 1);
+    assert.match(literalIdea.calls.dialogs[0].body, /Application: C:\\Tools\\idea-one\.exe/);
+    assert.match(literalIdea.calls.dialogs[0].body, /--literal-idea/);
+    assert.equal(literalIdea.calls.runAsync.length, 1);
+    assert.equal(literalIdea.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_PRESET, "");
+    assert.equal(literalIdea.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_COMMAND, "C:\\Tools\\idea-one.exe");
+    assert.deepEqual(JSON.parse(literalIdea.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_ARGS), [
+        "--literal-idea",
+        "C:\\projects\\demo",
+    ]);
+
+    const literalRebased = env.addWindow({ confirmResult: true });
+    await openMenu(literalRebased, "composer-utility-4");
+    assert.equal(literalRebased.calls.dialogs.length, 1);
+    assert.match(literalRebased.calls.dialogs[0].body, /Application: C:\\Tools\\rebased-one\.exe/);
+    assert.match(literalRebased.calls.dialogs[0].body, /--literal-rebased/);
+    assert.equal(literalRebased.calls.runAsync.length, 1);
+    assert.equal(literalRebased.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_PRESET, "");
+    assert.equal(literalRebased.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_COMMAND, "C:\\Tools\\rebased-one.exe");
+    assert.deepEqual(JSON.parse(literalRebased.calls.runAsync[0].env.OPENCODE_A_LA_CARTE_ARGS), [
+        "--literal-rebased",
+        "C:\\projects\\demo",
+    ]);
+});
+
+test("composer utility entries follow configured utilities, defaults and platform", async () => {
+    const titlesFor = async (env) => {
+        const win = env.addWindow();
+        uiKey(win.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+        await settle();
+        return win.calls.menus.at(-1).items.filter(
+            (item) => typeof item.id === "string" && item.id.startsWith("composer-utility-"),
+        );
+    };
+    assert.deepEqual(await titlesFor(createEnvironment()), [
+        { id: "composer-utility-0", title: "💡 IntelliJ IDEA" },
+        { id: "composer-utility-2", title: "🔀 Rebased" },
+    ], "omitted options keep the built-in defaults");
+    assert.deepEqual(await titlesFor(createEnvironment({ pluginOptions: { utilities: {} } })), []);
+    assert.deepEqual(await titlesFor(createEnvironment({ platform: "macos" })), []);
+
+    const emptyWindow = createEnvironment({ pluginOptions: { utilities: {} } }).addWindow();
+    uiKey(emptyWindow.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+    await settle();
+    assert.ok(emptyWindow.calls.menus.at(-1).items.some((item) => item.id === "command-palette"));
+});
+
+test("composer Command Palette and utility picks refuse a stale routed session", async () => {
+    for (const picked of ["command-palette", "find-session", "composer-utility-0"]) {
+        const env = createEnvironment();
+        const win = env.addWindow();
+        let resolveMenu;
+        const pendingMenu = new Promise((resolve) => {
+            resolveMenu = resolve;
+        });
+        win.state.menuImpl = () => pendingMenu;
+        uiKey(win.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+        win.emitRoutedChanged({ ...SESSION_A, serverId: "ssh", directory: "/remote/demo" });
+        resolveMenu(picked);
+        await settle();
+        assert.equal(win.calls.commands.length, 0, `${picked} must not run after a route change`);
+        assert.equal(win.calls.runAsync.length, 0, `${picked} must not launch after a route change`);
+        assert.equal(win.calls.toasts.length, 1);
+        assert.equal(win.calls.toasts[0].kind, "error");
+        assert.match(win.calls.toasts[0].message, /^Commands: the active session changed/);
+    }
+});
+
+test("composer Command Palette reports a missing file.open command", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ commandHandler: (id) => id !== "file.open" });
+    win.state.menuResult = "command-palette";
+    uiKey(win.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+    await settle();
+    assert.deepEqual(win.calls.commands, ["file.open"]);
+    assert.equal(win.calls.toasts.length, 1);
+    assert.equal(win.calls.toasts[0].kind, "error");
+    assert.match(win.calls.toasts[0].message, /^Command Palette: command "file\.open" is not available/);
 });
 
 test("composer Reveal Session Folder uses the verified routed session and keeps remote refusal", async () => {

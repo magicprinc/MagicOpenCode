@@ -20,7 +20,7 @@
  *   contract "opencode-a-la-carte". Each window ignores old clicks and clicks in old epochs.
  * - The focused window runs the action after `task.defer`; unfocused windows do nothing.
  * - Actions call OpenCode services: Layout (Settings pages), Commands (built-in commands),
- *   Browser (Browse Google/Gemini/DeepSeek URLs), Sessions/Server/Servers (sessions, project folders and
+ *   Browser (Browse Google/Gemini/DeepSeek/ChatGPT URLs), Sessions/Server/Servers (sessions, project folders and
  *   local-machine checks), System (clipboard and file manager), Composer (prompt insertion),
  *   Dialog (utility approval and Mark Session picker), Process (hidden helpers for Windows
  *   external utilities), and @opencode/ui (the titlebar session-status badge).
@@ -112,6 +112,9 @@ const COMPOSER_MENU_ITEMS = Object.freeze([
     { id: "browse-google", title: "🌐 Browse Google" },
     { id: "browse-gemini", title: "✨ Browse Gemini" },
     { id: "browse-deepseek", title: "🐋 Browse DeepSeek" },
+    { id: "browse-chatgpt", title: "💬 Browse ChatGPT" },
+    { id: "command-palette", title: "⌨️ Command Palette", keybind: "command.palette" },
+    { id: "find-session", title: "🔎 Find in Session", keybind: "session.search" },
     { kind: "separator" },
     { id: "go-back", title: "Back", keybind: "back" },
     { id: "go-forward", title: "Forward", keybind: "forward" },
@@ -357,8 +360,21 @@ const BROWSE_URLS = Object.freeze({
     google: "https://google.com",
     gemini: "https://gemini.google.com/",
     deepseek: "https://chat.deepseek.com",
+    chatgpt: "https://chatgpt.com/",
     opencode: "https://app.opencode.ai/",
 });
+// Resolve the exact local folder to its physical path with Node's native realpath (resolves
+// Windows junctions/reparse points and symlinks without collapsing a subdirectory to its root).
+const REVEAL_REALPATH_SCRIPT = String.raw`
+const fs = require("node:fs");
+try {
+    const resolved = fs.realpathSync.native(process.argv[1]);
+    process.stdout.write(JSON.stringify({ ok: true, path: resolved }) + "\n");
+} catch (error) {
+    process.stdout.write(JSON.stringify({ ok: false, error: String(error && error.message ? error.message : error) }) + "\n");
+}
+`;
+const REVEAL_REALPATH_TIMEOUT_SECONDS = 5;
 // Bounded retry schedule for failed top-bar location/VCS reads.
 const TOPBAR_RETRY_DELAYS_MS = Object.freeze([2_000, 5_000, 15_000]);
 // Soft pastel tints for the full-width message-footer band, one per assistant turn.
@@ -905,7 +921,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 }),
                                 ui.text(result.timestamp, {
                                     key: "message-search-result-time",
-                                    size: 12,
+                                    size: 11,
                                     color: "text-weak",
                                     mono: true,
                                     noWrap: true,
@@ -974,6 +990,21 @@ module.exports = plugin.defineWindow((ctx) => {
                         },
                         [
                             ui.row({ w: "full", gap: 8, align: "center" }, [
+                                ui.text(formatMessageTimestamp(item.time), {
+                                    key: "message-search-history-time",
+                                    size: 11,
+                                    color: "text-weak",
+                                    mono: true,
+                                    noWrap: true,
+                                }),
+                                favorite
+                                    ? ui.text("♥", {
+                                          key: "message-search-history-favorite",
+                                          size: 13,
+                                          color: "status-danger",
+                                          noWrap: true,
+                                      })
+                                    : null,
                                 ui.text(item.title, {
                                     key: "message-search-history-title",
                                     grow: 1,
@@ -984,21 +1015,6 @@ module.exports = plugin.defineWindow((ctx) => {
                                     color: "text-strong",
                                     noWrap: true,
                                     truncate: true,
-                                }),
-                                favorite
-                                    ? ui.text("♥", {
-                                          key: "message-search-history-favorite",
-                                          size: 13,
-                                          color: "status-danger",
-                                          noWrap: true,
-                                      })
-                                    : null,
-                                ui.text(formatMessageTimestamp(item.time), {
-                                    key: "message-search-history-time",
-                                    size: 11,
-                                    color: "text-weak",
-                                    mono: true,
-                                    noWrap: true,
                                 }),
                             ]),
                             ui.text(clampSearchText(item.snippet) || "(no text)", {
@@ -2469,10 +2485,62 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    function parseRealpathOutput(stdout) {
+        const lines = String(stdout || "")
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+        for (let index = lines.length - 1; index >= 0; index -= 1) {
+            try {
+                const value = JSON.parse(lines[index]);
+                if (value && typeof value === "object") return value;
+            } catch {
+                // Skip diagnostic lines before the helper's JSON payload.
+            }
+        }
+        return null;
+    }
+
+    // Resolve a validated local session folder to its exact physical path before System.Reveal.
+    // Desktop refuses paths containing a symlink or Windows reparse point/junction (for example
+    // C:\REPO -> D:\REPO), while the native Open in folder button resolves the physical folder
+    // first. The Node helper realpaths the exact directory (keeping subdirectories/worktrees
+    // intact); if it is unavailable or fails, keep the previously validated raw folder.
+    async function sessionRevealDirectory(session) {
+        const raw = checkedLocalSessionFolder(session);
+        let Process;
+        try {
+            Process = ctx.GetService("Process");
+        } catch {
+            return raw;
+        }
+        try {
+            const result = await Process.RunAsync({
+                program: "node",
+                args: ["--no-warnings", "-e", REVEAL_REALPATH_SCRIPT, "--", raw],
+                timeout: REVEAL_REALPATH_TIMEOUT_SECONDS,
+            });
+            if (!result?.ok) return raw;
+            const payload = parseRealpathOutput(result.stdout);
+            if (payload?.ok !== true || typeof payload.path !== "string" || !payload.path) return raw;
+            let resolved = payload.path;
+            if (App.Platform === "windows") {
+                if (/^\\\\\?\\UNC\\/i.test(resolved)) resolved = `\\\\${resolved.slice(8)}`;
+                else if (/^\\\\\?\\/i.test(resolved)) resolved = resolved.slice(4);
+            }
+            return checkedDirectory(resolved, "the session folder could not be resolved");
+        } catch {
+            return raw;
+        }
+    }
+
     // Reveal the clicked session's workspace folder in the system file manager.
     function revealSessionFolder(sessionId) {
         try {
-            System.Reveal(clickedSessionFolder(sessionId));
+            const session = findClickedSession(sessionId);
+            withDirectory("Reveal Session Folder", sessionRevealDirectory(session), (directory) => {
+                System.Reveal(directory);
+            });
         } catch (error) {
             Toast.Error(PRODUCT, `Reveal Session Folder: ${errorText(error)}`);
         }
@@ -2481,7 +2549,9 @@ module.exports = plugin.defineWindow((ctx) => {
     // Reveal the routed session's workspace folder without an id-only cross-server lookup.
     function revealRoutedSessionFolder(session) {
         try {
-            System.Reveal(checkedLocalSessionFolder(session));
+            withDirectory("Reveal Session Folder", sessionRevealDirectory(session), (directory) => {
+                System.Reveal(directory);
+            });
         } catch (error) {
             Toast.Error(PRODUCT, `Reveal Session Folder: ${errorText(error)}`);
         }
@@ -2624,6 +2694,23 @@ module.exports = plugin.defineWindow((ctx) => {
     // Composer navigation toolbar (Messages popover, first/last jumps, command menu)
     // ---------------------------------------------------------------------------------
     let messagesPopoverTarget = null;
+
+    // The composer menu carries IntelliJ IDEA and Rebased next to Command Palette, using the
+    // same configured definitions, labels/emoji and launcher as the Main Menu Go entries.
+    // Match aliases/presets or labels that explicitly name the applications; keep every match
+    // (including literal executable definitions) with its exact arguments and configured order.
+    function composerUtilityPreset(entry) {
+        if (!entry || typeof entry !== "object") return "";
+        if (entry.preset === "idea" || entry.preset === "rebased") return entry.preset;
+        const label = typeof entry.label === "string" ? entry.label : "";
+        if (/intellij\s*idea/i.test(label)) return "idea";
+        if (/rebased/i.test(label)) return "rebased";
+        return "";
+    }
+
+    const composerUtilityItems = utilities
+        .map((entry, index) => ({ id: `composer-utility-${index}`, entry }))
+        .filter((item) => composerUtilityPreset(item.entry));
 
     function normalizeComposerTarget(value) {
         if (!value || typeof value !== "object") return null;
@@ -2844,17 +2931,31 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function composerCommandMenuItems() {
-        return COMPOSER_MENU_ITEMS.map((item) => ({ ...item }));
+        const items = [];
+        for (const item of COMPOSER_MENU_ITEMS) {
+            if (item.kind === "separator") {
+                for (const utility of composerUtilityItems) {
+                    items.push({ id: utility.id, title: utility.entry.label });
+                }
+            }
+            items.push({ ...item });
+        }
+        return items;
     }
 
     function dispatchComposerMenuPick(picked, target) {
+        const utilityPick = composerUtilityItems.find((item) => item.id === picked);
         if (
             picked === "mark-session" ||
             picked === "search-messages" ||
             picked === "reveal-session-folder" ||
             picked === "browse-google" ||
             picked === "browse-gemini" ||
-            picked === "browse-deepseek"
+            picked === "browse-deepseek" ||
+            picked === "browse-chatgpt" ||
+            picked === "command-palette" ||
+            picked === "find-session" ||
+            utilityPick
         ) {
             if (!targetStillRouted(target)) {
                 Toast.Error(PRODUCT, "Commands: the active session changed");
@@ -2886,6 +2987,15 @@ module.exports = plugin.defineWindow((ctx) => {
             case "browse-deepseek":
                 openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek");
                 break;
+            case "browse-chatgpt":
+                openBrowser(BROWSE_URLS.chatgpt, "Browse ChatGPT");
+                break;
+            case "command-palette":
+                runCommand("file.open", "Command Palette");
+                break;
+            case "find-session":
+                runCommand("find", "Find in Session");
+                break;
             case "go-back":
                 runCommand("back", "Back");
                 break;
@@ -2899,6 +3009,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 runCommand("next-tab", "Next Session");
                 break;
             default:
+                if (utilityPick) openProjectUtility(utilityKey(utilityPick.entry));
                 break;
         }
     }
@@ -3675,12 +3786,22 @@ module.exports = plugin.defineWindow((ctx) => {
         run: () => openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek"),
     });
     ctx.AddCommand({
+        id: "browse-chatgpt",
+        title: "Browse ChatGPT",
+        description: "Open chatgpt.com in the current session browser",
+        keywords: "browser chatgpt openai chat ai web internet view",
+        group: "View",
+        order: 723,
+        bind: "mod+alt+shift+t",
+        run: () => openBrowser(BROWSE_URLS.chatgpt, "Browse ChatGPT"),
+    });
+    ctx.AddCommand({
         id: "browse-opencode",
         title: "Browse OpenCode",
         description: "Open the OpenCode web app in the current session browser",
         keywords: "browser opencode web app internet view",
         group: "View",
-        order: 723,
+        order: 724,
         bind: "mod+alt+shift+h",
         run: () => openBrowser(BROWSE_URLS.opencode, "Browse OpenCode"),
     });
@@ -3872,6 +3993,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 break;
             case "browse-deepseek":
                 openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek");
+                break;
+            case "browse-chatgpt":
+                openBrowser(BROWSE_URLS.chatgpt, "Browse ChatGPT");
                 break;
             case "browse-opencode":
                 openBrowser(BROWSE_URLS.opencode, "Browse OpenCode");
