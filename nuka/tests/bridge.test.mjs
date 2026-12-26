@@ -572,6 +572,7 @@ test("single-word inline cleanup removes sentence casing and trailing punctuatio
     ["да", "Да.", "да"],
     ["нет", "Нет…", "нет"],
     ["ошибка", "Ошибка,", "ошибка"],
+    ["Москва.", "Москва.", "москва"],
     ["kafka", "Kafka.", "Kafka"],
     ["смс", "SMS.", "SMS"],
     ["github", "GitHub.", "GitHub"],
@@ -589,6 +590,7 @@ test("single-word inline cleanup removes sentence casing and trailing punctuatio
   assert.equal(normalizeCleanupText("Я диктую.", "Я диктую."), "я диктую");
   assert.equal(normalizeCleanupText("С большой буквы.", "С большой буквы."), "с большой буквы");
   assert.equal(normalizeCleanupText("Это тесты.", "Это тесты"), "это тесты");
+  assert.equal(normalizeCleanupText("Я согласен.", "Я согласен."), "я согласен");
   // 2–3 word dictation behaves like an inline correction unless the model
   // returned an explicit question/exclamation.
   assert.equal(normalizeCleanupText("проверь смс", "Проверь SMS."), "проверь SMS");
@@ -630,8 +632,8 @@ test("one transport call per routed phrase, requested result, and local failure 
     assert.equal((await handle({ text: original, context: appContext }, fake({ unavailable: true }))).text, original);
   }
 
-  for (const bad of ["🚂.", "два 🚂🚂", "🚂 🚂", "train", "?", "©2026", "1", "🚂\u0301", "🚂\u200B", "🚂\n", "🚂🏽", "🏽", "🇷", "🚂\u200D🚂", "😀\u200D😀"]) assert.equal(isSingleEmoji(bad), false, JSON.stringify(bad));
-  for (const good of ["🚂", "❤️", "👍🏽", "👩‍💻", "🇷🇺", "1️⃣"]) assert.equal(isSingleEmoji(good), true, good);
+  for (const bad of ["🚂.", "два 🚂🚂", "🚂 🚂", "train", "?", "©2026", "1", "🚂\u0301", "🚂\u200B", "🚂\n", "🚂🏽", "🏽", "🇷", "🚂\u200D🚂", "😀\u200D😀", "👩‍🚂"]) assert.equal(isSingleEmoji(bad), false, JSON.stringify(bad));
+  for (const good of ["🚂", "❤️", "👍🏽", "👩‍💻", "🇷🇺", "1️⃣", "🐈‍⬛"]) assert.equal(isSingleEmoji(good), true, good);
   for (const result of ["🚂.", "два", ""]) assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fake({ text: result }))).text, COMMAND_INVALID_REPLY);
 
   const story = await handle({ text: "Ну-ка, смайл история Спасибо вам. Жму руку. Люблю.", context: appContext }, fake({ text: "🙏🤝💖" }));

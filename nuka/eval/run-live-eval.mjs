@@ -6,7 +6,17 @@
 // sent; never add private transcripts or clipboard text to the case file.
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { handle, isSingleEmoji, isEmojiStory, isSingleSymbol } from "../app/nuka/bridge.mjs";
+import {
+  handle,
+  isSingleEmoji,
+  isEmojiStory,
+  isSingleSymbol,
+  COMMAND_FAILED,
+  COMMAND_TIMEOUT,
+  COMMAND_UNAVAILABLE,
+  COMMAND_MODEL_FAILED,
+  COMMAND_INVALID_REPLY,
+} from "../app/nuka/bridge.mjs";
 import { createTransport, MODEL_TIMEOUT_MS } from "../app/nuka/opencode/opencode.mjs";
 import { resolveRoute } from "../app/nuka/routing/route.mjs";
 import { SYNTHETIC_CASES } from "./synthetic-cases.mjs";
@@ -25,7 +35,9 @@ export function evaluateOffline(cases = SYNTHETIC_CASES) {
   });
 }
 
-/** Check one live reply against its declared invariants. */
+const COMMAND_FAILURES = new Set([COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY]);
+
+/** Check one live reply's shape and content patterns against its declared invariants. */
 export function checkLiveReply(item, text) {
   if (typeof text !== "string" || !text.trim()) return "empty reply";
   if (item.mustDiffer && text.trim() === item.text.trim()) return "unchanged input (model passthrough)";
@@ -39,6 +51,21 @@ export function checkLiveReply(item, text) {
   }
   for (const pattern of item.mustNotMatch ?? []) {
     if (new RegExp(pattern, "mu").test(text)) return `unexpected match /${pattern}/`;
+  }
+  return "";
+}
+
+/**
+ * Validate a complete live case result. Bridge failure replies are rejected
+ * before pattern checks (a Russian error would satisfy Cyrillic content
+ * checks), and a case also needs at least one nonblank model generation.
+ */
+export function checkLiveResult(item, output, calls = []) {
+  if (COMMAND_FAILURES.has(output)) return `command failure reply: ${output}`;
+  const problem = checkLiveReply(item, output);
+  if (problem) return problem;
+  if (!calls.some(call => call?.result && typeof call.result.text === "string" && call.result.text.trim().length > 0)) {
+    return "no nonblank model generation";
   }
   return "";
 }
@@ -97,10 +124,7 @@ async function main() {
     } catch {
       output = "";
     }
-    let problem = checkLiveReply(item, output);
-    if (!problem && !calls.some(call => call.result && typeof call.result.text === "string" && call.result.text.trim().length > 0)) {
-      problem = "no nonblank model generation";
-    }
+    const problem = checkLiveResult(item, output, calls);
     if (problem) failed++;
     console.log(`${problem ? "FAIL" : "PASS"}  ${item.id} (${Date.now() - started} ms)${problem ? `: ${problem}` : ""}`);
     if (problem) console.log(`      reply: ${JSON.stringify(output.slice(0, 400))}`);

@@ -49,25 +49,28 @@ export const HELP_TEXT = [
 ].join("\n");
 
 const MAX_STDIN_BYTES = 65536;
-// Whole emoji sequences only: base glyph, presentation selector/modifier, ZWJ chains,
-// flags, or keycaps. A combining accent on an emoji is not accepted.
-const EMOJI_MODIFIER_BASE = String.raw`\p{Emoji_Modifier_Base}(?:\uFE0F|\p{Emoji_Modifier})?`;
-const EMOJI_BASE = String.raw`(?![\p{Emoji_Modifier}\p{Regional_Indicator}])(?:${EMOJI_MODIFIER_BASE}|(?:\p{Emoji_Presentation}|\p{Extended_Pictographic})\uFE0F?)`;
-const EMOJI_GLYPH = new RegExp(String.raw`^(?:[0-9#*]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|${EMOJI_BASE}(?:\u200D${EMOJI_BASE})*)$`, "u");
-const EMOJI_MODIFIER_BASE_ONLY = new RegExp(`^${EMOJI_MODIFIER_BASE}$`, "u");
+// Unicode's RGI_Emoji property describes the complete standard emoji sequences
+// (including flags, keycaps, modifiers and standard ZWJ sequences). It rejects
+// non-standard joins such as a woman followed by a train.
+const RGI_EMOJI = /^\p{RGI_Emoji}$/v;
+const EMOJI_MODIFIER_ONLY = /^\p{Emoji_Modifier}+$/u;
+const MAX_STORY_EMOJI = 8;
 
-/** Accept only one complete emoji glyph, not prose or a multi-code-point word. */
+// RGI_Emoji also contains standalone modifier code points such as U+1F3FD;
+// those are only valid as part of a complete emoji, never as a standalone glyph.
+function isRgiEmojiGlyph(value) {
+  return RGI_EMOJI.test(value) && !EMOJI_MODIFIER_ONLY.test(value);
+}
+
+/**
+ * Accept exactly one standard RGI emoji glyph, not prose, multiple emoji or
+ * a non-standard ZWJ join. Used by the single-emoji command.
+ */
 export function isSingleEmoji(value) {
-  if (typeof value !== "string" || !EMOJI_GLYPH.test(value)) return false;
-  // Arbitrary pictograph ZWJ pairs are not standard emoji. Accept joined sequences
-  // only when at least one component is a human emoji base (e.g. 👩‍💻, 👨‍👩‍👧).
-  if (!value.includes("\u200D")) return true;
-  return value.split("\u200D").some(part => EMOJI_MODIFIER_BASE_ONLY.test(part));
+  return typeof value === "string" && value.length > 0 && isRgiEmojiGlyph(value);
 }
 
 const SYMBOL_SEGMENTER = new Intl.Segmenter("und", { granularity: "grapheme" });
-const RGI_EMOJI = /^\p{RGI_Emoji}$/v;
-const MAX_STORY_EMOJI = 8;
 const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
 const SYMBOL_BASE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
@@ -95,12 +98,16 @@ export function isSingleSymbol(value) {
   return [...SYMBOL_SEGMENTER.segment(value)].length === 1;
 }
 
-/** Accept 1–8 concatenated RGI emoji graphemes, with no prose or separators. */
+/**
+ * Accept 1–8 concatenated RGI emoji graphemes, with no prose or separators.
+ * Segmenting into graphemes keeps the count and validation aligned with what
+ * the model returned instead of counting UTF-16 code units.
+ */
 export function isEmojiStory(value) {
   if (typeof value !== "string" || value.length === 0) return false;
   let count = 0;
   for (const { segment } of SYMBOL_SEGMENTER.segment(value)) {
-    if (!RGI_EMOJI.test(segment) || ++count > MAX_STORY_EMOJI) return false;
+    if (!isRgiEmojiGlyph(segment) || ++count > MAX_STORY_EMOJI) return false;
   }
   return count > 0;
 }

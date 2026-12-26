@@ -28,11 +28,11 @@ function lowercaseCyrillicStart(text) {
 }
 
 /**
- * Short inline dictation is usually a correction, not a standalone sentence.
- * For 1–3 words, remove trailing sentence punctuation and lowercase a Cyrillic
- * first letter. Keep a returned question/exclamation for 2–3 words and leave
- * longer dictation alone. Latin words keep their model casing so GitHub, Kafka
- * and SMS survive.
+ * Short inline dictation is treated as a correction, not a standalone sentence:
+ * for 1–3 words remove trailing sentence punctuation and lowercase a Cyrillic
+ * first letter (including proper names, matching the cleanup prompt). Preserve
+ * a returned question/exclamation for 2–3 words and leave longer dictation
+ * alone. Latin words keep their model casing so GitHub, Kafka and SMS survive.
  * @param {string} input
  * @param {string} output
  * @returns {string}

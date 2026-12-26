@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { SYNTHETIC_CASES } from "../eval/synthetic-cases.mjs";
-import { checkLiveReply, evaluateOffline } from "../eval/run-live-eval.mjs";
+import { checkLiveReply, checkLiveResult, evaluateOffline } from "../eval/run-live-eval.mjs";
+import { COMMAND_INVALID_REPLY } from "../app/nuka/bridge.mjs";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const nukaRoot = join(testDir, "..");
@@ -44,6 +45,10 @@ test("synthetic eval cases are unique, cover the main commands and contain no pe
   assert.equal(checkLiveReply(story, "🙏🤝💖"), "");
   assert.match(checkLiveReply(story, "Модель вернула некорректный ответ."), /RGI emoji sequence/);
   assert.match(checkLiveReply(story, "🙏 🤝"), /RGI emoji sequence/);
+  const joke = SYNTHETIC_CASES.find(item => item.id === "joke-late");
+  const modelCalls = [{ result: { text: "malformed model reply" } }];
+  assert.match(checkLiveResult(joke, COMMAND_INVALID_REPLY, modelCalls), /command failure reply/);
+  assert.equal(checkLiveResult(joke, "Шутка на русском", modelCalls), "");
 });
 
 test("run-live-eval --offline validates routing and model selection without model calls", () => {

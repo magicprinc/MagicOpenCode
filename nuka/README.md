@@ -160,7 +160,7 @@ app/
       prompts.mjs            Prompts and exact model/variant references
     opencode/
       opencode.mjs           Service discovery, one generation, optional websearch
-      deps.mjs               ESM exports from declared npm dependencies
+      deps.mjs               ESM exports from declared package dependencies
     inputs/
       argument.mjs           PowerShell clipboard reader and URL classification
       web.mjs                SSRF-safe fetch, DNS pinning, redirects, body limits
@@ -227,7 +227,7 @@ For DeepSeek, the local OpenCode config should expose all four reasoning variant
 
 ## Setup
 
-1. Make sure **pnpm** is installed (`pnpm --version`). No global npm libraries are required: the deploy script installs the pinned production dependencies in staging via `pnpm install --prod --frozen-lockfile --ignore-scripts`.
+1. Make sure **pnpm** is installed (`pnpm --version`). No global packages are required: the deploy script installs the pinned production dependencies in staging via `pnpm install --prod --frozen-lockfile --ignore-scripts`.
 
 2. Deploy the launcher and helper modules. From the repository root (`C:\opt\zi_infra\MagicOpenCode`), let the script copy the Hex QuickJS launcher (`hex/hex.config.js`), the `nuka/app/nuka/` helper tree, `nuka/package.json` and `nuka/pnpm-lock.yaml` into `%USERPROFILE%\.config\hex\`, install dependencies in a temporary staging directory, and publish only after verification:
 
@@ -289,7 +289,7 @@ Current verification: **103/103 tests passing**, Biome and ESLint clean, syntax 
 - Translation is Russian → English; `по-русски` handles the reverse direction and explanations.
 - Nuka does not run OpenCode agent sessions or shell/file tools. Text commands use stateless `generate.text`; `отвечай` and `анекдот` additionally use OpenCode's configured `/api/websearch` endpoint; URL fetching, clipboard reading and `INBOX.md` writing are local, audited code.
 - `отвечай` and `анекдот` depend on the search provider configured in OpenCode (Exa in the verified setup) and its quota; without search results they gracefully fall back to model knowledge or a wise thought. Web sources are never fetched directly by these two commands — they see only bounded snippets returned by the search provider.
-- Single-emoji validation accepts standard single-glyph sequences and human-based ZWJ sequences; some exotic non-human ZWJ combinations are intentionally rejected rather than guessed. `смайл история` separately accepts 1–8 concatenated RGI emoji graphemes (for example `🐈‍⬛`) and rejects prose, separators, non-RGI ZWJ sequences and out-of-range counts. Unicode validation accepts exactly one non-whitespace grapheme cluster with a visible base and rejects plain ASCII letters/digits plus invisible format, default-ignorable and combining-only characters (including U+200B and U+3164).
+- Single-emoji validation accepts one standard RGI emoji glyph (including flags, keycaps, modifiers and standard ZWJ sequences) and rejects prose, multiple emoji and non-RGI joins such as `👩‍🚂`. `смайл история` separately accepts 1–8 concatenated RGI emoji graphemes (for example `🐈‍⬛`) and rejects prose, separators, non-RGI ZWJ sequences and out-of-range counts. Unicode validation accepts exactly one non-whitespace grapheme cluster with a visible base and rejects plain ASCII letters/digits plus invisible format, default-ignorable and combining-only characters (including U+200B and U+3164).
 - For `анекдот`, a joke that cannot be grounded verbatim in the fetched search snippets is rejected with the standard command-failure message; the model is not asked to retry. The fallback wise thought is model-generated and its attribution is not independently verified.
 - Provider latency varies (typically ~0.5–2 s for thinking-disabled cleanup); `отвечай` and `анекдот` add a search round trip. OpenCode may internally retry a provider request during overload, which Nuka does not control.
 - Prompt quality audit and further prompt experiments are intentionally postponed until the core feature set is complete.
