@@ -71,6 +71,28 @@ test("Hex settings template is valid, contains the full replacement set and no s
   }
 });
 
+test("deploy CLI rejects a missing option value before any filesystem writes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nuka-deploy-args-"));
+  try {
+    const result = spawnSync(process.execPath, [deployScript, "--config-dir", "--dry-run"], { cwd: dir, encoding: "utf8" });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /needs a value/);
+    assert.equal(existsSync(join(dir, "--dry-run")), false);
+    assert.equal(existsSync(join(dir, "hex.config.js")), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("restore CLI rejects flag-like values and the removed settings-file override", () => {
+  const missing = spawnSync(process.execPath, [restoreScript, "--template", "--dry-run"], { encoding: "utf8" });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /needs a value/);
+  const removed = spawnSync(process.execPath, [restoreScript, "--settings-file", "x", "--dry-run"], { encoding: "utf8" });
+  assert.notEqual(removed.status, 0);
+  assert.match(removed.stderr, /Unknown argument/);
+});
+
 test("deploy-hex renderHexConfig rewrites NODE and HELPER constants and rejects a broken template", async () => {
   const source = await readFile(launcherPath, "utf8");
   const node = "D:\\tools\\node.exe";

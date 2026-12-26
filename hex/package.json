@@ -1,0 +1,12 @@
+{
+  "name": "hex-nuka-config",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Hex-side launcher, settings template and deployment scripts for Nuka",
+  "scripts": {
+    "test": "node --test tests/hex.test.mjs",
+    "lint": "biome lint hex.config.js scripts tests && eslint hex.config.js scripts tests",
+    "check": "node --check hex.config.js && node --check scripts/deploy-hex.mjs && node --check scripts/restore-hex-settings.mjs && biome lint hex.config.js scripts tests && eslint hex.config.js scripts tests"
+  }
+}

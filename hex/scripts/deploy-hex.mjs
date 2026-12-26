@@ -66,7 +66,11 @@ async function listFiles(directory, base = directory) {
   return files;
 }
 
-/** @param {string} argv */
+/**
+ * Parse CLI flags. Reject a flag-looking token as an option value so a missing
+ * path cannot silently disable --dry-run or send a deploy to an unintended path.
+ * @param {string[]} argv
+ */
 function parseArgs(argv) {
   const options = { configDir: defaultHexConfigDir(), node: DEFAULT_NODE, dryRun: false, help: false };
   for (let index = 0; index < argv.length; index++) {
@@ -75,7 +79,7 @@ function parseArgs(argv) {
     else if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--config-dir" || arg === "--node") {
       const value = argv[++index];
-      if (!value) throw new Error(`${arg} needs a value`);
+      if (!value || value.startsWith("--") || value === "-h") throw new Error(`${arg} needs a value`);
       if (arg === "--config-dir") options.configDir = resolve(value);
       else options.node = value;
     } else {

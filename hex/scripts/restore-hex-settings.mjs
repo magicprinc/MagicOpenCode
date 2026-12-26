@@ -84,7 +84,12 @@ export function validateTemplate(template) {
   return { ruleCount: mode.replacements.length, transformations: [...mode.transformations] };
 }
 
-/** @param {string} argv */
+/**
+ * Parse CLI flags and resolve the single live settings target. Reject
+ * flag-looking option values so a missing path cannot disable --dry-run.
+ * The backup and Hex settings apply always share the same computed target.
+ * @param {string[]} argv
+ */
 function parseArgs(argv) {
   const appData = process.env.APPDATA;
   const hexDir = appData ? join(appData, "hex") : join(homedir(), ".config", "hex");
@@ -100,11 +105,10 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
-    else if (arg === "--template" || arg === "--settings-file" || arg === "--hex-bin") {
+    else if (arg === "--template" || arg === "--hex-bin") {
       const value = argv[++index];
-      if (!value) throw new Error(`${arg} needs a value`);
+      if (!value || value.startsWith("--") || value === "-h") throw new Error(`${arg} needs a value`);
       if (arg === "--template") options.template = resolve(value);
-      else if (arg === "--settings-file") options.settingsFile = resolve(value);
       else options.hexBin = value;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
@@ -129,7 +133,11 @@ function runHex(command, args, input) {
   return result.stdout;
 }
 
-/** @param {string} settingsFile */
+/**
+ * Back up the exact settings file that Hex CLI will modify, before applying.
+ * Missing files are skipped; timestamp suffixes avoid overwriting an earlier backup.
+ * @param {string} settingsFile
+ */
 async function backupSettings(settingsFile) {
   if (!existsSync(settingsFile)) return null;
   const stamp = new Date().toISOString().replace(/[-:]/gu, "").replace(/\..*$/u, "").replace("T", "-");
@@ -139,7 +147,11 @@ async function backupSettings(settingsFile) {
   return backup;
 }
 
-/** @param {string} hexBin */
+/**
+ * Read the active default mode back through the same Hex CLI used for apply,
+ * so the restore verifies the live result rather than only the backup file.
+ * @param {string} hexBin
+ */
 function readLiveMode(hexBin) {
   const parsed = JSON.parse(runHex(hexBin, ["settings", "get", "dictation_processing.default_mode", "--json"]));
   const entry = parsed?.settings?.[0];
@@ -152,7 +164,7 @@ function readLiveMode(hexBin) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log("Usage: node hex/scripts/restore-hex-settings.mjs [--template <file>] [--settings-file <file>] [--hex-bin <hex.com>] [--dry-run]");
+    console.log("Usage: node hex/scripts/restore-hex-settings.mjs [--template <file>] [--hex-bin <hex.com>] [--dry-run]");
     return;
   }
   const template = JSON.parse(await readFile(options.template, "utf8"));

@@ -122,11 +122,13 @@ node hex/scripts/restore-hex-settings.mjs --dry-run   # validate template only
 node hex/scripts/restore-hex-settings.mjs             # backup + apply + verify
 ```
 
-Custom paths:
+Custom template or Hex CLI path:
 
 ```powershell
-node hex/scripts/restore-hex-settings.mjs --template path\to\settings.json --settings-file path\to\settings.json --hex-bin path\to\hex.com
+node hex/scripts/restore-hex-settings.mjs --template path\to\settings.json --hex-bin path\to\hex.com
 ```
+
+The backup always targets the live Hex settings file that `hex settings apply` modifies; there is no separate settings-file override.
 
 If you prefer the raw CLI, inspect the template first and keep a copy of `%APPDATA%\hex\settings.json` before running `hex settings apply hex/settings.template.json --json`.
 
@@ -146,9 +148,9 @@ If you prefer the raw CLI, inspect the template first and keep a copy of `%APPDA
 Run from `C:\opt\zi_infra\MagicOpenCode\hex`:
 
 ```powershell
-npm test
-npm run lint
-npm run check
+pnpm test
+pnpm lint
+pnpm check
 ```
 
 Or directly from the repository root:
