@@ -87,7 +87,9 @@ const fakeUi = {
     col: (props, children = []) => ({ type: "col", props: props ?? {}, children }),
     field: (props) => ({ type: "field", props: props ?? {} }),
     icon: (name, props = {}) => ({ type: "icon", name, props }),
+    iconButton: (props) => ({ type: "iconButton", props: props ?? {} }),
     listbox: (props, children = []) => ({ type: "listbox", props: props ?? {}, children }),
+    openInButton: (props) => ({ type: "openInButton", props: props ?? {} }),
     option: (props, children = []) => ({ type: "option", props: props ?? {}, children }),
     select: (props) => ({ type: "select", props: props ?? {} }),
     row: (props, children = []) => ({ type: "row", props: props ?? {}, children }),
@@ -111,6 +113,21 @@ function findUiNode(tree, predicate) {
 
 function uiKey(tree, key) {
     return findUiNode(tree, (node) => node.props?.key === key);
+}
+
+function uiNodes(tree, type) {
+    const found = [];
+    const walk = (node) => {
+        if (!node) return;
+        if (Array.isArray(node)) {
+            for (const child of node) walk(child);
+            return;
+        }
+        if (node.type === type) found.push(node);
+        if (Array.isArray(node.children)) walk(node.children);
+    };
+    walk(tree);
+    return found;
 }
 
 function folderLabel(tree) {
@@ -400,6 +417,9 @@ function createEnvironment(options = {}) {
             openedDialogs: [],
             closedDialogs: 0,
             owners: [],
+            popovers: [],
+            popoverOps: [],
+            events: [],
         };
         const state = {
             disposed: false,
@@ -441,6 +461,11 @@ function createEnvironment(options = {}) {
             runError: winOptions.runError ?? null,
             menuResult: Object.hasOwn(winOptions, "menuResult") ? winOptions.menuResult : null,
             menuError: winOptions.menuError ?? null,
+            menuImpl: winOptions.menuImpl ?? null,
+            copyError: winOptions.copyError ?? null,
+            scrollError: winOptions.scrollError ?? null,
+            openPopover: null,
+            openPopoverData: {},
             hostWindowCount: winOptions.hostWindowCount ?? env.hostWindowCount,
             currentServer: winOptions.currentServer ?? "local",
             confirmResult: winOptions.confirmResult ?? true,
@@ -475,6 +500,7 @@ function createEnvironment(options = {}) {
             },
             Commands: {
                 Run(id) {
+                    calls.events.push({ kind: "command", id });
                     calls.commands.push(id);
                     return state.commandHandler(id);
                 },
@@ -627,9 +653,12 @@ function createEnvironment(options = {}) {
             },
             System: {
                 CopyText(text) {
+                    calls.events.push({ kind: "copy", value: text });
+                    if (state.copyError) throw state.copyError;
                     calls.copied.push(text);
                 },
                 Reveal(path) {
+                    calls.events.push({ kind: "reveal", value: path });
                     calls.revealed.push(path);
                 },
                 Now: () => state.now,
@@ -661,7 +690,27 @@ function createEnvironment(options = {}) {
                 OpenAsync(spec) {
                     calls.menus.push(copy(spec));
                     if (state.menuError) return Promise.reject(state.menuError);
+                    if (state.menuImpl) return state.menuImpl(copy(spec));
                     return Promise.resolve(state.menuResult);
+                },
+            },
+            Popover: {
+                Open(spec) {
+                    calls.popoverOps.push({ op: "open", spec: copy(spec) });
+                    state.openPopover = spec.id;
+                    state.openPopoverData[spec.id] = copy(spec.data ?? null);
+                },
+                Toggle(spec) {
+                    calls.popoverOps.push({ op: "toggle", spec: copy(spec) });
+                    state.openPopover = state.openPopover === spec.id ? null : spec.id;
+                    if (state.openPopover === spec.id) state.openPopoverData[spec.id] = copy(spec.data ?? null);
+                },
+                Close() {
+                    calls.popoverOps.push({ op: "close" });
+                    state.openPopover = null;
+                },
+                IsOpen(id) {
+                    return state.openPopover === id;
                 },
             },
             Process: {
@@ -755,6 +804,7 @@ function createEnvironment(options = {}) {
                 },
                 ScrollToMessage(sessionId, messageId) {
                     calls.scrolledMessages.push({ sessionId, messageId });
+                    if (state.scrollError) throw state.scrollError;
                     return state.scrollResult;
                 },
                 Changed: timelineChanged,
@@ -802,6 +852,9 @@ function createEnvironment(options = {}) {
             },
             AddDialog(spec) {
                 calls.registeredDialogs.push(spec);
+            },
+            AddPopover(spec) {
+                calls.popovers.push(spec);
             },
             AddMenuItem(spec) {
                 if (spec.menu === "session.message") calls.messageMenu.push(spec);
@@ -890,6 +943,20 @@ function createEnvironment(options = {}) {
             },
             setCurrentServer(key) {
                 state.currentServer = key;
+            },
+            renderPopover(id, ...args) {
+                const spec = calls.popovers.find((entry) => entry.id === id);
+                assert.ok(spec, `popover ${id} should be registered`);
+                const hasOverride = args.length > 0;
+                const dataOverride = args[0];
+                return spec.render(
+                    {
+                        Handler(callback) {
+                            return callback;
+                        },
+                    },
+                    { data: copy(hasOverride ? dataOverride : state.openPopoverData[id] ?? null) },
+                );
             },
             renderSlot(id, props = {}) {
                 const slot =
@@ -1687,6 +1754,7 @@ test("permanent titlebar, message footer, and window top slots are registered; t
             { id: "session-status", at: "titlebar.end" },
             { id: "message-footer", at: "session.message.footer" },
             { id: "project-topbar", at: "window.top" },
+            { id: "composer-navigation", at: "composer.before" },
         ],
     );
     const badge = win.renderSlot("session-status");
@@ -2701,8 +2769,8 @@ test("window.top uses /api/location to show project folder, Git branch, worktree
     const folder = uiKey(topbar, "project-topbar-folder");
     assert.equal(folder.type, "row");
     assert.equal(folder.props.role, "button");
-    assert.equal(folder.props.label, "Copy project folder path: C:\\projects\\demo");
-    assert.equal(folder.props.help, "Copy project folder path: C:\\projects\\demo");
+    assert.equal(folder.props.label, "Copy project folder path and open File: C:\\projects\\demo");
+    assert.equal(folder.props.help, "Copy project folder path and open File: C:\\projects\\demo");
     assert.equal(folder.props.cursor, "pointer");
     assert.equal(folder.props.shrink, true);
     assert.equal(folder.props.minW, 0);
@@ -2720,6 +2788,15 @@ test("window.top uses /api/location to show project folder, Git branch, worktree
     assert.equal(folderText.props.maxW, undefined);
     folder.props.onPress();
     assert.deepEqual(win.calls.copied, ["C:\\projects\\demo"]);
+    assert.deepEqual(win.calls.commands, ["file.browse"], "clicking the project path also opens the standard File panel");
+    assert.deepEqual(
+        win.calls.events.slice(-2),
+        [
+            { kind: "copy", value: "C:\\projects\\demo" },
+            { kind: "command", id: "file.browse" },
+        ],
+        "copy runs before open File",
+    );
 
     const git = uiKey(topbar, "project-topbar-git");
     assert.ok(git);
@@ -2727,7 +2804,11 @@ test("window.top uses /api/location to show project folder, Git branch, worktree
     assert.equal(git.props.label, "Open Review");
     assert.equal(git.props.cursor, "pointer");
     git.props.onPress();
-    assert.deepEqual(win.calls.commands, ["review.open"], "clicking the Git indicator opens the built-in Review panel");
+    assert.deepEqual(
+        win.calls.commands,
+        ["file.browse", "review.open"],
+        "clicking the Git indicator opens the built-in Review panel",
+    );
     assert.deepEqual(uiKey(topbar, "project-topbar-branch-icon"), {
         type: "icon",
         name: "branch",
@@ -2762,6 +2843,7 @@ test("window.top uses /api/location to show project folder, Git branch, worktree
     const draftTopbar = win.renderSlot("window.top", { sessionId: undefined });
     assert.equal(folderLabel(draftTopbar), "C:\\projects\\demo");
     assert.equal(uiKey(draftTopbar, "project-topbar-worktree-text").content, "worktree: C:\\worktrees\\demo");
+    assert.equal(uiKey(draftTopbar, "project-topbar-folder").props.label, "Copy project folder path: C:\\projects\\demo");
 });
 
 test("window.top distinguishes checkout subdirectories, matching folders, non-Git folders, and detached Git worktrees", () => {
@@ -2847,11 +2929,12 @@ test("window.top preserves exact POSIX paths with trailing spaces for lookup, di
     const pending = env.addWindow({ locationResponse: null });
     const pendingBar = pending.renderSlot("window.top", { directory: worktreeDirectory });
     const folder = uiKey(pendingBar, "project-topbar-folder");
-    assert.equal(folder.props.label, `Copy active folder: ${worktreeDirectory}`);
-    assert.equal(folder.props.help, `Copy active folder: ${worktreeDirectory}`);
+    assert.equal(folder.props.label, `Copy active folder and open File: ${worktreeDirectory}`);
+    assert.equal(folder.props.help, `Copy active folder and open File: ${worktreeDirectory}`);
     assert.equal(folderLabel(pendingBar), worktreeDirectory);
     folder.props.onPress();
     assert.deepEqual(pending.calls.copied, [worktreeDirectory]);
+    assert.deepEqual(pending.calls.commands, ["file.browse"]);
 });
 
 test("window.top handles lookup errors, loading, empty folders, and refreshes branches from all servers", () => {
@@ -2863,10 +2946,11 @@ test("window.top handles lookup errors, loading, empty folders, and refreshes br
     const topbar = win.renderSlot("window.top");
     assert.equal(folderLabel(topbar), "C:\\worktrees\\demo");
     const errorFolder = uiKey(topbar, "project-topbar-folder");
-    assert.equal(errorFolder.props.label, "Copy active folder: C:\\worktrees\\demo");
-    assert.equal(errorFolder.props.help, "Copy active folder: C:\\worktrees\\demo");
+    assert.equal(errorFolder.props.label, "Copy active folder and open File: C:\\worktrees\\demo");
+    assert.equal(errorFolder.props.help, "Copy active folder and open File: C:\\worktrees\\demo");
     errorFolder.props.onPress();
     assert.deepEqual(win.calls.copied, ["C:\\worktrees\\demo"]);
+    assert.deepEqual(win.calls.commands, ["file.browse"]);
     const error = uiKey(topbar, "project-topbar-git-error");
     assert.ok(error);
     assert.ok(error.props.help.includes("vcs offline"));
@@ -2890,7 +2974,7 @@ test("window.top handles lookup errors, loading, empty folders, and refreshes br
     const loadingWindow = env.addWindow({ vcsResponse: null, locationResponse: null });
     const loading = loadingWindow.renderSlot("window.top");
     assert.equal(folderLabel(loading), "C:\\worktrees\\demo");
-    assert.equal(uiKey(loading, "project-topbar-folder").props.label, "Copy active folder: C:\\worktrees\\demo");
+    assert.equal(uiKey(loading, "project-topbar-folder").props.label, "Copy active folder and open File: C:\\worktrees\\demo");
     assert.equal(uiKey(loading, "project-topbar-git"), null);
     assert.equal(uiKey(loading, "project-topbar-git-error"), null);
     assert.equal(uiKey(loading, "project-topbar-no-git"), null);
@@ -6306,3 +6390,408 @@ test(
         }
     },
 );
+
+
+test("composer toolbar renders five controls only on eligible session routes", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const slot = win.calls.slots.find((entry) => entry.id === "composer-navigation");
+    assert.equal(slot.at, "composer.before");
+    assert.equal(slot.order, 0);
+
+    const empty = win.renderSlot("composer-navigation");
+    assert.equal(empty.type, "row");
+    assert.equal(empty.props.key, "composer-navigation");
+    assert.deepEqual(
+        empty.children.map((child) => [child.type, child.props.key]),
+        [
+            ["iconButton", "composer-messages-button"],
+            ["iconButton", "composer-first-message"],
+            ["iconButton", "composer-last-message"],
+            ["iconButton", "composer-commands-button"],
+            ["openInButton", "composer-open-in"],
+        ],
+    );
+    assert.equal(uiKey(empty, "composer-messages-button").props.icon, "bullet-list");
+    assert.equal(uiKey(empty, "composer-messages-button").props.label, "Messages");
+    assert.equal(uiKey(empty, "composer-first-message").props.icon, "arrow-up");
+    assert.equal(uiKey(empty, "composer-first-message").props.label, "First message");
+    assert.equal(uiKey(empty, "composer-last-message").props.icon, "arrow-down-to-line");
+    assert.equal(uiKey(empty, "composer-last-message").props.label, "Last message");
+    assert.equal(uiKey(empty, "composer-commands-button").props.icon, "outline-dots");
+    assert.equal(uiKey(empty, "composer-commands-button").props.label, "Commands");
+    assert.equal(uiKey(empty, "composer-commands-button").props.menuTrigger, true);
+    assert.deepEqual(uiKey(empty, "composer-open-in"), {
+        type: "openInButton",
+        props: { key: "composer-open-in", path: "" },
+    });
+    assert.equal(uiKey(empty, "composer-messages-button").props.disabled, true);
+    assert.equal(uiKey(empty, "composer-first-message").props.disabled, true);
+    assert.equal(uiKey(empty, "composer-last-message").props.disabled, true);
+    assert.equal(uiKey(empty, "composer-commands-button").props.disabled, undefined);
+
+    assert.equal(win.renderSlot("composer-navigation", { draft: true }), null);
+    assert.equal(win.renderSlot("composer-navigation", { sessionId: undefined }), null);
+    win.emitRoutedChanged(SESSION_OTHER);
+    assert.equal(win.renderSlot("composer-navigation"), null, "a mismatched routed session hides the toolbar");
+
+    win.emitRoutedChanged(SESSION_A);
+    win.setTurns([
+        { id: "u1", messageId: "msg-u1", role: "user", text: "Question", timestamp: 1000, steps: 1, completed: true },
+        { id: "a1", messageId: "msg-a1", role: "assistant", text: "Answer", timestamp: 2000, steps: 1, completed: true },
+    ]);
+    const filled = win.renderSlot("composer-navigation");
+    for (const key of ["composer-messages-button", "composer-first-message", "composer-last-message"]) {
+        assert.equal(uiKey(filled, key).props.disabled, false, `${key} is enabled with usable turns`);
+    }
+    assert.equal(uiKey(filled, "composer-open-in").props.path, "");
+});
+
+test("composer toolbar handles Timeline failures and keeps empty navigation disabled", () => {
+    const env = createEnvironment();
+    const win = env.addWindow({ timelineError: new Error("timeline unavailable") });
+    const toolbar = win.renderSlot("composer-navigation");
+    assert.ok(toolbar);
+    assert.equal(uiKey(toolbar, "composer-messages-button").props.disabled, true);
+    assert.equal(uiKey(toolbar, "composer-first-message").props.disabled, true);
+    assert.equal(uiKey(toolbar, "composer-last-message").props.disabled, true);
+    uiKey(toolbar, "composer-first-message").props.onPress();
+    uiKey(toolbar, "composer-last-message").props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, []);
+});
+
+test("composer first and last buttons use messageId only, skip unusable anchors, and report failures", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    win.setTurns([
+        { id: "turn-empty", messageId: "", role: "assistant", text: "No anchor", timestamp: 1000, steps: 1, completed: true },
+        { id: "turn-user", messageId: "msg-first", role: "user", text: "First", timestamp: 2000, steps: 1, completed: true },
+        { id: "turn-distinct", messageId: "msg-last", role: "assistant", text: "Last", timestamp: 3000, steps: 1, completed: true },
+        { id: "turn-tail", messageId: "", role: "assistant", text: "Tail without id", timestamp: 4000, steps: 1, completed: true },
+    ]);
+    const toolbar = win.renderSlot("composer-navigation");
+    uiKey(toolbar, "composer-first-message").props.onPress();
+    uiKey(toolbar, "composer-last-message").props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, [
+        { sessionId: "ses_a", messageId: "msg-first" },
+        { sessionId: "ses_a", messageId: "msg-last" },
+    ]);
+
+    win.state.scrollResult = false;
+    uiKey(toolbar, "composer-first-message").props.onPress();
+    assert.equal(win.calls.toasts.at(-1).kind, "error");
+    assert.match(win.calls.toasts.at(-1).message, /^First message: message is not available/);
+
+    const throwing = env.addWindow({ scrollError: new Error("scroll exploded") });
+    throwing.setTurns([
+        { id: "u1", messageId: "msg-u1", role: "user", text: "Question", timestamp: 1000, steps: 1, completed: true },
+    ]);
+    uiKey(throwing.renderSlot("composer-navigation"), "composer-first-message").props.onPress();
+    assert.equal(throwing.calls.toasts.at(-1).kind, "error");
+    assert.match(throwing.calls.toasts.at(-1).message, /^First message: scroll exploded/);
+});
+
+test("composer messages popover lists every turn, jumps by messageId, and closes", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    win.setTurns([
+        { id: "turn-0", messageId: "", role: "assistant", text: "No anchor", timestamp: 1000, steps: 1, completed: true },
+        { id: "turn-1", messageId: "msg-user", role: "user", text: "  Hello\nworld  ", timestamp: 2000, steps: 1, completed: true },
+        { id: "turn-2", messageId: "msg-assistant", role: "assistant", text: "Reply", timestamp: 3000, steps: 1, completed: true },
+    ]);
+    const toolbar = win.renderSlot("composer-navigation");
+    uiKey(toolbar, "composer-messages-button").props.onPress();
+    const toggle = win.calls.popoverOps.at(-1);
+    assert.equal(toggle.op, "toggle");
+    assert.equal(toggle.spec.id, "composer-messages");
+    assert.equal(toggle.spec.anchorKey, "composer-messages-button");
+    assert.equal(toggle.spec.triggerKey, "composer-messages-button");
+    assert.equal(toggle.spec.side, "top");
+    assert.equal(toggle.spec.align, "start");
+    assert.equal(toggle.spec.gap, 6);
+    assert.deepEqual(toggle.spec.data, { sessionId: "ses_a", serverId: "local" });
+
+    const popover = win.renderPopover("composer-messages");
+    assert.equal(popover.props.w, 420);
+    assert.equal(popover.props.maxW, 420);
+    assert.equal(popover.props.fill, "surface-1");
+    assert.equal(popover.props.radius, 6);
+    assert.equal(popover.props.shadow, "floating");
+    assert.equal(popover.props.pad, 6);
+    assert.equal(popover.props.p, undefined);
+    const list = uiKey(popover, "composer-messages-list");
+    assert.equal(list.type, "listbox");
+    assert.equal(list.props.maxH, 360);
+    assert.equal(list.props.scrollY, true);
+    assert.equal(list.props.label, "Messages");
+    const options = uiNodes(popover, "option");
+    assert.equal(options.length, 3, "all turns stay visible, including unusable and newest-first rows");
+    assert.equal(options[0].props.key, "composer-message-2");
+    assert.equal(options[1].props.key, "composer-message-1");
+    assert.equal(options[2].props.key, "composer-message-0");
+    assert.equal(uiKey(options[0], "composer-message-2-role").content, "#2");
+    assert.equal(uiKey(options[1], "composer-message-1-role").content, "You");
+    assert.equal(uiKey(options[1], "composer-message-1-summary").content, "Hello world");
+    assert.equal(options[2].props.disabled, true);
+    assert.equal(options[2].props.onPress, undefined);
+
+    options[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, [{ sessionId: "ses_a", messageId: "msg-assistant" }]);
+    assert.equal(win.calls.popoverOps.at(-1).op, "close");
+
+    // Distinct turn.id and messageId: the jump uses messageId.
+    win.setTurns([
+        { id: "turn-distinct", messageId: "msg-distinct", role: "assistant", text: "Distinct", timestamp: 4000, steps: 1, completed: true },
+    ]);
+    const again = win.renderSlot("composer-navigation");
+    uiKey(again, "composer-messages-button").props.onPress();
+    const distinctPopover = win.renderPopover("composer-messages");
+    uiNodes(distinctPopover, "option")[0].props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages.at(-1), { sessionId: "ses_a", messageId: "msg-distinct" });
+});
+
+test("composer messages popover preserves more than 100 turns and shows an empty state", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const turns = [];
+    for (let index = 0; index < 105; index += 1) {
+        turns.push({
+            id: `turn-${index}`,
+            messageId: `msg-${index}`,
+            role: index % 2 === 0 ? "user" : "assistant",
+            text: `Message ${index}`,
+            timestamp: 1000 + index,
+            steps: 1,
+            completed: true,
+        });
+    }
+    turns[10].messageId = "msg-duplicate";
+    turns[20].messageId = "msg-duplicate";
+    win.setTurns(turns);
+    uiKey(win.renderSlot("composer-navigation"), "composer-messages-button").props.onPress();
+    const popover = win.renderPopover("composer-messages");
+    const options = uiNodes(popover, "option");
+    assert.equal(options.length, 105, "turns sharing a messageId are not deduplicated");
+    assert.equal(options[0].props.key, "composer-message-104");
+    assert.ok(options.some((option) => option.props.key === "composer-message-10"));
+    assert.ok(options.some((option) => option.props.key === "composer-message-20"));
+
+    win.setTurns([]);
+    const empty = win.renderPopover("composer-messages");
+    assert.equal(empty.props.fill, "surface-1");
+    assert.equal(empty.props.shadow, "floating");
+    assert.equal(uiNodes(empty, "option").length, 0);
+    assert.equal(uiKey(empty, "composer-messages-empty").content, "No messages in this session.");
+});
+
+test("composer messages popover closes and refuses stale rows on route or server changes", () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    win.setTurns([
+        { id: "u1", messageId: "msg-u1", role: "user", text: "Question", timestamp: 1000, steps: 1, completed: true },
+    ]);
+    uiKey(win.renderSlot("composer-navigation"), "composer-messages-button").props.onPress();
+    const staleOption = uiNodes(win.renderPopover("composer-messages"), "option")[0];
+    assert.ok(staleOption);
+
+    win.emitRoutedChanged({ ...SESSION_A, serverId: "other" });
+    assert.equal(win.calls.popoverOps.at(-1).op, "close");
+    assert.equal(win.state.openPopover, null);
+
+    const readsBeforeStaleRender = win.calls.timelineTurns.length;
+    const staleTree = win.renderPopover("composer-messages", { sessionId: "ses_a", serverId: "local" });
+    assert.equal(win.calls.timelineTurns.length, readsBeforeStaleRender, "a stale popover reads no transcript");
+    assert.equal(staleTree.props.fill, "surface-1");
+    assert.equal(staleTree.props.shadow, "floating");
+    assert.equal(uiNodes(staleTree, "option").length, 0);
+    assert.equal(uiKey(staleTree, "composer-messages-unavailable").content, "This session is no longer active.");
+
+    staleOption.props.onPress();
+    assert.deepEqual(win.calls.scrolledMessages, []);
+    assert.match(win.calls.toasts.at(-1).message, /^Messages: the active session changed/);
+
+    const routeWin = env.addWindow();
+    routeWin.setTurns([
+        { id: "u1", messageId: "msg-u1", role: "user", text: "Question", timestamp: 1000, steps: 1, completed: true },
+    ]);
+    uiKey(routeWin.renderSlot("composer-navigation"), "composer-messages-button").props.onPress();
+    routeWin.setRoute({ kind: "draft", server: "local", directory: "C:\\worktrees\\demo", settingsPage: null });
+    assert.equal(routeWin.calls.popoverOps.at(-1).op, "close");
+    assert.equal(routeWin.state.openPopover, null);
+});
+
+test("composer commands menu has the required entries and dispatches existing plugin actions", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    const pick = async (id) => {
+        win.state.menuResult = id;
+        const toolbar = win.renderSlot("composer-navigation");
+        uiKey(toolbar, "composer-commands-button").props.onPress();
+        await settle();
+    };
+
+    uiKey(win.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+    await settle();
+    assert.equal(win.calls.menus.length, 1);
+    const spec = win.calls.menus[0];
+    assert.equal(spec.label, "Composer commands");
+    assert.equal(spec.anchorKey, "composer-commands-button");
+    assert.equal(spec.side, "top");
+    assert.equal(spec.align, "start");
+    assert.deepEqual(spec.items, [
+        { id: "mark-session", title: "🔖 Mark Session" },
+        { id: "search-messages", title: "🔍 Search Messages" },
+        { id: "reveal-session-folder", title: "📂 Reveal Session Folder" },
+        { id: "browse-google", title: "🌐 Browse Google" },
+        { id: "browse-deepseek", title: "🐋 Browse DeepSeek" },
+        { kind: "separator" },
+        { id: "go-back", title: "Back", keybind: "back" },
+        { id: "go-forward", title: "Forward", keybind: "forward" },
+        { id: "go-previous-session", title: "Previous Session", keybind: "previous-tab" },
+        { id: "go-next-session", title: "Next Session", keybind: "next-tab" },
+    ]);
+
+    await pick("mark-session");
+    assert.equal(win.state.openDialog, "mark-session");
+    win.cancelMarkDialog();
+
+    await pick("search-messages");
+    assert.equal(win.state.openDialog, "message-search");
+
+    await pick("reveal-session-folder");
+    assert.deepEqual(win.calls.revealed, ["C:\\worktrees\\demo"]);
+
+    await pick("browse-google");
+    assert.deepEqual(win.calls.browserContractOpen.at(-1), {
+        sessionId: "ses_a",
+        url: "https://google.com",
+    });
+    await pick("browse-deepseek");
+    assert.deepEqual(win.calls.browserContractOpen.at(-1), {
+        sessionId: "ses_a",
+        url: "https://chat.deepseek.com",
+    });
+
+    for (const [pickId, commandId] of [
+        ["go-back", "back"],
+        ["go-forward", "forward"],
+        ["go-previous-session", "previous-tab"],
+        ["go-next-session", "next-tab"],
+    ]) {
+        await pick(pickId);
+        assert.equal(win.calls.commands.at(-1), commandId);
+    }
+
+    win.state.menuError = new Error("menu exploded");
+    const toolbar = win.renderSlot("composer-navigation");
+    uiKey(toolbar, "composer-commands-button").props.onPress();
+    await settle();
+    assert.equal(win.calls.toasts.at(-1).kind, "error");
+    assert.match(win.calls.toasts.at(-1).message, /^Commands: menu exploded/);
+});
+
+test("composer commands menu guards pending session-scoped picks but still runs Go commands", async () => {
+    const env = createEnvironment();
+    const win = env.addWindow();
+    let resolveMenu;
+    const pendingMenu = new Promise((resolve) => {
+        resolveMenu = resolve;
+    });
+    win.state.menuImpl = () => pendingMenu;
+    const toolbar = win.renderSlot("composer-navigation");
+    uiKey(toolbar, "composer-commands-button").props.onPress();
+    assert.equal(win.calls.menus.length, 1);
+
+    win.emitRoutedChanged({ ...SESSION_A, serverId: "ssh", directory: "/remote/demo" });
+    resolveMenu("mark-session");
+    await settle();
+    assert.equal(win.calls.openedDialogs.length, 0, "a stale mark-session pick opens no dialog");
+    assert.equal(win.calls.toasts.length, 1, "only one error toast is shown");
+    assert.equal(win.calls.toasts[0].kind, "error");
+    assert.match(win.calls.toasts[0].message, /^Commands: the active session changed/);
+
+    const goWin = env.addWindow();
+    let resolveGo;
+    const pendingGo = new Promise((resolve) => {
+        resolveGo = resolve;
+    });
+    goWin.state.menuImpl = () => pendingGo;
+    uiKey(goWin.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+    goWin.emitRoutedChanged({ ...SESSION_A, serverId: "ssh", directory: "/remote/demo" });
+    resolveGo("go-back");
+    await settle();
+    assert.equal(goWin.calls.commands.at(-1), "back");
+    assert.equal(goWin.calls.toasts.length, 0);
+});
+
+test("composer Reveal Session Folder uses the verified routed session and keeps remote refusal", async () => {
+    const remoteDuplicate = { ...SESSION_A, serverId: "ssh", directory: "/remote/demo" };
+    const env = createEnvironment({ sessions: [SESSION_A, remoteDuplicate] });
+    const win = env.addWindow({ sessions: [SESSION_A, remoteDuplicate], routed: SESSION_A });
+    win.state.menuResult = "reveal-session-folder";
+    uiKey(win.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+    await settle();
+    assert.deepEqual(win.calls.revealed, ["C:\\worktrees\\demo"]);
+    assert.equal(win.calls.toasts.length, 0, "same-id duplicate on another server does not block the routed local session");
+
+    const remoteWin = env.addWindow({ sessions: [SESSION_A, remoteDuplicate], routed: remoteDuplicate });
+    remoteWin.state.menuResult = "reveal-session-folder";
+    uiKey(remoteWin.renderSlot("composer-navigation"), "composer-commands-button").props.onPress();
+    await settle();
+    assert.deepEqual(remoteWin.calls.revealed, []);
+    assert.match(remoteWin.calls.toasts.at(-1).message, /^Reveal Session Folder: the session is on a server/);
+});
+
+test("window.top path copies before Open File, survives clipboard failure, and supports remote/draft paths", () => {
+    const env = createEnvironment();
+    const failing = env.addWindow({ copyError: new Error("clipboard locked") });
+    const failingTopbar = failing.renderSlot("window.top");
+    uiKey(failingTopbar, "project-topbar-folder").props.onPress();
+    assert.deepEqual(failing.calls.copied, []);
+    assert.deepEqual(failing.calls.commands, ["file.browse"]);
+    assert.deepEqual(failing.calls.events.slice(-2), [
+        { kind: "copy", value: "C:\\projects\\demo" },
+        { kind: "command", id: "file.browse" },
+    ]);
+    assert.equal(failing.calls.toasts.at(-1).kind, "error");
+    assert.match(failing.calls.toasts.at(-1).message, /^Copy project folder path: clipboard locked/);
+
+    const remoteDirectory = "/Repo/WorkTree ";
+    const remoteSession = { id: "ses_a", serverId: "ssh", directory: remoteDirectory, projectId: "prj_a" };
+    const remoteEnv = createEnvironment({
+        sessions: [remoteSession],
+        locationResponse: {
+            ok: true,
+            status: 200,
+            json: {
+                directory: remoteDirectory,
+                project: { id: "prj_a", directory: remoteDirectory, canonical: remoteDirectory },
+            },
+        },
+    });
+    const remoteWin = remoteEnv.addWindow({
+        route: { ...ROUTE_A, server: "ssh" },
+        routed: remoteSession,
+        sessions: [remoteSession],
+        currentServer: "ssh",
+    });
+    const remoteBar = remoteWin.renderSlot("window.top", {
+        server: "ssh",
+        directory: remoteDirectory,
+        sessionId: "ses_a",
+    });
+    const remoteFolder = uiKey(remoteBar, "project-topbar-folder");
+    assert.equal(remoteFolder.props.label, `Copy project folder path and open File: ${remoteDirectory}`);
+    remoteFolder.props.onPress();
+    assert.deepEqual(remoteWin.calls.copied, [remoteDirectory]);
+    assert.deepEqual(remoteWin.calls.commands, ["file.browse"]);
+
+    const draft = env.addWindow();
+    const draftBar = draft.renderSlot("window.top", { sessionId: undefined });
+    const draftFolder = uiKey(draftBar, "project-topbar-folder");
+    assert.equal(draftFolder.props.label, "Copy project folder path: C:\\projects\\demo");
+    draftFolder.props.onPress();
+    assert.deepEqual(draft.calls.copied, ["C:\\projects\\demo"]);
+    assert.deepEqual(draft.calls.commands, []);
+    assert.deepEqual(draft.calls.events.at(-1), { kind: "copy", value: "C:\\projects\\demo" });
+});

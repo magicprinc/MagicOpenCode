@@ -87,6 +87,36 @@ const MARK_DIALOG_LIST_HEIGHT = 640;
 const MESSAGE_SEARCH_DIALOG_ID = "message-search";
 const MESSAGE_SEARCH_LIST_HEIGHT = 450;
 const MESSAGE_SEARCH_ROW_MIN_WIDTH = 1680;
+const COMPOSER_MESSAGES_POPOVER_ID = "composer-messages";
+const COMPOSER_MESSAGES_BUTTON_KEY = "composer-messages-button";
+const COMPOSER_COMMANDS_BUTTON_KEY = "composer-commands-button";
+const COMPOSER_POPOVER_WIDTH = 420;
+const COMPOSER_MESSAGES_LIST_HEIGHT = 360;
+// Desktop's generic popover renderer positions plugin content without painting a card; this
+// opaque surface matches the built-in browser menu so transcript text cannot show through.
+const COMPOSER_MESSAGES_SURFACE = Object.freeze({
+    key: "composer-messages-popover",
+    w: COMPOSER_POPOVER_WIDTH,
+    maxW: COMPOSER_POPOVER_WIDTH,
+    minW: 0,
+    pad: 6,
+    gap: 4,
+    radius: 6,
+    fill: "surface-1",
+    shadow: "floating",
+});
+const COMPOSER_MENU_ITEMS = Object.freeze([
+    { id: "mark-session", title: "🔖 Mark Session" },
+    { id: "search-messages", title: "🔍 Search Messages" },
+    { id: "reveal-session-folder", title: "📂 Reveal Session Folder" },
+    { id: "browse-google", title: "🌐 Browse Google" },
+    { id: "browse-deepseek", title: "🐋 Browse DeepSeek" },
+    { kind: "separator" },
+    { id: "go-back", title: "Back", keybind: "back" },
+    { id: "go-forward", title: "Forward", keybind: "forward" },
+    { id: "go-previous-session", title: "Previous Session", keybind: "previous-tab" },
+    { id: "go-next-session", title: "Next Session", keybind: "next-tab" },
+]);
 const MESSAGE_SEARCH_SCOPE_OPTIONS = [
     { value: "all", label: "All sessions" },
     { value: "project", label: "This project" },
@@ -390,6 +420,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Composer = ctx.GetService("Composer");
     const Timeline = ctx.GetService("Timeline");
     const Menu = ctx.GetService("Menu");
+    const Popover = ctx.GetService("Popover");
     const searchEditor = ctx.CreateEditor("");
     let messageSearchTarget = null;
     let messageSearchFilters = { scope: "all", role: "all" };
@@ -1309,12 +1340,13 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function copyTopbarFolder(directory, label) {
+    function copyAndOpenTopbarFolder(directory, copyLabel, openFile) {
         try {
             System.CopyText(directory);
         } catch (error) {
-            Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
+            Toast.Error(PRODUCT, `${copyLabel}: ${errorText(error)}`);
         }
+        if (openFile) runSessionCommand("file.browse", "Open File");
     }
 
     function openTopbarReview() {
@@ -1441,6 +1473,9 @@ module.exports = plugin.defineWindow((ctx) => {
         const hasCanonical = Boolean(canonical);
         const folderPath = hasCanonical ? canonical : directory;
         const copyActionLabel = hasCanonical ? "Copy project folder path" : "Copy active folder";
+        const canOpenFile =
+            Boolean(props && typeof props.sessionId === "string" && props.sessionId) && hasActiveSessionRoute();
+        const folderActionLabel = canOpenFile ? `${copyActionLabel} and open File` : copyActionLabel;
         // Desktop returns server-normalized checkout roots; compare them verbatim so a remote
         // POSIX checkout is not folded by the client OS.
         const isWorktree = Boolean(projectDirectory && canonical && projectDirectory !== canonical);
@@ -1537,7 +1572,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.row({
                 key: "project-topbar-folder",
                 role: "button",
-                label: `${copyActionLabel}: ${folderPath}`,
+                label: `${folderActionLabel}: ${folderPath}`,
                 gap: 4,
                 align: "center",
                 px: 6,
@@ -1549,8 +1584,8 @@ module.exports = plugin.defineWindow((ctx) => {
                 focusable: true,
                 hover: "surface-hover",
                 press: "surface-press",
-                help: `${copyActionLabel}: ${folderPath}`,
-                onPress: () => copyTopbarFolder(folderPath, copyActionLabel),
+                help: `${folderActionLabel}: ${folderPath}`,
+                onPress: () => copyAndOpenTopbarFolder(folderPath, copyActionLabel, canOpenFile),
             }, [
                 ui.icon("folder", { key: "project-topbar-folder-icon", size: 14, color: "icon-weak" }),
                 ui.text(folderPath, {
@@ -1943,11 +1978,16 @@ module.exports = plugin.defineWindow((ctx) => {
         return matches[0];
     }
 
-    // The folder of a clicked session row (its workspace folder, not the project's canonical root).
-    function clickedSessionFolder(sessionId) {
-        const session = findClickedSession(sessionId);
+    // Validate the workspace folder of an already identified session. Row actions resolve the
+    // session by id first; routed composer actions pass the verified routed session directly.
+    function checkedLocalSessionFolder(session) {
         if (!isLocalServer(session.serverId)) throw new Error("the session is on a server that does not share this computer's folders");
         return checkedDirectory(session.directory, "this session has no workspace folder");
+    }
+
+    // The folder of a clicked session row (its workspace folder, not the project's canonical root).
+    function clickedSessionFolder(sessionId) {
+        return checkedLocalSessionFolder(findClickedSession(sessionId));
     }
 
     // Resolve the current project's folder for Go-menu actions. A session belongs to a project by
@@ -2436,6 +2476,15 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    // Reveal the routed session's workspace folder without an id-only cross-server lookup.
+    function revealRoutedSessionFolder(session) {
+        try {
+            System.Reveal(checkedLocalSessionFolder(session));
+        } catch (error) {
+            Toast.Error(PRODUCT, `Reveal Session Folder: ${errorText(error)}`);
+        }
+    }
+
     // Help-menu log actions. App.LogsDir() returns OpenCode's current logs folder or null.
     function logsDirectory() {
         const directory = App.LogsDir();
@@ -2567,6 +2616,378 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
         runCommand(id, label);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Composer navigation toolbar (Messages popover, first/last jumps, command menu)
+    // ---------------------------------------------------------------------------------
+    let messagesPopoverTarget = null;
+
+    function normalizeComposerTarget(value) {
+        if (!value || typeof value !== "object") return null;
+        const sessionId = typeof value.sessionId === "string" ? value.sessionId : "";
+        const serverId = typeof value.serverId === "string" ? normalizedServerKey(value.serverId) : "";
+        if (!sessionId || !serverId) return null;
+        return { sessionId, serverId };
+    }
+
+    function currentComposerTarget() {
+        try {
+            const route = App.Route();
+            if (route?.kind !== "session") return null;
+            const session = Sessions.Routed();
+            if (!session || typeof session.id !== "string" || !session.id) return null;
+            const serverId = normalizedServerKey(session.serverId || activeSessionServerKey());
+            if (!serverId) return null;
+            return { sessionId: session.id, serverId };
+        } catch {
+            return null;
+        }
+    }
+
+    function targetStillRouted(target) {
+        const wanted = normalizeComposerTarget(target);
+        if (!wanted) return false;
+        const current = currentComposerTarget();
+        return Boolean(
+            current && current.sessionId === wanted.sessionId && current.serverId === wanted.serverId,
+        );
+    }
+
+    function hasActiveSessionRoute() {
+        return Boolean(currentComposerTarget());
+    }
+
+    // Preserve every loaded turn in chronological order; assistant numbering matches the footer.
+    // messageId is the only jump anchor (never fall back to the row/turn id), and valid turns are
+    // never deduplicated.
+    function composerTurnRows(sessionId) {
+        let turns = [];
+        try {
+            turns = Timeline.Turns(sessionId);
+        } catch {
+            turns = [];
+        }
+        if (!Array.isArray(turns)) return [];
+        const rows = [];
+        let assistantNumber = 0;
+        for (let index = 0; index < turns.length; index += 1) {
+            const turn = turns[index];
+            if (!turn || typeof turn !== "object") continue;
+            const role = turn.role === "assistant" ? "assistant" : turn.role === "user" ? "user" : "";
+            const messageId = typeof turn.messageId === "string" ? turn.messageId : "";
+            const text = typeof turn.text === "string" ? turn.text : "";
+            let number = 0;
+            if (role === "assistant") {
+                assistantNumber += 1;
+                number = assistantNumber;
+            }
+            rows.push({
+                index,
+                role,
+                number,
+                messageId,
+                timestamp: turn.timestamp,
+                summary: text.replace(/\s+/g, " ").trim(),
+            });
+        }
+        return rows;
+    }
+
+    function scrollToComposerMessage(target, messageId, label) {
+        try {
+            const wanted = normalizeComposerTarget(target);
+            if (!wanted) throw new Error("no active session");
+            if (!targetStillRouted(wanted)) throw new Error("the active session changed");
+            const id = typeof messageId === "string" ? messageId : "";
+            if (!id) throw new Error("this message has no usable message id");
+            if (!Timeline.ScrollToMessage(wanted.sessionId, id)) {
+                throw new Error("message is not available in the loaded timeline");
+            }
+            return true;
+        } catch (error) {
+            Toast.Error(PRODUCT, `${label}: ${errorText(error)}`);
+            return false;
+        }
+    }
+
+    function closeComposerMessagesPopover() {
+        messagesPopoverTarget = null;
+        try {
+            if (Popover.IsOpen(COMPOSER_MESSAGES_POPOVER_ID)) Popover.Close();
+        } catch {
+            // The popover host may already be gone while the window is closing.
+        }
+    }
+
+    function openComposerMessagesPopover(target) {
+        try {
+            const wanted = normalizeComposerTarget(target);
+            if (!wanted || !targetStillRouted(wanted)) throw new Error("the active session changed");
+            if (Popover.IsOpen(COMPOSER_MESSAGES_POPOVER_ID)) {
+                closeComposerMessagesPopover();
+                return;
+            }
+            messagesPopoverTarget = wanted;
+            Popover.Toggle({
+                id: COMPOSER_MESSAGES_POPOVER_ID,
+                anchorKey: COMPOSER_MESSAGES_BUTTON_KEY,
+                triggerKey: COMPOSER_MESSAGES_BUTTON_KEY,
+                side: "top",
+                align: "start",
+                gap: 6,
+                data: { ...wanted },
+            });
+        } catch (error) {
+            Toast.Error(PRODUCT, `Messages: ${errorText(error)}`);
+        }
+    }
+
+    function renderComposerMessagesPopover(_view, props) {
+        const target = normalizeComposerTarget(props?.data);
+        if (!target || !targetStillRouted(target)) {
+            return ui.col(COMPOSER_MESSAGES_SURFACE, [
+                ui.text("This session is no longer active.", {
+                    key: "composer-messages-unavailable",
+                    w: "full",
+                    size: 12,
+                    color: "text-weak",
+                    wrap: true,
+                }),
+            ]);
+        }
+        const rows = composerTurnRows(target.sessionId).reverse();
+        if (rows.length === 0) {
+            return ui.col(COMPOSER_MESSAGES_SURFACE, [
+                ui.text("No messages in this session.", {
+                    key: "composer-messages-empty",
+                    w: "full",
+                    size: 12,
+                    color: "text-weak",
+                }),
+            ]);
+        }
+        const options = [];
+        for (const row of rows) {
+            const key = `composer-message-${row.index}`;
+            const roleLabel = row.role === "assistant" ? `#${row.number}` : row.role === "user" ? "You" : "Message";
+            const summary = row.summary || "(no text)";
+            const usable = Boolean(row.messageId);
+            options.push(
+                ui.option(
+                    {
+                        key,
+                        w: "full",
+                        minW: 0,
+                        px: 8,
+                        py: 6,
+                        gap: 2,
+                        radius: 6,
+                        focusable: usable,
+                        disabled: !usable,
+                        hover: "surface-hover",
+                        press: "surface-press",
+                        label: `${roleLabel}: ${summary}`,
+                        help: summary,
+                        onPress: usable
+                            ? () => {
+                                  scrollToComposerMessage(target, row.messageId, "Messages");
+                                  closeComposerMessagesPopover();
+                              }
+                            : undefined,
+                    },
+                    [
+                        ui.row({ key: `${key}-meta`, w: "full", minW: 0, gap: 6, align: "center" }, [
+                            ui.text(roleLabel, {
+                                key: `${key}-role`,
+                                size: 11,
+                                weight: "semibold",
+                                color: "text-weak",
+                                noWrap: true,
+                            }),
+                            ui.text(formatMessageTimestamp(row.timestamp), {
+                                key: `${key}-time`,
+                                size: 11,
+                                color: "text-weaker",
+                                noWrap: true,
+                            }),
+                        ]),
+                        ui.text(summary, {
+                            key: `${key}-summary`,
+                            w: "full",
+                            minW: 0,
+                            size: 12,
+                            color: "text-base",
+                            noWrap: true,
+                            truncate: true,
+                        }),
+                    ],
+                ),
+            );
+        }
+        return ui.col(COMPOSER_MESSAGES_SURFACE, [
+            ui.listbox(
+                {
+                    key: "composer-messages-list",
+                    w: "full",
+                    maxH: COMPOSER_MESSAGES_LIST_HEIGHT,
+                    scrollY: true,
+                    gap: 2,
+                    focusGroup: true,
+                    label: "Messages",
+                },
+                options,
+            ),
+        ]);
+    }
+
+    function composerCommandMenuItems() {
+        return COMPOSER_MENU_ITEMS.map((item) => ({ ...item }));
+    }
+
+    function dispatchComposerMenuPick(picked, target) {
+        if (
+            picked === "mark-session" ||
+            picked === "search-messages" ||
+            picked === "reveal-session-folder" ||
+            picked === "browse-google" ||
+            picked === "browse-deepseek"
+        ) {
+            if (!targetStillRouted(target)) {
+                Toast.Error(PRODUCT, "Commands: the active session changed");
+                return;
+            }
+        }
+        switch (picked) {
+            case "mark-session":
+                markCurrentSession();
+                break;
+            case "search-messages":
+                openMessageSearch();
+                break;
+            case "reveal-session-folder": {
+                const session = Sessions.Routed();
+                if (!session || session.id !== target?.sessionId) {
+                    Toast.Error(PRODUCT, "Reveal Session Folder: the active session changed");
+                    break;
+                }
+                revealRoutedSessionFolder(session);
+                break;
+            }
+            case "browse-google":
+                openBrowser(BROWSE_URLS.google, "Browse Google");
+                break;
+            case "browse-deepseek":
+                openBrowser(BROWSE_URLS.deepseek, "Browse DeepSeek");
+                break;
+            case "go-back":
+                runCommand("back", "Back");
+                break;
+            case "go-forward":
+                runCommand("forward", "Forward");
+                break;
+            case "go-previous-session":
+                runCommand("previous-tab", "Previous Session");
+                break;
+            case "go-next-session":
+                runCommand("next-tab", "Next Session");
+                break;
+            default:
+                break;
+        }
+    }
+
+    function openComposerCommandMenu(anchorKey) {
+        try {
+            const target = currentComposerTarget();
+            if (!target) throw new Error("no active session");
+            const spec = {
+                label: "Composer commands",
+                anchorKey,
+                side: "top",
+                align: "start",
+                items: composerCommandMenuItems(),
+            };
+            Promise.resolve(Menu.OpenAsync(spec)).then(
+                (picked) => {
+                    if (!picked) return;
+                    try {
+                        dispatchComposerMenuPick(picked, target);
+                    } catch (error) {
+                        Toast.Error(PRODUCT, `Commands: ${errorText(error)}`);
+                    }
+                },
+                (error) => Toast.Error(PRODUCT, `Commands: ${errorText(error)}`),
+            );
+        } catch (error) {
+            Toast.Error(PRODUCT, `Commands: ${errorText(error)}`);
+        }
+    }
+
+    function renderComposerToolbar(_view, props) {
+        if (!props || props.draft === true) return null;
+        const sessionId = typeof props.sessionId === "string" ? props.sessionId : "";
+        if (!sessionId) return null;
+        const target = currentComposerTarget();
+        if (!target || target.sessionId !== sessionId) return null;
+        const rows = composerTurnRows(sessionId);
+        const usable = rows.filter((row) => row.messageId);
+        const first = usable[0] || null;
+        const last = usable[usable.length - 1] || null;
+        const hasMessages = usable.length > 0;
+        let expanded = false;
+        try {
+            expanded = Boolean(Popover.IsOpen(COMPOSER_MESSAGES_POPOVER_ID));
+        } catch {
+            expanded = false;
+        }
+        return ui.row({ key: "composer-navigation", w: "full", minW: 0, gap: 4, align: "center" }, [
+            ui.iconButton({
+                key: COMPOSER_MESSAGES_BUTTON_KEY,
+                icon: "bullet-list",
+                size: "small",
+                label: "Messages",
+                help: hasMessages ? "Show messages" : "No messages in this session",
+                disabled: !hasMessages,
+                expanded: hasMessages ? expanded : undefined,
+                onPress: () => openComposerMessagesPopover(target),
+            }),
+            ui.iconButton({
+                key: "composer-first-message",
+                icon: "arrow-up",
+                size: "small",
+                label: "First message",
+                help: hasMessages ? "Go to first message" : "No messages in this session",
+                disabled: !hasMessages,
+                onPress: () => {
+                    if (first) scrollToComposerMessage(target, first.messageId, "First message");
+                },
+            }),
+            ui.iconButton({
+                key: "composer-last-message",
+                icon: "arrow-down-to-line",
+                size: "small",
+                label: "Last message",
+                help: hasMessages ? "Go to last message" : "No messages in this session",
+                disabled: !hasMessages,
+                onPress: () => {
+                    if (last) scrollToComposerMessage(target, last.messageId, "Last message");
+                },
+            }),
+            ui.iconButton({
+                key: COMPOSER_COMMANDS_BUTTON_KEY,
+                icon: "outline-dots",
+                size: "small",
+                label: "Commands",
+                help: "Plugin commands",
+                menuTrigger: true,
+                onPress: () => openComposerCommandMenu(COMPOSER_COMMANDS_BUTTON_KEY),
+            }),
+            ui.openInButton({
+                key: "composer-open-in",
+                path: "",
+            }),
+        ]);
     }
 
     // ---------------------------------------------------------------------------------
@@ -3083,6 +3504,7 @@ module.exports = plugin.defineWindow((ctx) => {
     searchEditor.Changed.Connect((value) => scheduleMessageSearchHistory(value));
     ctx.Disposing.Connect(() => {
         activityDisposed = true;
+        messagesPopoverTarget = null;
         clearSilentCompletion();
         stopActivityWatch();
         resetTopbarRetries();
@@ -3121,6 +3543,11 @@ module.exports = plugin.defineWindow((ctx) => {
     });
     refreshSessionStatus();
 
+    App.RouteChanged.Connect(() => closeComposerMessagesPopover());
+    Sessions.RoutedChanged.Connect(() => {
+        if (messagesPopoverTarget && !targetStillRouted(messagesPopoverTarget)) closeComposerMessagesPopover();
+    });
+
     ctx.AddSlot({
         id: "session-status",
         at: "titlebar.end",
@@ -3142,6 +3569,18 @@ module.exports = plugin.defineWindow((ctx) => {
         at: "window.top",
         order: 0,
         render: renderProjectTopbar,
+    });
+    ctx.AddSlot({
+        id: "composer-navigation",
+        at: "composer.before",
+        order: 0,
+        render: renderComposerToolbar,
+    });
+    ctx.AddPopover({
+        id: COMPOSER_MESSAGES_POPOVER_ID,
+        title: "Messages",
+        width: COMPOSER_POPOVER_WIDTH,
+        render: renderComposerMessagesPopover,
     });
 
     ctx.AddDialog({
