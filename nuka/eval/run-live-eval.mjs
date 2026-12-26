@@ -8,8 +8,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import {
   handle,
-  isSingleEmoji,
-  isEmojiStory,
+  isEmojiSequence,
   isSingleSymbol,
   COMMAND_FAILED,
   COMMAND_TIMEOUT,
@@ -42,8 +41,7 @@ export function checkLiveReply(item, text) {
   if (typeof text !== "string" || !text.trim()) return "empty reply";
   if (item.mustDiffer && text.trim() === item.text.trim()) return "unchanged input (model passthrough)";
   if (item.exact !== undefined && text !== item.exact) return `expected exact ${JSON.stringify(item.exact)}, got ${JSON.stringify(text)}`;
-  if (item.action === "emoji" && !isSingleEmoji(text)) return "not a single emoji";
-  if (item.action === "emoji_story" && !isEmojiStory(text)) return "not a 1–8 RGI emoji sequence";
+  if ((item.action === "emoji" || item.action === "emoji_story") && !isEmojiSequence(text)) return "not a 1–8 RGI emoji sequence";
   if (item.action === "unicode" && !isSingleSymbol(text)) return "not a single symbol";
   if (item.maxLength && text.length > item.maxLength) return `too long: ${text.length} > ${item.maxLength}`;
   for (const pattern of item.mustMatch ?? []) {

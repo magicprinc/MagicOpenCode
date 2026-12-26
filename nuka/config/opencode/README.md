@@ -6,7 +6,7 @@
 
 - `providers.deepseek.models.deepseek-flash` — declares the DeepSeek Flash model with the `none`, `low`, `high` and `max` reasoning variants. Nuka reads model references from `app/nuka/models.json` (inside the deployed helper tree):
   - `none`: primary `deepseek/deepseek-flash#none`, fallback `openapi-gpt/gpt-6-luna#none` — cleanup, task formatting and Unicode symbol lookup (short deterministic edits without thinking latency);
-  - `fast`: primary `deepseek/deepseek-flash#low`, fallback `openapi-gpt/gpt-6-luna#medium` — formatting, single emoji and emoji story;
+  - `fast`: primary `deepseek/deepseek-flash#low`, fallback `openapi-gpt/gpt-6-luna#medium` — formatting, emoji and emoji story;
   - `strong`: primary `openai/gpt-6.2-sol#high`, fallback `openapi-gpt/gpt-6.2-sol#high` — translation, explanations, rephrasing, summaries, LinkedIn posts, answers, action items and anecdote selection.
 - `websearch.provider: "random"` — lets OpenCode pick a configured web-search provider for `/api/websearch`, which Nuka calls (best-effort) for `отвечай` and `анекдот`.
 

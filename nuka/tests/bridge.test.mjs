@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/routing/route.mjs";
 import { normalizeCleanupText } from "../app/nuka/routing/cleanup.mjs";
-import { handle, isSingleEmoji, isEmojiStory, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
+import { handle, isEmojiSequence, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
 import { UserError } from "../app/nuka/inputs/argument.mjs";
 import { createTransport, computeCallBudget, discoverService, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
 import { ACTIONS, MODELS, parseModelProfiles, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/routing/prompts.mjs";
@@ -565,14 +565,15 @@ test("missing or non-GUI context, empty text, numbers and standalone symbols nev
   assert.equal(calls, 0);
 });
 
-test("single-word inline cleanup removes sentence casing and trailing punctuation, preserving Latin terms", async () => {
+test("short inline cleanup removes trailing punctuation and preserves proper-name casing", async () => {
   const cases = [
-    ["проверь", "Проверь.", "проверь"],
-    ["проверь", "Проверь! ", "проверь"],
-    ["да", "Да.", "да"],
-    ["нет", "Нет…", "нет"],
-    ["ошибка", "Ошибка,", "ошибка"],
-    ["Москва.", "Москва.", "москва"],
+    ["проверь", "проверь.", "проверь"],
+    ["проверь", "проверь! ", "проверь"],
+    ["да", "да.", "да"],
+    ["нет", "нет…", "нет"],
+    ["ошибка", "ошибка,", "ошибка"],
+    ["Москва.", "Москва.", "Москва"],
+    ["Андрей.", "Андрей.", "Андрей"],
     ["kafka", "Kafka.", "Kafka"],
     ["смс", "SMS.", "SMS"],
     ["github", "GitHub.", "GitHub"],
@@ -583,21 +584,23 @@ test("single-word inline cleanup removes sentence casing and trailing punctuatio
     assert.equal((await handle({ text: input, context: appContext }, transport)).text, expected, input);
     assert.equal(seen.length, 1, input);
   }
-  assert.equal(normalizeCleanupText("проверь", "Проверь."), "проверь");
+  assert.equal(normalizeCleanupText("проверь", "проверь."), "проверь");
   assert.equal(normalizeCleanupText("проверь", "   "), "");
   // Hex's local ASR may already add capitalization and a period even for a
   // short fragment, so source punctuation must not disable normalization.
-  assert.equal(normalizeCleanupText("Я диктую.", "Я диктую."), "я диктую");
-  assert.equal(normalizeCleanupText("С большой буквы.", "С большой буквы."), "с большой буквы");
-  assert.equal(normalizeCleanupText("Это тесты.", "Это тесты"), "это тесты");
-  assert.equal(normalizeCleanupText("Я согласен.", "Я согласен."), "я согласен");
+  assert.equal(normalizeCleanupText("Я диктую.", "я диктую."), "я диктую");
+  assert.equal(normalizeCleanupText("С большой буквы.", "с большой буквы."), "с большой буквы");
+  assert.equal(normalizeCleanupText("Это тесты.", "это тесты"), "это тесты");
+  assert.equal(normalizeCleanupText("Я согласен.", "я согласен."), "я согласен");
+  assert.equal(normalizeCleanupText("Москва.", "Москва."), "Москва");
+  assert.equal(normalizeCleanupText("Андрей.", "Андрей."), "Андрей");
   // 2–3 word dictation behaves like an inline correction unless the model
   // returned an explicit question/exclamation.
-  assert.equal(normalizeCleanupText("проверь смс", "Проверь SMS."), "проверь SMS");
-  assert.equal(normalizeCleanupText("Проверь смс.", "Проверь SMS."), "проверь SMS");
-  assert.equal(normalizeCleanupText("вот такая штука", "Вот такая штука"), "вот такая штука");
-  assert.equal(normalizeCleanupText("по идее да", "По идее да."), "по идее да");
-  assert.equal(normalizeCleanupText("всё готово", "Всё готово."), "всё готово");
+  assert.equal(normalizeCleanupText("проверь смс", "проверь SMS."), "проверь SMS");
+  assert.equal(normalizeCleanupText("Проверь смс.", "проверь SMS."), "проверь SMS");
+  assert.equal(normalizeCleanupText("вот такая штука", "вот такая штука"), "вот такая штука");
+  assert.equal(normalizeCleanupText("по идее да", "по идее да."), "по идее да");
+  assert.equal(normalizeCleanupText("всё готово", "всё готово."), "всё готово");
   assert.equal(normalizeCleanupText("как дела", "Как дела?"), "Как дела?");
   assert.equal(normalizeCleanupText("вот это да", "Вот это да!"), "Вот это да!");
   assert.equal(normalizeCleanupText("это не баг а фича", "Это не баг, а фича."), "Это не баг, а фича.");
@@ -632,14 +635,15 @@ test("one transport call per routed phrase, requested result, and local failure 
     assert.equal((await handle({ text: original, context: appContext }, fake({ unavailable: true }))).text, original);
   }
 
-  for (const bad of ["🚂.", "два 🚂🚂", "🚂 🚂", "train", "?", "©2026", "1", "🚂\u0301", "🚂\u200B", "🚂\n", "🚂🏽", "🏽", "🇷", "🚂\u200D🚂", "😀\u200D😀", "👩‍🚂"]) assert.equal(isSingleEmoji(bad), false, JSON.stringify(bad));
-  for (const good of ["🚂", "❤️", "👍🏽", "👩‍💻", "🇷🇺", "1️⃣", "🐈‍⬛"]) assert.equal(isSingleEmoji(good), true, good);
+  for (const bad of ["🚂.", "два 🚂🚂", "🚂 🚂", "train", "?", "©2026", "1", "🚂\u0301", "🚂\u200B", "🚂\n", "🚂🏽", "🏽", "🇷", "🚂\u200D🚂", "😀\u200D😀", "👩‍🚂"]) assert.equal(isEmojiSequence(bad), false, JSON.stringify(bad));
+  for (const good of ["🚂", "❤️", "👍🏽", "👩‍💻", "🇷🇺", "1️⃣", "🐈‍⬛", "🚂🚂", "🙏🤝💖", "👩‍💻🇷🇺"]) assert.equal(isEmojiSequence(good), true, good);
   for (const result of ["🚂.", "два", ""]) assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fake({ text: result }))).text, COMMAND_INVALID_REPLY);
+  assert.equal((await handle({ text: "Ну-ка, смайл поезд", context: appContext }, fake({ text: "🚂🚂" }))).text, "🚂🚂");
 
   const story = await handle({ text: "Ну-ка, смайл история Спасибо вам. Жму руку. Люблю.", context: appContext }, fake({ text: "🙏🤝💖" }));
   assert.equal(story.text, "🙏🤝💖");
-  for (const good of ["🙏🤝💖", "🚂", "🐈‍⬛", "👩‍💻🇷🇺"]) assert.equal(isEmojiStory(good), true, good);
-  for (const bad of ["", "🙏 🤝", "🙏, 🤝", "train 🙏", "👩‍🚂", "😀\u200D😀", "🙏🤝💖🚂🙏🤝💖🚂🙏"]) assert.equal(isEmojiStory(bad), false, JSON.stringify(bad));
+  for (const good of ["🙏🤝💖", "🚂", "🐈‍⬛", "👩‍💻🇷🇺"]) assert.equal(isEmojiSequence(good), true, good);
+  for (const bad of ["", "🙏 🤝", "🙏, 🤝", "train 🙏", "👩‍🚂", "😀\u200D😀", "🙏🤝💖🚂🙏🤝💖🚂🙏"]) assert.equal(isEmojiSequence(bad), false, JSON.stringify(bad));
   for (const bad of ["🙏 🤝", " 🙏\n", "🙏\uFEFF", "trained", "👩‍🚂", "🙏🤝💖🚂🙏🤝💖🚂🙏"]) {
     assert.equal((await handle({ text: "Ну-ка, смайл история тест", context: appContext }, fake({ text: bad }))).text, COMMAND_INVALID_REPLY, JSON.stringify(bad));
   }
@@ -1124,7 +1128,7 @@ test("none/cleanup falls back once to openapi-gpt luna none with the exact same 
     if (entry.body.model.providerID === "deepseek") {
       return jsonReply(502, { _tag: "ProviderRequestError", providerID: "deepseek", reason: "rate_limit", message: "rate limited" })(entry, res);
     }
-    return jsonReply(200, { data: { text: "Проверь SMS." } })(entry, res);
+    return jsonReply(200, { data: { text: "проверь SMS." } })(entry, res);
   });
   try {
     const transport = createTransport({ discover: async () => ({ url: server.url }) });

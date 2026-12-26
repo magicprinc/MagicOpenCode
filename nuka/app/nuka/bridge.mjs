@@ -31,7 +31,7 @@ export const HELP_TEXT = [
   "• Ну-ка, перефразируй / переформулируй <текст> — вежливо и солидно переписать фразу.",
   "• Ну-ка, кратко / саммари <текст> — краткое summary текста или страницы по ссылке.",
   "• Ну-ка, отформатируй / форматируй <текст> — почистить и красиво отформатировать текст.",
-  "• Ну-ка, смайл / смайлик / эмоджи <описание> — вернуть один эмодзи.",
+  "• Ну-ка, смайл / смайлик / эмоджи <описание> — вернуть 1–8 эмодзи.",
   "• Ну-ка, смайл история <мини-история> — креативно перевести историю в 1–8 эмодзи.",
   "• Ну-ка, Unicode <описание> — вернуть один Unicode-символ.",
   "• Ну-ка, дело / задача <описание> — добавить дело в INBOX.md и вернуть его уникальный номер (Anchor Label).",
@@ -54,20 +54,12 @@ const MAX_STDIN_BYTES = 65536;
 // non-standard joins such as a woman followed by a train.
 const RGI_EMOJI = /^\p{RGI_Emoji}$/v;
 const EMOJI_MODIFIER_ONLY = /^\p{Emoji_Modifier}+$/u;
-const MAX_STORY_EMOJI = 8;
+const MAX_EMOJI_SEQUENCE = 8;
 
 // RGI_Emoji also contains standalone modifier code points such as U+1F3FD;
 // those are only valid as part of a complete emoji, never as a standalone glyph.
 function isRgiEmojiGlyph(value) {
   return RGI_EMOJI.test(value) && !EMOJI_MODIFIER_ONLY.test(value);
-}
-
-/**
- * Accept exactly one standard RGI emoji glyph, not prose, multiple emoji or
- * a non-standard ZWJ join. Used by the single-emoji command.
- */
-export function isSingleEmoji(value) {
-  return typeof value === "string" && value.length > 0 && isRgiEmojiGlyph(value);
 }
 
 const SYMBOL_SEGMENTER = new Intl.Segmenter("und", { granularity: "grapheme" });
@@ -100,14 +92,14 @@ export function isSingleSymbol(value) {
 
 /**
  * Accept 1–8 concatenated RGI emoji graphemes, with no prose or separators.
- * Segmenting into graphemes keeps the count and validation aligned with what
- * the model returned instead of counting UTF-16 code units.
+ * Shared by the emoji and emoji-story commands; segmenting into graphemes
+ * keeps the count aligned with visible glyphs instead of UTF-16 code units.
  */
-export function isEmojiStory(value) {
+export function isEmojiSequence(value) {
   if (typeof value !== "string" || value.length === 0) return false;
   let count = 0;
   for (const { segment } of SYMBOL_SEGMENTER.segment(value)) {
-    if (!isRgiEmojiGlyph(segment) || ++count > MAX_STORY_EMOJI) return false;
+    if (!isRgiEmojiGlyph(segment) || ++count > MAX_EMOJI_SEQUENCE) return false;
   }
   return count > 0;
 }
@@ -245,8 +237,8 @@ export async function handle(request, transport, {
   const raw = typeof response?.text === "string" ? response.text : "";
   const result = raw.trim();
   if (!result
-    || (route.action === "emoji" && !isSingleEmoji(result))
-    || (route.action === "emoji_story" && !isEmojiStory(raw))
+    || (route.action === "emoji" && !isEmojiSequence(result))
+    || (route.action === "emoji_story" && !isEmojiSequence(raw))
     || (route.action === "unicode" && !isSingleSymbol(result))) {
     return failed(route, text, COMMAND_INVALID_REPLY);
   }

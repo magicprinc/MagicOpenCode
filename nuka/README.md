@@ -2,7 +2,7 @@
 
 **A local-first voice assistant for [Hex](https://github.com/anomalyco/hex) and [OpenCode](https://opencode.ai/).**
 
-Hold a key, speak naturally, and get clean text or useful actions back in the focused field. Speech recognition stays local (GigaAM in Hex); Nuka adds one careful pipeline for cleaning dictation, translating and explaining text, summarizing, formatting and rephrasing, choosing a single emoji or Unicode symbol, turning a short story into an emoji sequence, answering questions with web search, finding a fitting anecdote, and adding tasks to an Obsidian inbox.
+Hold a key, speak naturally, and get clean text or useful actions back in the focused field. Speech recognition stays local (GigaAM in Hex); Nuka adds one careful pipeline for cleaning dictation, translating and explaining text, summarizing, formatting and rephrasing, choosing an emoji sequence or Unicode symbol, turning a short story into an emoji sequence, answering questions with web search, finding a fitting anecdote, and adding tasks to an Obsidian inbox.
 
 <p>
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26.15-339933?logo=node.js&logoColor=white">
@@ -33,7 +33,7 @@ Hold **Right Shift**, speak, release. Hex pastes the result into the field that 
 | `Ну-ка, перефразируй` / `перефразировать` / `переформулируй <text>` | Remove rudeness, fix grammar, dress the phrase in polite, expert-level wording | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, кратко` / `саммари` / `суммари <text>` | Short, structured summary of text or a fetched page | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, отформатируй` / `отформатировать` / `форматируй <text>` | Clean and format text with paragraphs, lists, light Markdown where useful and a few fitting emojis for informal text; ready to paste into chat or documents | `deepseek/deepseek-flash#low` |
-| `Ну-ка, смайл <description>` / `смайлик` / `эмоджи` / `эмодзи` | Exactly one Unicode emoji | `deepseek/deepseek-flash#low` |
+| `Ну-ка, смайл <description>` / `смайлик` / `эмоджи` / `эмодзи` | 1–8 standard RGI emoji, one or a short sequence | `deepseek/deepseek-flash#low` |
 | `Ну-ка, смайл история <story>` | Creatively render a short story as 1–8 concatenated RGI emoji (for example `🙏🤝💖`) | `deepseek/deepseek-flash#low` |
 | `Ну-ка, Unicode <description>` | Exactly one Unicode symbol (`×`, `→`, `№`, …); `юникод` is accepted too | `deepseek/deepseek-flash#none` |
 | `Ну-ка, дело` / `задача <description>` | Append a cleaned task to `INBOX.md` and return its unique anchor | `deepseek/deepseek-flash#none` |
@@ -52,11 +52,11 @@ Primary and optional fallback model references live in `app/nuka/models.json`, i
 
 Right Shift dictation is also used to fix one or a few words inside an already typed sentence. Cleanup post-processing in `app/nuka/routing/cleanup.mjs` keeps those short inline inputs from becoming standalone sentences:
 
-- **One word** — terminal punctuation is removed and a Cyrillic first letter is lowercased; Latin terms/acronyms (`GitHub`, `Kafka`, `SMS`) keep their model casing.
-- **2–3 words** — same as above unless the model returned an explicit question or exclamation (`?`/`!`); for example, `Я диктую.` → `я диктую`, `проверь смс` → `проверь SMS`, while `как дела` may stay `Как дела?`.
+- **One word** — terminal punctuation is removed; ordinary words are lowercase for inline insertion, while proper names, acronyms and product names keep the model's capitalization (`Москва`, `Андрей`, `GitHub`, `Kafka`, `SMS`).
+- **2–3 words** — trailing sentence punctuation is removed and the model's casing is preserved unless it returned an explicit question or exclamation (`?`/`!`); for example, `Да.` → `да`, `Я согласен.` → `я согласен`, `проверь смс` → `проверь SMS`, while `как дела` may stay `Как дела?`.
 - **4+ words or clipboard cleanup** — normal sentence formatting is preserved.
 
-Hex's local ASR can already add capitalization and a period before Nuka sees the text, so short-input detection uses word count rather than trusting source punctuation. The cleanup prompt also instructs the model to treat short fragments as inline insertions, while the local step makes the no-capital/no-period rule deterministic for common corrections.
+Hex's local ASR can already add capitalization and a period before Nuka sees the text, so short-input detection uses word count rather than trusting source punctuation. The cleanup prompt classifies ordinary short words versus proper names, and the local step deterministically removes trailing punctuation for 1–3-word fragments without overriding proper-name capitalization.
 
 ### Using the clipboard
 
@@ -139,7 +139,7 @@ flowchart LR
 | Conversion | Inert Linkedom DOM cleanup + Turndown in a worker that is terminated when the deadline expires; final Markdown capped at 20,000 characters. |
 | Prompt boundary | Page, clipboard, web-search snippets and candidate jokes are JSON-encoded data; re-routing page text is impossible; task fields are stripped of HTML/links and Markdown-escaped before append. |
 | Web search | Only `отвечай` and `анекдот` call OpenCode's configured search provider; queries and result counts are bounded, snippets are capped (≤1,500 chars ×10 for jokes, ≤1,200 chars ×5 for answers), joke candidates must belong to the curated Russian joke-site allowlist, link markup is stripped (labels kept) from candidates and both joke/thought replies before a fail-closed link guard, citation URLs are kept intact up to 2,048 chars and longer ones are omitted, and each search is capped at 6 s with a generation reserve. |
-| Output | Model output is validated (single emoji; 1–8 concatenated RGI emoji graphemes for `смайл история`; single visible non-whitespace grapheme for Unicode, rejecting zero-width, default-ignorable and combining-only characters; task JSON; strict JSON grounded in candidate text for jokes, returning the plain verbatim source excerpt without model Markdown or links; non-empty text); answer citations are limited to supplied source URLs; provider error bodies are never shown — failures are classified as timeout, unavailable service, model error or invalid reply. |
+| Output | Model output is validated (1–8 concatenated RGI emoji graphemes for both `смайл` and `смайл история`; single visible non-whitespace grapheme for Unicode, rejecting zero-width, default-ignorable and combining-only characters; task JSON; strict JSON grounded in candidate text for jokes, returning the plain verbatim source excerpt without model Markdown or links; non-empty text); answer citations are limited to supplied source URLs; provider error bodies are never shown — failures are classified as timeout, unavailable service, model error or invalid reply. |
 | Inbox | Kernel-managed exclusive named-pipe/abstract-socket lease held by the writer and released on process death, append-only write, unique anchor selection inside the critical section. |
 
 ### LinkedIn/HR style
@@ -289,7 +289,7 @@ Current verification: **103/103 tests passing**, Biome and ESLint clean, syntax 
 - Translation is Russian → English; `по-русски` handles the reverse direction and explanations.
 - Nuka does not run OpenCode agent sessions or shell/file tools. Text commands use stateless `generate.text`; `отвечай` and `анекдот` additionally use OpenCode's configured `/api/websearch` endpoint; URL fetching, clipboard reading and `INBOX.md` writing are local, audited code.
 - `отвечай` and `анекдот` depend on the search provider configured in OpenCode (Exa in the verified setup) and its quota; without search results they gracefully fall back to model knowledge or a wise thought. Web sources are never fetched directly by these two commands — they see only bounded snippets returned by the search provider.
-- Single-emoji validation accepts one standard RGI emoji glyph (including flags, keycaps, modifiers and standard ZWJ sequences) and rejects prose, multiple emoji and non-RGI joins such as `👩‍🚂`. `смайл история` separately accepts 1–8 concatenated RGI emoji graphemes (for example `🐈‍⬛`) and rejects prose, separators, non-RGI ZWJ sequences and out-of-range counts. Unicode validation accepts exactly one non-whitespace grapheme cluster with a visible base and rejects plain ASCII letters/digits plus invisible format, default-ignorable and combining-only characters (including U+200B and U+3164).
+- `смайл` and `смайл история` share one validator for 1–8 concatenated RGI emoji graphemes (for example `🐈‍⬛`); it rejects prose, separators, non-RGI ZWJ sequences, standalone modifiers and out-of-range counts. Unicode validation accepts exactly one non-whitespace grapheme cluster with a visible base and rejects plain ASCII letters/digits plus invisible format, default-ignorable and combining-only characters (including U+200B and U+3164).
 - For `анекдот`, a joke that cannot be grounded verbatim in the fetched search snippets is rejected with the standard command-failure message; the model is not asked to retry. The fallback wise thought is model-generated and its attribution is not independently verified.
 - Provider latency varies (typically ~0.5–2 s for thinking-disabled cleanup); `отвечай` and `анекдот` add a search round trip. OpenCode may internally retry a provider request during overload, which Nuka does not control.
 - Prompt quality audit and further prompt experiments are intentionally postponed until the core feature set is complete.

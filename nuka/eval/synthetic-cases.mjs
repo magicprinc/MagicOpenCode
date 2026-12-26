@@ -167,7 +167,7 @@ export const SYNTHETIC_CASES = Object.freeze([
     id: "emoji-train",
     action: "emoji",
     text: "Ну-ка, смайл старый поезд",
-    maxLength: 16,
+    maxLength: 128,
   },
   {
     id: "emoji-story-thanks",

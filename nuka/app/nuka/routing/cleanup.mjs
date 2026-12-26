@@ -8,9 +8,8 @@
 const WORD = /[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu;
 const TRAILING_SENTENCE_PUNCTUATION = /[\s.!?,;:…]+$/u;
 const QUESTION_OR_EXCLAMATION_END = /[?!]$/u;
-const CYRILLIC_START = /^\p{Script=Cyrillic}/u;
 // Standalone paths, file names, versioned identifiers and qualified names must
-// not be lowercased or stripped as if they were a prose fragment.
+// not be stripped as if they were a prose fragment.
 const STANDALONE_LITERAL = /^(?:[A-Za-z]:[\\/]|[^\s]*[\\/][^\s]*|[^\s]+\.[A-Za-z0-9]{1,16})$/u;
 
 /**
@@ -21,18 +20,12 @@ export function wordCount(text) {
   return [...text.matchAll(WORD)].length;
 }
 
-/** @param {string} text */
-function lowercaseCyrillicStart(text) {
-  if (!CYRILLIC_START.test(text)) return text;
-  return text.charAt(0).toLocaleLowerCase("ru") + text.slice(1);
-}
-
 /**
  * Short inline dictation is treated as a correction, not a standalone sentence:
- * for 1–3 words remove trailing sentence punctuation and lowercase a Cyrillic
- * first letter (including proper names, matching the cleanup prompt). Preserve
- * a returned question/exclamation for 2–3 words and leave longer dictation
- * alone. Latin words keep their model casing so GitHub, Kafka and SMS survive.
+ * for 1–3 words remove trailing sentence punctuation while preserving the
+ * model's casing so proper names (Москва, Андрей) stay capitalized and ordinary
+ * words stay lowercase as requested by the prompt. Preserve a returned
+ * question/exclamation for 2–3 words and leave longer dictation alone.
  * @param {string} input
  * @param {string} output
  * @returns {string}
@@ -45,6 +38,5 @@ export function normalizeCleanupText(input, output) {
   if (words === 0 || words > 3) return trimmed;
   if (words > 1 && QUESTION_OR_EXCLAMATION_END.test(trimmed)) return trimmed;
   const stripped = trimmed.replace(TRAILING_SENTENCE_PUNCTUATION, "");
-  if (!stripped) return trimmed;
-  return lowercaseCyrillicStart(stripped);
+  return stripped || trimmed;
 }
