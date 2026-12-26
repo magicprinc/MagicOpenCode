@@ -229,7 +229,7 @@ For DeepSeek, the local OpenCode config should expose all four reasoning variant
 
 1. Make sure **pnpm** is installed (`pnpm --version`). No global npm libraries are required: the deploy script installs the pinned production dependencies in staging via `pnpm install --prod --frozen-lockfile --ignore-scripts`.
 
-2. Deploy the launcher and helper modules. From the repository root (`C:\opt\node\MagicOpenCode`), let the script copy the Hex QuickJS launcher (`hex/hex.config.js`), the `nuka/app/nuka/` helper tree, `nuka/package.json` and `nuka/pnpm-lock.yaml` into `%USERPROFILE%\.config\hex\`, install dependencies in a temporary staging directory, and publish only after verification:
+2. Deploy the launcher and helper modules. From the repository root (`C:\opt\zi_infra\MagicOpenCode`), let the script copy the Hex QuickJS launcher (`hex/hex.config.js`), the `nuka/app/nuka/` helper tree, `nuka/package.json` and `nuka/pnpm-lock.yaml` into `%USERPROFILE%\.config\hex\`, install dependencies in a temporary staging directory, and publish only after verification:
 
    ```powershell
    node hex/scripts/deploy-hex.mjs --dry-run   # preview paths and file count
@@ -262,7 +262,7 @@ Everything needed to restore Nuka is either installed separately (Hex, OpenCode,
 
 ## Development
 
-Run from `C:\opt\node\MagicOpenCode\nuka`:
+Run from `C:\opt\zi_infra\MagicOpenCode\nuka`:
 
 ```powershell
 pnpm test
