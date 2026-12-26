@@ -13,7 +13,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const NODE = "node";
-const HELPER = "C:\\opt\\node\\MagicOpenCode\\nuka\\app\\nuka\\bridge.mjs";
+const HELPER = "C:\\opt\\zi_infra\\MagicOpenCode\\nuka\\app\\nuka\\bridge.mjs";
 const MAX_INPUT_CHARS = 20000;
 
 export default defineHexConfig({
