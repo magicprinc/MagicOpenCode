@@ -115,7 +115,7 @@ node hex/scripts/deploy-hex.mjs --config-dir D:\hex-config --node "C:\Program Fi
 
 ### 2. Restore Hex settings
 
-The restore script validates the template, always backs up `%APPDATA%\hex\settings.json` before writing, applies the subset through `hex settings apply - --json`, and reads the result back to verify all 124 replacements and the `nuka-voice` transformation:
+The restore script validates the template, always backs up `%APPDATA%\hex\settings.json` before writing (exclusive creation with a retry suffix when concurrent restores share a timestamp), applies the subset through `hex settings apply - --json`, and reads the result back to verify all 124 replacements and the `nuka-voice` transformation:
 
 ```powershell
 node hex/scripts/restore-hex-settings.mjs --dry-run   # validate template only
@@ -161,7 +161,7 @@ node hex/scripts/deploy-hex.mjs --dry-run
 node hex/scripts/restore-hex-settings.mjs --dry-run
 ```
 
-Tests cover template validation and the secret-key guard, duplicate/conflicting replacement checks, literal launcher constant rewriting, deploy/restore dry-runs, a temporary deploy that exercises HTML conversion and IP validation at the final helper path, old-helper availability during cutover, lock/stale-lock handling, and failed staged install/launcher publication without touching the real Hex config.
+Tests cover template validation and the secret-key guard, duplicate/conflicting replacement checks, literal launcher constant rewriting, deploy/restore dry-runs, concurrent same-stamp backup snapshots through a fake CLI, a temporary deploy that exercises HTML conversion and IP validation at the final helper path, old-helper availability during cutover, lock/stale-lock handling, and failed staged install/launcher publication without touching the real Hex config.
 
 ## Context: the Hex issue and wishlist
 

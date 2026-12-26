@@ -37,6 +37,73 @@ test("filterAnswerCitations keeps supplied source links and strips invented link
   assert.equal(filterAnswerCitations("", sources), "");
 });
 
+test("filterAnswerCitations preserves complete allowed URLs and removes unsupported links", () => {
+  const sources = [
+    { url: "https://example.com/a(b)" },
+    { url: "https://example.com/end!" },
+    { url: "https://example.com/plain" },
+  ];
+  assert.equal(
+    filterAnswerCitations("См. [Source](https://example.com/a(b)).", sources),
+    "См. [Source](https://example.com/a(b)).",
+  );
+  assert.equal(
+    filterAnswerCitations("См. https://example.com/a(b).", sources),
+    "См. https://example.com/a(b).",
+  );
+  assert.equal(
+    filterAnswerCitations("См. https://example.com/end!.", sources),
+    "См. https://example.com/end!.",
+  );
+  assert.equal(
+    filterAnswerCitations("См. https://example.com/end!", sources),
+    "См. https://example.com/end!",
+  );
+  assert.equal(
+    filterAnswerCitations("Выдумка: [Source](https://evil.example/a(b)).", sources),
+    "Выдумка: Source.",
+  );
+  const reference = "Ответ [вики][ref] и [прямая][].\n\n[ref]: ./docs/page\n[прямая]: https://evil.example/x";
+  assert.equal(filterAnswerCitations(reference, sources), "Ответ вики и прямая.");
+  assert.equal(
+    filterAnswerCitations("До [вики][ref].\n\n[ref]: ./docs/page\nПосле.", sources),
+    "До вики.\n\nПосле.",
+  );
+  assert.equal(
+    filterAnswerCitations("См. <https://example.com/plain> и <https://evil.example/x>.", sources),
+    "См. <https://example.com/plain> и.",
+  );
+  assert.equal(filterAnswerCitations("См. [guide](\n./guide.md).", sources), "См. guide.");
+  assert.equal(
+    filterAnswerCitations("Смотри [guide].\n\n[guide]:\n  ./guide.md", sources),
+    "Смотри guide.",
+  );
+  assert.equal(
+    filterAnswerCitations('См. [Docs](<https://evil.example/x> "Part (intro)").', sources),
+    "См. Docs.",
+  );
+  const tricky = "https://example.com/docs?topic=file:format";
+  assert.equal(filterAnswerCitations(`[Docs](${tricky})`, [{ url: tricky }]), `[Docs](${tricky})`);
+  assert.equal(filterAnswerCitations(`См. ${tricky}.`, [{ url: tricky }]), `См. ${tricky}.`);
+  assert.equal(
+    filterAnswerCitations("[Примечание]:\nОтчёт готов и опубликован.", sources),
+    "[Примечание]:\nОтчёт готов и опубликован.",
+  );
+  assert.equal(
+    filterAnswerCitations("The report contains the following data: 42 rows.", sources),
+    "The report contains the following data: 42 rows.",
+  );
+  assert.equal(
+    filterAnswerCitations("[![Diagram](./diagram.png)](https://example.com/plain)", sources),
+    "[Diagram](https://example.com/plain)",
+  );
+  const angleUrl = "https://example.com/guide)";
+  assert.equal(
+    filterAnswerCitations("[![Diagram](./diagram.png)](<https://example.com/guide)>)", [{ url: angleUrl }]),
+    "[Diagram](<https://example.com/guide)>)",
+  );
+});
+
 test("isHttpUrl accepts only credential-free HTTP(S) URLs", () => {
   for (const url of ["http://example.com", "https://example.com/a?b=1", "https://en.wikipedia.org/wiki/Java"]) {
     assert.equal(isHttpUrl(url), true, url);

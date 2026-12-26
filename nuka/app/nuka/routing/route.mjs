@@ -3,7 +3,8 @@
  * It only selects an action and argument; it never calls a model or touches
  * the clipboard. Retry/recovery policy lives in bridge.mjs.
  */
-import { ACTIONS } from "./prompts.mjs";
+import { ACTIONS, CLEANUP_CLIPBOARD_SYSTEM } from "./prompts.mjs";
+import { isEmojiSequence } from "./emoji.mjs";
 
 /** @typedef {import("./prompts.mjs").Action} Action */
 
@@ -23,8 +24,9 @@ const SPECIAL_ACTIONS = [
 ];
 // Punctuation directly after an action word is command syntax, not its argument.
 const ACTION = /^([\p{L}]+(?:-[\p{L}]+)*)(?=$|[\s,:;—–]|[.!?](?=\s|$))/u;
-// A lone number, emoji or punctuation mark needs no LLM cleanup and is kept offline.
-const LOCAL_ONLY = /^[\p{P}\p{S}\p{N}\p{M}\s]+$/u;
+// A lone number, emoji (including ZWJ format characters) or punctuation mark
+// needs no LLM cleanup and is kept offline.
+const LOCAL_ONLY = /^[\p{P}\p{S}\p{N}\p{M}\p{Cf}\s]+$/u;
 // Spoken aliases are resolved locally before any model call. Keep the canonical
 // action names on the right so aliases share prompts, models and validation.
 /** @type {ReadonlyMap<string, Action>} */
@@ -57,6 +59,8 @@ const ACTION_ALIASES = new Map([
   ["кратко", "summary"],
   ["саммари", "summary"],
   ["суммари", "summary"],
+  // Hex's global replacements normalize «саммари»/«суммари» to this Latin alias.
+  ["summary", "summary"],
   ["отформатируй", "format"],
   ["отформатировать", "format"],
   ["форматируй", "format"],
@@ -104,8 +108,10 @@ export function isDesktopDictation(context) {
  * @param {Action} action
  * @param {string} input
  */
-export function buildPrompt(action, input) {
-  const { system } = ACTIONS[action];
+export function buildPrompt(action, input, source = "inline") {
+  const system = action === "cleanup" && source === "clipboard"
+    ? CLEANUP_CLIPBOARD_SYSTEM
+    : ACTIONS[action].system;
   return `${system}\n${JSON.stringify(input)}`;
 }
 
@@ -158,7 +164,9 @@ export function resolveRoute(text, context) {
   if (!isDesktopDictation(context) || typeof text !== "string" || text.length === 0) {
     return { kind: "passthrough" };
   }
-  if (LOCAL_ONLY.test(text)) return { kind: "passthrough" };
+  // Complete RGI emoji (including ZWJ sequences) are local symbols, not prose
+  // that needs a cleanup model call.
+  if (isEmojiSequence(text.trim()) || LOCAL_ONLY.test(text)) return { kind: "passthrough" };
 
   const prefix = PREFIX.exec(text);
   if (!prefix) return modelRoute("cleanup", text);

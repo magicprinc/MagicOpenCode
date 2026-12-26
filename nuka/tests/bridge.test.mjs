@@ -21,6 +21,19 @@ const helper = fileURLToPath(new URL("../app/nuka/bridge.mjs", import.meta.url))
 const node = "C:\\Program Files\\nodejs\\node.exe";
 const model = (action, input) => resolveRoute(`Ну-ка, ${action} ${input}`, appContext);
 
+function applyHexReplacements(template, text) {
+  let result = text;
+  const rules = template["dictation_processing.default_mode"].replacements
+    .slice()
+    .sort((a, b) => b.matched_phrase.length - a.matched_phrase.length);
+  for (const rule of rules) {
+    const escaped = rule.matched_phrase.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "giu");
+    result = result.replace(pattern, () => rule.output);
+  }
+  return result;
+}
+
 test("all listed live paths follow the tested prompts and exact model references", () => {
   assert.match(ACTIONS.cleanup.system, /^Minimize thinking tokens\. Reason only as much as necessary\./);
   assert.match(ACTIONS.cleanup.system, /одно слово или короткий фрагмент из 2–3 слов/);
@@ -128,7 +141,7 @@ test("spoken action aliases route locally to the canonical model and prompt", ()
     ["emoji", ["смайл", "смайлик", "эмоджи", "эмодзи"], "старый поезд"],
     ["explain", ["по-русски", "объясни", "объяснить"], "этот текст"],
     ["rephrase", ["перефразируй", "перефразировать", "переформулируй"], "эта штука не работает"],
-    ["summary", ["кратко", "саммари", "суммари"], "длинный текст"],
+    ["summary", ["кратко", "саммари", "суммари", "summary"], "длинный текст"],
     ["format", ["отформатируй", "отформатировать", "форматируй"], "план релиза"],
     ["task", ["дело", "задача"], "Изучить Obsidian"],
     ["answer", ["отвечай", "ответь", "ответить"], "кто такой Алан Тьюринг"],
@@ -160,6 +173,24 @@ test("spoken action aliases route locally to the canonical model and prompt", ()
     "Ну-ка, ответить",
   ]) {
     assert.deepEqual(resolveRoute(phrase, appContext), { kind: "passthrough" }, phrase);
+  }
+});
+
+test("summary alias accepts actual Hex template output for inline and clipboard arguments", async () => {
+  const template = JSON.parse(await readFile(new URL("../../hex/settings.template.json", import.meta.url), "utf8"));
+  for (const spoken of ["саммари", "суммари"]) {
+    const inline = applyHexReplacements(template, `Ну-ка, ${spoken} проверь SMS после ребаланса`);
+    assert.match(inline, /^Ну-ка, summary /u);
+    const inlineRoute = resolveRoute(inline, appContext);
+    assert.equal(inlineRoute.action, "summary", inline);
+    assert.equal(inlineRoute.source, "inline", inline);
+    assert.equal(inlineRoute.input, "проверь SMS после ребаланса", inline);
+
+    const clipboard = applyHexReplacements(template, `Ну-ка, ${spoken} буфер`);
+    assert.match(clipboard, /^Ну-ка, summary /u);
+    const clipboardRoute = resolveRoute(clipboard, appContext);
+    assert.equal(clipboardRoute.action, "summary", clipboard);
+    assert.equal(clipboardRoute.source, "clipboard", clipboard);
   }
 });
 
@@ -556,7 +587,7 @@ test("missing or non-GUI context, empty text, numbers and standalone symbols nev
   for (const context of [undefined, null, {}, { source: "dictation" }, { source: "dictation", application: " " }, { source: "typed-text", application: "notepad" }]) {
     assert.deepEqual(resolveRoute("проверь смс", context), { kind: "passthrough" });
   }
-  for (const text of ["", "   ", ",", "? .", "...", "42", "0,5", "🚂", "+ — −"]) {
+  for (const text of ["", "   ", ",", "? .", "...", "42", "0,5", "🚂", "👩‍💻", "🐈‍⬛", "+ — −"]) {
     assert.deepEqual(resolveRoute(text, appContext), { kind: "passthrough" }, JSON.stringify(text));
   }
   let calls = 0;
@@ -577,15 +608,40 @@ test("short inline cleanup removes trailing punctuation and preserves proper-nam
     ["kafka", "Kafka.", "Kafka"],
     ["смс", "SMS.", "SMS"],
     ["github", "GitHub.", "GitHub"],
+    ["Да?", "да.", "да?"],
+    ["Да?!", "да?!", "да?!"],
+    ["git show HEAD:", "git show HEAD:", "git show HEAD:"],
+    ["./run.sh;", "./run.sh", "./run.sh;"],
+    ["./run.sh;", "./run.sh;;", "./run.sh;"],
   ];
   for (const [input, reply, expected] of cases) {
     const seen = [];
     const transport = { generate: async route => { seen.push(route); return { text: reply }; } };
     assert.equal((await handle({ text: input, context: appContext }, transport)).text, expected, input);
     assert.equal(seen.length, 1, input);
+    assert.match(seen[0].prompt, /одно слово или короткий фрагмент из 2–3 слов/u, input);
   }
   assert.equal(normalizeCleanupText("проверь", "проверь."), "проверь");
   assert.equal(normalizeCleanupText("проверь", "   "), "");
+  // Model-added punctuation on a plain one-word fragment is stripped, while
+  // explicit source `?`/`!` and literal command punctuation are preserved.
+  assert.equal(normalizeCleanupText("проверь", "проверь?"), "проверь");
+  assert.equal(normalizeCleanupText("Да?", "да"), "да?");
+  assert.equal(normalizeCleanupText("Да?", "да."), "да?");
+  assert.equal(normalizeCleanupText("Да?", "да!"), "да?");
+  assert.equal(normalizeCleanupText("Да?", "да?"), "да?");
+  assert.equal(normalizeCleanupText("git show HEAD:", "git show HEAD"), "git show HEAD:");
+  assert.equal(normalizeCleanupText("git show HEAD:", "git show HEAD."), "git show HEAD:");
+  assert.equal(normalizeCleanupText("git show HEAD:", "git show HEAD?"), "git show HEAD:");
+  assert.equal(normalizeCleanupText("Да?!", "да?!"), "да?!");
+  assert.equal(normalizeCleanupText("Да?!", "да!"), "да?!");
+  assert.equal(normalizeCleanupText("./run.sh;", "./run.sh"), "./run.sh;");
+  assert.equal(normalizeCleanupText("./run.sh;", "./run.sh;"), "./run.sh;");
+  assert.equal(normalizeCleanupText("./run.sh;", "./run.sh;;"), "./run.sh;");
+  assert.equal(normalizeCleanupText("./run.sh;", "./run.sh.;"), "./run.sh;");
+  assert.equal(normalizeCleanupText("./release.;", "./release.;"), "./release.;");
+  assert.equal(normalizeCleanupText("./release.;", "./release"), "./release.;");
+  assert.equal(normalizeCleanupText("git show HEAD:", "git show HEAD:"), "git show HEAD:");
   // Hex's local ASR may already add capitalization and a period even for a
   // short fragment, so source punctuation must not disable normalization.
   assert.equal(normalizeCleanupText("Я диктую.", "я диктую."), "я диктую");
@@ -604,13 +660,19 @@ test("short inline cleanup removes trailing punctuation and preserves proper-nam
   assert.equal(normalizeCleanupText("как дела", "Как дела?"), "Как дела?");
   assert.equal(normalizeCleanupText("вот это да", "Вот это да!"), "Вот это да!");
   assert.equal(normalizeCleanupText("это не баг а фича", "Это не баг, а фича."), "Это не баг, а фича.");
-  // Clipboard cleanup is not an inline correction; keep the model's text as is.
+  // Clipboard cleanup is not an inline correction: it keeps normal formatting
+  // and receives a normal-formatting prompt, not the short-fragment rule.
+  let clipboardRoute;
   const clipboard = await handle(
     { text: "Ну-ка, почисти буфер", context: appContext },
-    { generate: async () => ({ text: "Готово." }) },
-    { readClipboard: async () => "проверь" },
+    { generate: async route => { clipboardRoute = route; return { text: "Проверь текст." }; } },
+    { readClipboard: async () => "проверь текст." },
   );
-  assert.equal(clipboard.text, "Готово.");
+  assert.equal(clipboard.text, "Проверь текст.");
+  assert.match(clipboardRoute.prompt, /буфера обмена/u);
+  assert.match(clipboardRoute.prompt, /как обычную диктовку/u);
+  assert.doesNotMatch(clipboardRoute.prompt, /коротк/u);
+  assert.ok(clipboardRoute.prompt.endsWith('\n"проверь текст."'));
 });
 
 test("one transport call per routed phrase, requested result, and local failure fallback", async () => {
@@ -644,8 +706,36 @@ test("one transport call per routed phrase, requested result, and local failure 
   assert.equal(story.text, "🙏🤝💖");
   for (const good of ["🙏🤝💖", "🚂", "🐈‍⬛", "👩‍💻🇷🇺"]) assert.equal(isEmojiSequence(good), true, good);
   for (const bad of ["", "🙏 🤝", "🙏, 🤝", "train 🙏", "👩‍🚂", "😀\u200D😀", "🙏🤝💖🚂🙏🤝💖🚂🙏"]) assert.equal(isEmojiSequence(bad), false, JSON.stringify(bad));
-  for (const bad of ["🙏 🤝", " 🙏\n", "🙏\uFEFF", "trained", "👩‍🚂", "🙏🤝💖🚂🙏🤝💖🚂🙏"]) {
+  for (const bad of ["🙏 🤝", "🙏\u200B", "trained", "👩‍🚂", "🙏🤝💖🚂🙏🤝💖🚂🙏"]) {
     assert.equal((await handle({ text: "Ну-ка, смайл история тест", context: appContext }, fake({ text: bad }))).text, COMMAND_INVALID_REPLY, JSON.stringify(bad));
+  }
+});
+
+test("joined emoji stay local and both emoji commands trim surrounding whitespace consistently", async () => {
+  for (const emoji of ["👩‍💻", "🐈‍⬛", "❤️", "1️⃣", "👩‍💻."]) {
+    assert.deepEqual(resolveRoute(emoji, appContext), { kind: "passthrough" }, emoji);
+    let calls = 0;
+    const output = await handle({ text: emoji, context: appContext }, { generate: async () => { calls++; return { text: "wrong" }; } });
+    assert.equal(output.text, emoji, emoji);
+    assert.equal(calls, 0, emoji);
+  }
+  for (const [text, reply, expected] of [
+    ["Ну-ка, смайл поезд", " 🚂\n", "🚂"],
+    ["Ну-ка, смайл поезд", "🚂🚂\n", "🚂🚂"],
+    ["Ну-ка, смайл история поезд", " 🚂\n", "🚂"],
+    ["Ну-ка, смайл история поезд", "🙏🤝💖 \n", "🙏🤝💖"],
+  ]) {
+    const output = await handle({ text, context: appContext }, { generate: async () => ({ text: reply }) });
+    assert.equal(output.text, expected, `${text} ${JSON.stringify(reply)}`);
+  }
+  for (const text of ["Ну-ка, смайл поезд", "Ну-ка, смайл история поезд"]) {
+    let calls = 0;
+    const output = await handle(
+      { text, context: appContext },
+      { generate: async () => { calls++; return { text: "🙏 🤝" }; } },
+    );
+    assert.equal(output.text, COMMAND_INVALID_REPLY, text);
+    assert.equal(calls, 1, text);
   }
 });
 
@@ -694,6 +784,36 @@ test("action-items prompts carry deterministic local date, weekday, time and tim
   assert.deepEqual(payload, { text: "сделать отчёт к пятнице", currentTime: expected });
   assert.match(ACTIONS.action_items.system, /currentTime/);
   assert.match(ACTIONS.answer.system, /currentTime/);
+});
+
+test("long accepted inputs reach action-items, answer and joke prompts without silent truncation", async () => {
+  const long = `${"а".repeat(4100)} СРОК_К_ПЯТНИЦЕ`;
+  let seen;
+  const tasks = { generate: async route => { seen = route; return { text: "• Сделать отчёт к пятнице." }; } };
+  assert.equal((await handle({ text: `Ну-ка, что от меня хотят? ${long}`, context: appContext }, tasks)).text, "• Сделать отчёт к пятнице.");
+  assert.equal(JSON.parse(seen.prompt.slice(ACTIONS.action_items.system.length + 1)).text, long);
+
+  assert.equal((await handle({ text: "Ну-ка, что от меня хотят? буфер", context: appContext }, tasks, { readClipboard: async () => long })).text, "• Сделать отчёт к пятнице.");
+  assert.equal(JSON.parse(seen.prompt.slice(ACTIONS.action_items.system.length + 1)).text, long);
+
+  let answerRoute;
+  const answers = {
+    search: async () => ({ results: [] }),
+    generate: async route => { answerRoute = route; return { text: "Ответ." }; },
+  };
+  await handle({ text: `Ну-ка, отвечай ${long}`, context: appContext }, answers);
+  assert.equal(JSON.parse(answerRoute.prompt.slice(ACTIONS.answer.system.length + 1)).question, long);
+
+  let jokeRoute;
+  const jokes = {
+    search: async () => ({ results: [] }),
+    generate: async route => {
+      jokeRoute = route;
+      return { text: JSON.stringify({ kind: "thought", text: "Мысль. — Автор" }) };
+    },
+  };
+  await handle({ text: `Ну-ка, анекдот ${long}`, context: appContext }, jokes);
+  assert.equal(JSON.parse(jokeRoute.prompt.slice(ACTIONS.joke.system.length + 1)).situation, long);
 });
 
 test("overlong input is kept locally and never calls the model", async () => {

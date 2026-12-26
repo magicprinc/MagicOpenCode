@@ -16,6 +16,7 @@ import {
   hasLinkMarkup,
   MIN_GROUNDED_JOKE_CHARS,
   MAX_JOKE_REPLY_CHARS,
+  MAX_JOKE_RAW_CANDIDATE_CHARS,
 } from "../app/nuka/commands/joke.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
@@ -112,12 +113,68 @@ test("selectJokeCandidates interleaves searches, filters domains and duplicates,
     "Первый анекдот",
     "Третий анекдот",
   ]);
-  assert.equal(selectJokeCandidates(responses, { limit: 2, maxChars: 10 })[0].text.length, 10);
+  assert.equal(selectJokeCandidates(responses, { limit: 2, maxChars: 10 })[0].text, "Текст");
   assert.deepEqual(selectJokeCandidates([null, undefined, {}, { results: "bad" }]), []);
   const linked = selectJokeCandidates([{
     results: [searchResult("https://www.anekdot.ru/id/9/", "Ссылка", "Смотри [тут](https://example.com/a_(b)) и смейся.")],
   }]);
   assert.equal(linked[0].text, "Смотри тут и смейся.");
+});
+
+test("malformed candidates do not claim a dedup key before a valid mirror is considered", () => {
+  const candidates = selectJokeCandidates([{
+    results: [
+      searchResult("https://www.anekdot.ru/id/7/", "Сломанный", "[Broken](./unclosed"),
+      searchResult("https://v3.anekdot.ru/id/7/", "Хороший", "Он проспал будильник и опоздал на работу."),
+    ],
+  }]);
+  assert.deepEqual(candidates, [{ title: "Хороший", text: "Он проспал будильник и опоздал на работу." }]);
+});
+
+test("candidate truncation stops at a complete word and prevents partial-word grounding", () => {
+  const full = "Очень удивительный председатель собрания";
+  const candidates = selectJokeCandidates([{
+    results: [searchResult("https://anekdot.ru/id/8/", "Анекдот", full)],
+  }], { maxChars: 25 });
+  assert.equal(candidates[0].text, "Очень удивительный");
+  assert.equal(isGroundedJoke("Очень удивительный предс", candidates), false);
+  assert.equal(groundedJokeExcerpt("Очень удивительный предс", candidates), "");
+  assert.equal(isGroundedJoke("Очень удивительный", candidates), true);
+  const giant = selectJokeCandidates([{
+    results: [searchResult("https://anekdot.ru/id/9/", "Огромное слово", "Ж".repeat(2000))],
+  }], { maxChars: 1500 })[0];
+  assert.equal(giant.text.length, 1500);
+  assert.equal(isGroundedJoke("Ж".repeat(1500), [giant]), false);
+  const marked = "Очень удивительный предс\u0301едатель собрания";
+  const accentCandidates = selectJokeCandidates([{
+    results: [searchResult("https://anekdot.ru/id/10/", "Ударение", marked)],
+  }], { maxChars: 24 });
+  assert.equal(accentCandidates[0].text, "Очень удивительный");
+  assert.equal(isGroundedJoke("Очень удивительный предс", [{ title: "Анекдот", text: marked }]), false);
+  const accented = "Он снова проспал у окна\u0301.";
+  assert.equal(isGroundedJoke("Он снова проспал у окна\u0301.", [{ title: "Анекдот", text: accented }]), true);
+  assert.equal(groundedJokeExcerpt("Он снова проспал у окна.", [{ title: "Анекдот", text: accented }]), accented);
+});
+
+test("oversized malformed joke candidates are skipped before parsing and later valid candidates reach generation", async () => {
+  const malformed = "[".repeat(MAX_JOKE_RAW_CANDIDATE_CHARS + 1);
+  let generatedPrompt = "";
+  const fake = {
+    search: async () => ({
+      results: [
+        searchResult("https://www.anekdot.ru/id/1/", "Сломанный", malformed),
+        searchResult("https://www.anekdot.ru/id/2/", "Хороший", "Проспал будильник и опоздал на работу."),
+      ],
+    }),
+    generate: async route => {
+      generatedPrompt = route.prompt;
+      return { text: reply("joke", "Проспал будильник и опоздал на работу.") };
+    },
+  };
+  const output = await handle({ text: "Ну-ка, анекдот опоздал на работу", context: appContext }, fake);
+  assert.equal(output.text, "Проспал будильник и опоздал на работу.");
+  const payload = JSON.parse(generatedPrompt.slice(ACTIONS.joke.system.length + 1));
+  assert.deepEqual(payload.candidates, [{ title: "Хороший", text: "Проспал будильник и опоздал на работу." }]);
 });
 
 test("stripLinks removes links while keeping their visible text", () => {
@@ -217,6 +274,15 @@ test("isGroundedJoke accepts verbatim candidate text ignoring punctuation and re
   assert.equal(selectJokeReply(reply("thought", "Мысль от <reader@example.invalid> — Автор"), []), "Мысль от — Автор");
   assert.equal(selectJokeReply(reply("thought", "Мысль от <reader@localhost> — Автор"), []), "Мысль от — Автор");
   assert.equal(selectJokeReply(reply("thought", "Мысль от reader@example.invalid — Автор"), []), "Мысль от — Автор");
+});
+
+test("grounding rejects substring matches that cut a word in half", () => {
+  const candidates = [{ title: "Анекдот", text: "Протест в большой команде." }];
+  assert.equal(isGroundedJoke("тест в большой команде.", candidates), false);
+  assert.equal(groundedJokeExcerpt("тест в большой команде.", candidates), "");
+  assert.equal(isGroundedJoke("Протест в большой команде.", candidates), true);
+  const later = [{ title: "Анекдот", text: "Протест в большой команде. Потом тест в большой команде." }];
+  assert.equal(groundedJokeExcerpt("тест в большой команде.", later), "тест в большой команде.");
 });
 
 test("joke handle strips inline links from candidate text and pasted excerpts", async () => {

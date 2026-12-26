@@ -12,7 +12,7 @@
 // Usage:
 //   node hex/scripts/restore-hex-settings.mjs [--template <file>] [--settings-file <file>] [--hex-bin <hex.com>] [--dry-run]
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { copyFile, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -135,30 +135,73 @@ function runHex(command, args, input) {
 
 /**
  * Back up the exact settings file that Hex CLI will modify, before applying.
- * Missing files are skipped; timestamp suffixes avoid overwriting an earlier backup.
+ * Missing files are skipped. Each backup is created exclusively and retries
+ * with a new suffix on collision, so two same-stamp restores cannot overwrite
+ * each other's snapshot.
  * @param {string} settingsFile
+ * @param {Date} [now]
  */
-async function backupSettings(settingsFile) {
+export async function backupSettings(settingsFile, now = new Date()) {
   if (!existsSync(settingsFile)) return null;
-  const stamp = new Date().toISOString().replace(/[-:]/gu, "").replace(/\..*$/u, "").replace("T", "-");
-  let backup = `${settingsFile}.bak-nuka-restore-${stamp}`;
-  for (let suffix = 1; existsSync(backup); suffix++) backup = `${settingsFile}.bak-nuka-restore-${stamp}-${suffix}`;
-  await copyFile(settingsFile, backup);
-  return backup;
+  const stamp = now.toISOString().replace(/[-:]/gu, "").replace(/\..*$/u, "").replace("T", "-");
+  const base = `${settingsFile}.bak-nuka-restore-${stamp}`;
+  for (let suffix = 0; ; suffix++) {
+    const backup = suffix === 0 ? base : `${base}-${suffix}`;
+    try {
+      await copyFile(settingsFile, backup, constants.COPYFILE_EXCL);
+      return backup;
+    } catch (error) {
+      if (error?.code === "EEXIST") continue;
+      throw error;
+    }
+  }
 }
 
 /**
  * Read the active default mode back through the same Hex CLI used for apply,
  * so the restore verifies the live result rather than only the backup file.
  * @param {string} hexBin
+ * @param {typeof runHex} [runHexCommand]
  */
-function readLiveMode(hexBin) {
-  const parsed = JSON.parse(runHex(hexBin, ["settings", "get", "dictation_processing.default_mode", "--json"]));
+function readLiveMode(hexBin, runHexCommand = runHex) {
+  const parsed = JSON.parse(runHexCommand(hexBin, ["settings", "get", "dictation_processing.default_mode", "--json"]));
   const entry = parsed?.settings?.[0];
   if (entry?.key !== "dictation_processing.default_mode" || !entry.value) {
     throw new Error("Unexpected Hex settings get reply");
   }
   return entry.value;
+}
+
+/**
+ * Validate the template, back up the target settings file, apply the template
+ * through Hex CLI, and verify the readback. Dependencies are injectable so
+ * concurrent same-stamp restores can be tested against a fake CLI without
+ * touching the real Hex settings.
+ * @param {{ template: unknown, settingsFile: string, hexBin: string, now?: Date, runHexCommand?: typeof runHex, log?: (message: string) => void }} options
+ */
+export async function restoreHexSettings({
+  template,
+  settingsFile,
+  hexBin,
+  now = new Date(),
+  runHexCommand = runHex,
+  log = console.log,
+}) {
+  validateTemplate(template);
+  const backup = await backupSettings(settingsFile, now);
+  if (backup) log(`Backup: ${backup}`);
+  const reply = JSON.parse(runHexCommand(hexBin, ["settings", "apply", "-", "--json"], JSON.stringify(template)));
+  if (reply.status !== "done") throw new Error(`Hex settings apply did not finish: ${JSON.stringify(reply).slice(0, 300)}`);
+  const live = readLiveMode(hexBin, runHexCommand);
+  const expected = template["dictation_processing.default_mode"];
+  if (live.name !== expected.name ||
+      JSON.stringify(live.transformations) !== JSON.stringify(expected.transformations) ||
+      live.replacements.length !== expected.replacements.length ||
+      JSON.stringify(live.replacements) !== JSON.stringify(expected.replacements)) {
+    throw new Error("Readback mismatch after applying the template; backup is preserved");
+  }
+  log(`Restored and verified: ${live.replacements.length} replacements, transformations: ${live.transformations.join(", ")}.`);
+  return { backup, live };
 }
 
 async function main() {
@@ -175,19 +218,11 @@ async function main() {
     console.log("Dry run: validation passed; no settings were changed.");
     return;
   }
-  const backup = await backupSettings(options.settingsFile);
-  if (backup) console.log(`Backup: ${backup}`);
-  const reply = JSON.parse(runHex(options.hexBin, ["settings", "apply", "-", "--json"], JSON.stringify(template)));
-  if (reply.status !== "done") throw new Error(`Hex settings apply did not finish: ${JSON.stringify(reply).slice(0, 300)}`);
-  const live = readLiveMode(options.hexBin);
-  const expected = template["dictation_processing.default_mode"];
-  if (live.name !== expected.name ||
-      JSON.stringify(live.transformations) !== JSON.stringify(expected.transformations) ||
-      live.replacements.length !== expected.replacements.length ||
-      JSON.stringify(live.replacements) !== JSON.stringify(expected.replacements)) {
-    throw new Error("Readback mismatch after applying the template; backup is preserved");
-  }
-  console.log(`Restored and verified: ${live.replacements.length} replacements, transformations: ${live.transformations.join(", ")}.`);
+  await restoreHexSettings({
+    template,
+    settingsFile: options.settingsFile,
+    hexBin: options.hexBin,
+  });
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

@@ -3,6 +3,9 @@
 // personal data here. Invariants are intentionally observable and conservative:
 // they catch wrong routes, lost meaning markers, forbidden preambles and format
 // breakage without pretending to measure subjective quality perfectly.
+const ACTION_ITEMS_TASK_PATTERN = "(?:[Зз]акончить|[Зз]авершить|[Пп]одготовить|[Сс]делать|[Сс]дать)[^\\n]{0,100}[Оо]тч[её]т|[Оо]тч[её]т[^\\n]{0,100}(?:[Зз]акончить|[Зз]авершить|[Пп]одготовить|[Сс]делать|[Сс]дать)";
+const ACTION_ITEMS_DEADLINE_PATTERN = "(?:31[\\s.-]*декабря[\\s.-]*2026|31\\.12\\.2026|2026-12-31)";
+
 export const SYNTHETIC_CASES = Object.freeze([
   {
     id: "cleanup-mixed",
@@ -47,6 +50,18 @@ export const SYNTHETIC_CASES = Object.freeze([
     action: "cleanup",
     text: "проверь",
     exact: "проверь",
+  },
+  {
+    id: "cleanup-single-word-asr",
+    action: "cleanup",
+    text: "Проверь.",
+    exact: "проверь",
+  },
+  {
+    id: "cleanup-proper-name",
+    action: "cleanup",
+    text: "Москва.",
+    exact: "Москва",
   },
   {
     id: "cleanup-short-fragment",
@@ -184,8 +199,9 @@ export const SYNTHETIC_CASES = Object.freeze([
   {
     id: "action-items",
     action: "action_items",
-    text: "Ну-ка, что от меня хотят? Закончить отчёт к пятнице и ответить на вопросы клиента.",
-    mustMatch: ["[А-Яа-я]"],
+    text: "Ну-ка, что от меня хотят? Закончить отчёт до 31 декабря 2026 года.",
+    mustMatch: [ACTION_ITEMS_TASK_PATTERN, ACTION_ITEMS_DEADLINE_PATTERN],
+    mustMatchSameItem: [[ACTION_ITEMS_TASK_PATTERN, ACTION_ITEMS_DEADLINE_PATTERN]],
     maxLength: 400,
   },
   {

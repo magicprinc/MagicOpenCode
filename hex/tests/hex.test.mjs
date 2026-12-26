@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { deploy, renderHexConfig } from "../scripts/deploy-hex.mjs";
-import { SECRET_KEY_PATTERN, validateTemplate } from "../scripts/restore-hex-settings.mjs";
+import { SECRET_KEY_PATTERN, validateTemplate, restoreHexSettings } from "../scripts/restore-hex-settings.mjs";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const hexRoot = join(testDir, "..");
@@ -68,6 +68,43 @@ test("Hex settings template is valid, contains the full replacement set and no s
     const draft = structuredClone(template);
     mutate(draft);
     assert.throws(() => validateTemplate(draft), expected);
+  }
+});
+
+test("concurrent same-stamp restores keep distinct backup snapshots through a fake CLI", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "nuka-restore-race-"));
+  try {
+    const template = JSON.parse(await readFile(hexTemplatePath, "utf8"));
+    const settingsFile = join(temp, "settings.json");
+    const initial = JSON.stringify({ personal: "keep me" });
+    await writeFile(settingsFile, initial, "utf8");
+    let applied = null;
+    const runHexCommand = (_command, args, input) => {
+      assert.equal(args[0], "settings");
+      if (args[1] === "apply") {
+        applied = JSON.parse(input);
+        return JSON.stringify({ status: "done" });
+      }
+      if (args[1] === "get") {
+        return JSON.stringify({
+          settings: [{ key: "dictation_processing.default_mode", value: applied["dictation_processing.default_mode"] }],
+        });
+      }
+      throw new Error(`Unexpected Hex CLI args: ${args.join(" ")}`);
+    };
+    const now = new Date("2026-12-26T12:00:00.000Z");
+    const [first, second] = await Promise.all([
+      restoreHexSettings({ template, settingsFile, hexBin: "fake-hex", now, runHexCommand, log: () => {} }),
+      restoreHexSettings({ template, settingsFile, hexBin: "fake-hex", now, runHexCommand, log: () => {} }),
+    ]);
+    assert.ok(first.backup && second.backup);
+    assert.notEqual(first.backup, second.backup);
+    const backups = (await readdir(temp)).filter(name => name.startsWith("settings.json.bak-nuka-restore-"));
+    assert.equal(backups.length, 2);
+    const snapshots = await Promise.all(backups.map(name => readFile(join(temp, name), "utf8")));
+    assert.deepEqual(snapshots, [initial, initial]);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
   }
 });
 

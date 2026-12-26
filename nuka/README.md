@@ -8,7 +8,7 @@ Hold a key, speak naturally, and get clean text or useful actions back in the fo
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26.15-339933?logo=node.js&logoColor=white">
   <img alt="OpenCode 2.6.7" src="https://img.shields.io/badge/OpenCode-2.6.7-111111">
   <img alt="Hex 3.9.1" src="https://img.shields.io/badge/Hex-3.9.1-5B5BD6">
-  <img alt="Tests 103 passing" src="https://img.shields.io/badge/tests-103%20passing-2EA043">
+  <img alt="Tests 113 passing" src="https://img.shields.io/badge/tests-113%20passing-2EA043">
 </p>
 
 ## Highlights
@@ -31,7 +31,7 @@ Hold **Right Shift**, speak, release. Hex pastes the result into the field that 
 | `Ну-ка, переведи <text>` / `перевод` / `перевести` | Natural English translation for engineers | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, по-русски` / `объясни` / `объяснить <text>` | Translate into Russian and explain plainly, including LinkedIn Jargon/HR buzzwords and technical terms | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, перефразируй` / `перефразировать` / `переформулируй <text>` | Remove rudeness, fix grammar, dress the phrase in polite, expert-level wording | `openai/gpt-6.2-sol#high` |
-| `Ну-ка, кратко` / `саммари` / `суммари <text>` | Short, structured summary of text or a fetched page | `openai/gpt-6.2-sol#high` |
+| `Ну-ка, кратко` / `саммари` / `суммари` / `summary <text>` | Short, structured summary of text or a fetched page | `openai/gpt-6.2-sol#high` |
 | `Ну-ка, отформатируй` / `отформатировать` / `форматируй <text>` | Clean and format text with paragraphs, lists, light Markdown where useful and a few fitting emojis for informal text; ready to paste into chat or documents | `deepseek/deepseek-flash#low` |
 | `Ну-ка, смайл <description>` / `смайлик` / `эмоджи` / `эмодзи` | 1–8 standard RGI emoji, one or a short sequence | `deepseek/deepseek-flash#low` |
 | `Ну-ка, смайл история <story>` | Creatively render a short story as 1–8 concatenated RGI emoji (for example `🙏🤝💖`) | `deepseek/deepseek-flash#low` |
@@ -52,11 +52,11 @@ Primary and optional fallback model references live in `app/nuka/models.json`, i
 
 Right Shift dictation is also used to fix one or a few words inside an already typed sentence. Cleanup post-processing in `app/nuka/routing/cleanup.mjs` keeps those short inline inputs from becoming standalone sentences:
 
-- **One word** — terminal punctuation is removed; ordinary words are lowercase for inline insertion, while proper names, acronyms and product names keep the model's capitalization (`Москва`, `Андрей`, `GitHub`, `Kafka`, `SMS`).
+- **One word** — model-added terminal punctuation is removed; ordinary words are lowercase for inline insertion, while proper names, acronyms and product names keep the model's capitalization (`Москва`, `Андрей`, `GitHub`, `Kafka`, `SMS`). Explicit source punctuation suffixes (`?`/`!` and command/code `:`/`;`, including sequences such as `?!`) are preserved, so `Да?` → `да?`, `git show HEAD:` and `./run.sh;` stay unchanged.
 - **2–3 words** — trailing sentence punctuation is removed and the model's casing is preserved unless it returned an explicit question or exclamation (`?`/`!`); for example, `Да.` → `да`, `Я согласен.` → `я согласен`, `проверь смс` → `проверь SMS`, while `как дела` may stay `Как дела?`.
-- **4+ words or clipboard cleanup** — normal sentence formatting is preserved.
+- **4+ words or clipboard cleanup** — normal sentence formatting is preserved; clipboard cleanup receives a normal-formatting prompt rather than the short-fragment insertion rule.
 
-Hex's local ASR can already add capitalization and a period before Nuka sees the text, so short-input detection uses word count rather than trusting source punctuation. The cleanup prompt classifies ordinary short words versus proper names, and the local step deterministically removes trailing punctuation for 1–3-word fragments without overriding proper-name capitalization.
+Hex's local ASR can already add capitalization and a period before Nuka sees the text, so short-input detection uses word count rather than trusting ASR-added period/comma. The cleanup prompt classifies ordinary short words versus proper names, and the local step deterministically removes ordinary trailing punctuation for 1–3-word fragments while preserving source-significant punctuation and proper-name capitalization.
 
 ### Using the clipboard
 
@@ -124,7 +124,7 @@ flowchart LR
 - **OpenCode** is never launched or restarted by Nuka. `opencode.mjs` reads the running service registration, probes `/api/info` for process identity, then shares one end-to-end deadline across discovery, optional `POST /api/websearch` calls, and the stateless `POST /api/experimental/generate/text` call (plus one fallback attempt only for a verified provider/model failure). No agent session or shell/file tool is created.
 - **Web-grounded commands.** `отвечай` normalizes the dictated question into a search query in local code, sends up to 5 bounded sources and the local date/weekday/time/timezone as JSON data to Sol High, and filters citations afterwards so only supplied source URLs remain; if search fails or finds nothing, the model answers from its own knowledge. `анекдот` runs two searches in parallel (a `site:anekdot.ru` query and a broad «анекдот …» query), filters results to a curated allowlist of popular Russian joke sites, deduplicates mirror pages by canonical source ID, strips link markup (Markdown inline/image/reference links with nested labels or relative destinations, HTML anchors/images, URL and email autolinks, bare URLs and email addresses) from candidate text and from both joke and thought replies, interleaves and bounds candidates, and asks Sol High for `{"kind":"joke"|"thought","text":"…"}`. A `joke` reply is accepted only when it matches candidate text verbatim (ignoring punctuation and case) with a meaningful length; the returned text is the matched source excerpt, never the model's Markdown wrapper or a link. Otherwise the command fails closed. A `thought` reply is accepted as the fallback after link stripping and a final link-markup guard. `что от меня хотят?` also receives the local date/weekday/time/timezone for relative deadlines.
 - **Budgets:** the Node helper gets 27 s, its parent `execFile` 29 s, and the Hex transform 30 s. Each web search is capped at 6 s and reserves up to 10 s of the remaining shared deadline for generation, so one stalled search cannot starve the other candidate or the fallback answer.
-- **Lazy URL dependencies:** Turndown, LinkeDOM and ipaddr.js are imported only on the URL branch, so ordinary dictation pays no startup cost for them.
+- **Lazy URL dependencies:** `ipaddr.js` is imported only on the URL branch, and Turndown/LinkeDOM only inside the conversion worker, so ordinary dictation and plain-text fetches do not load HTML conversion dependencies in the parent process.
 
 ## Security model
 
@@ -138,8 +138,8 @@ flowchart LR
 | Response | 2 MiB body cap (declared and streamed), 5 s total fetch budget including DNS, only HTML/XHTML/plain text/Markdown, no JavaScript execution. |
 | Conversion | Inert Linkedom DOM cleanup + Turndown in a worker that is terminated when the deadline expires; final Markdown capped at 20,000 characters. |
 | Prompt boundary | Page, clipboard, web-search snippets and candidate jokes are JSON-encoded data; re-routing page text is impossible; task fields are stripped of HTML/links and Markdown-escaped before append. |
-| Web search | Only `отвечай` and `анекдот` call OpenCode's configured search provider; queries and result counts are bounded, snippets are capped (≤1,500 chars ×10 for jokes, ≤1,200 chars ×5 for answers), joke candidates must belong to the curated Russian joke-site allowlist, link markup is stripped (labels kept) from candidates and both joke/thought replies before a fail-closed link guard, citation URLs are kept intact up to 2,048 chars and longer ones are omitted, and each search is capped at 6 s with a generation reserve. |
-| Output | Model output is validated (1–8 concatenated RGI emoji graphemes for both `смайл` and `смайл история`; single visible non-whitespace grapheme for Unicode, rejecting zero-width, default-ignorable and combining-only characters; task JSON; strict JSON grounded in candidate text for jokes, returning the plain verbatim source excerpt without model Markdown or links; non-empty text); answer citations are limited to supplied source URLs; provider error bodies are never shown — failures are classified as timeout, unavailable service, model error or invalid reply. |
+| Web search | Only `отвечай` and `анекдот` call OpenCode's configured search provider; queries and result counts are bounded, raw joke snippets over 8,000 chars are skipped before link parsing, retained snippets are capped at complete-word boundaries when possible (≤1,500 chars ×10 for jokes, ≤1,200 chars ×5 for answers) with mid-word cutoffs rejected during grounding, joke candidates must belong to the curated Russian joke-site allowlist, malformed residual link markup is rejected before deduplication, link markup is stripped (labels kept) from candidates and both joke/thought replies before a fail-closed link guard, joke grounding requires word boundaries, citation URLs are kept intact up to 2,048 chars and longer ones are omitted, and each search is capped at 6 s with a generation reserve. |
+| Output | Model output is validated (1–8 concatenated RGI emoji graphemes for both `смайл` and `смайл история` after trimming surrounding whitespace; standalone RGI emoji and joined sequences pass through locally without a model call; single visible non-whitespace grapheme for Unicode, rejecting zero-width, default-ignorable and combining-only characters; task JSON; strict JSON grounded in candidate text for jokes, returning the plain verbatim source excerpt without model Markdown or links; non-empty text); answer citations are limited to supplied source URLs and reference/unknown links collapse to plain labels; accepted text up to `MAX_INPUT_CHARS` is sent in full, without silent 4,000-character truncation; provider error bodies are never shown — failures are classified as timeout, unavailable service, model error or invalid reply. |
 | Inbox | Kernel-managed exclusive named-pipe/abstract-socket lease held by the writer and released on process death, append-only write, unique anchor selection inside the critical section. |
 
 ### LinkedIn/HR style
@@ -156,11 +156,11 @@ app/
     models.json              Primary and optional fallback model references per profile
     routing/
       route.mjs              Prefix/action parser and inline-vs-clipboard source
+      emoji.mjs              Shared 1–8 RGI emoji sequence validator
       cleanup.mjs            Short inline cleanup post-processing (casing, trailing punctuation)
       prompts.mjs            Prompts and exact model/variant references
     opencode/
       opencode.mjs           Service discovery, one generation, optional websearch
-      deps.mjs               ESM exports from declared package dependencies
     inputs/
       argument.mjs           PowerShell clipboard reader and URL classification
       web.mjs                SSRF-safe fetch, DNS pinning, redirects, body limits
@@ -200,7 +200,7 @@ package.json                 Test/lint/check scripts
 - **Node.js** 26.15.1 and **PowerShell 7** available in `PATH` (`node`, `pwsh`; verified with Node.js 26.15.1 and PowerShell 7.7.1).
 - **pnpm** available for dependency installation. The URL/`буфер` dependencies are declared in `nuka/package.json` and pinned in `nuka/pnpm-lock.yaml`: `turndown@7.2.5`, `linkedom@0.18.15`, `ipaddr.js@2.5.0`.
 
-`app/nuka/opencode/deps.mjs` uses bare imports; `nuka/package.json` and `pnpm-lock.yaml` are deployed with the helper and production dependencies are installed in a staging directory before publishing. The OpenCode transport no longer imports `@opencode/client`; `app/nuka/models.json` holds primary and optional fallback model references.
+`app/nuka/inputs/web.mjs` imports `ipaddr.js` for address validation, while `app/nuka/inputs/convert.mjs` imports `turndown` and `linkedom` only inside the conversion worker, so plain-text fetches do not load HTML dependencies in the parent process. `nuka/package.json` and `pnpm-lock.yaml` are deployed with the helper and production dependencies are installed in a staging directory before publishing. The OpenCode transport no longer imports `@opencode/client`; `app/nuka/models.json` holds primary and optional fallback model references.
 
 For DeepSeek, the local OpenCode config should expose all four reasoning variants:
 
@@ -281,7 +281,7 @@ eslint app tests scripts eval
 
 For a manual live prompt evaluation against running OpenCode (synthetic phrases only): `node eval/run-live-eval.mjs [--only <case-id>]`.
 
-Current verification: **103/103 tests passing**, Biome and ESLint clean, syntax checks pass. Strict TypeScript checks pass for pure routing/prompt/joke/research/search-query/temporal modules; check command: `tsc --noEmit --allowJs --checkJs --strict --target esnext --module nodenext --moduleResolution nodenext --resolveJsonModule --skipLibCheck app/nuka/routing/prompts.mjs app/nuka/routing/route.mjs app/nuka/routing/cleanup.mjs app/nuka/routing/temporal.mjs app/nuka/commands/joke.mjs app/nuka/commands/research.mjs app/nuka/commands/search-query.mjs` (exit 0; not part of `pnpm check`).
+Current verification: **113/113 tests passing**, Biome and ESLint clean, syntax checks pass. Strict TypeScript checks pass for pure routing/prompt/joke/research/search-query/temporal modules; check command: `tsc --noEmit --allowJs --checkJs --strict --target esnext --module nodenext --moduleResolution nodenext --resolveJsonModule --skipLibCheck app/nuka/routing/prompts.mjs app/nuka/routing/route.mjs app/nuka/routing/emoji.mjs app/nuka/routing/cleanup.mjs app/nuka/routing/temporal.mjs app/nuka/commands/joke.mjs app/nuka/commands/research.mjs app/nuka/commands/search-query.mjs` (exit 0; not part of `pnpm check`).
 
 ## Current scope and limitations
 
@@ -289,7 +289,7 @@ Current verification: **103/103 tests passing**, Biome and ESLint clean, syntax 
 - Translation is Russian → English; `по-русски` handles the reverse direction and explanations.
 - Nuka does not run OpenCode agent sessions or shell/file tools. Text commands use stateless `generate.text`; `отвечай` and `анекдот` additionally use OpenCode's configured `/api/websearch` endpoint; URL fetching, clipboard reading and `INBOX.md` writing are local, audited code.
 - `отвечай` and `анекдот` depend on the search provider configured in OpenCode (Exa in the verified setup) and its quota; without search results they gracefully fall back to model knowledge or a wise thought. Web sources are never fetched directly by these two commands — they see only bounded snippets returned by the search provider.
-- `смайл` and `смайл история` share one validator for 1–8 concatenated RGI emoji graphemes (for example `🐈‍⬛`); it rejects prose, separators, non-RGI ZWJ sequences, standalone modifiers and out-of-range counts. Unicode validation accepts exactly one non-whitespace grapheme cluster with a visible base and rejects plain ASCII letters/digits plus invisible format, default-ignorable and combining-only characters (including U+200B and U+3164).
+- `смайл` and `смайл история` share one validator for 1–8 concatenated RGI emoji graphemes (for example `🐈‍⬛`); both trim surrounding whitespace consistently and reject prose, inner separators, non-RGI ZWJ sequences, standalone modifiers and out-of-range counts. Standalone complete emoji, including joined sequences, remain local without a model call. Unicode validation accepts exactly one non-whitespace grapheme cluster with a visible base and rejects plain ASCII letters/digits plus invisible format, default-ignorable and combining-only characters (including U+200B and U+3164).
 - For `анекдот`, a joke that cannot be grounded verbatim in the fetched search snippets is rejected with the standard command-failure message; the model is not asked to retry. The fallback wise thought is model-generated and its attribution is not independently verified.
 - Provider latency varies (typically ~0.5–2 s for thinking-disabled cleanup); `отвечай` and `анекдот` add a search round trip. OpenCode may internally retry a provider request during overload, which Nuka does not control.
 - Prompt quality audit and further prompt experiments are intentionally postponed until the core feature set is complete.

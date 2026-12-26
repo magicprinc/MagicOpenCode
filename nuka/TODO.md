@@ -163,7 +163,7 @@ Current prompts live in `app/nuka/routing/prompts.mjs`; search/candidate helpers
 - [x] Validate answer citations against supplied source URLs in code; strip or flag any URL the model returns outside that set.
 - [ ] Add `hex/scripts/export-hex-settings.mjs` to regenerate `hex/settings.template.json` from live Hex settings using an explicit whitelist and secret-key guard, plus a sync check test.
 - [ ] Add `scripts/merge-opencode-template.mjs` to merge `providers.deepseek` and `websearch` from `config/opencode/opencode.template.json` into the live `opencode.json` with backup/validation, preserving personal agents, plugins, MCP and credentials.
-- [ ] Add `scripts/verify-environment.mjs`: check Hex/OpenCode/Node/PowerShell versions, absolute pnpm paths in `opencode/deps.mjs` and `opencode/opencode.mjs`, template secret scan, SHA-256 of deployed files and `hex commands check`.
+- [ ] Add `scripts/verify-environment.mjs`: check Hex/OpenCode/Node/PowerShell versions, module dependency imports in `inputs/web.mjs`, `inputs/convert.mjs` and `opencode/opencode.mjs`, template secret scan, SHA-256 of deployed files and `hex commands check`.
 - [ ] Put deterministic output post-processing in code: trim, strip accidental outer code fences, strip formulaic preambles, normalize whitespace and verify required shapes before considering any model retry. (Trim/whitespace/JSON/symbol/link guards implemented; full-answer fence/preamble cleanup still open.)
 - [x] Keep command trigger normalization (prefix variants, `юникод`/`Unicode`, LinkedIn speech variants) in code, not in prompts.
 - [ ] Record local latency/failure categories without storing user text, so optimization decisions rely on measurements; add a tiny summary report script for p50/p95 and failure rate.

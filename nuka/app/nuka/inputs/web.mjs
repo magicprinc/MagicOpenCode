@@ -5,11 +5,8 @@ import http from "node:http";
 import https from "node:https";
 import { lookup as defaultLookup } from "node:dns/promises";
 import { Worker } from "node:worker_threads";
-import { ipaddr } from "../opencode/deps.mjs";
-import { htmlToMarkdown } from "./convert.mjs";
+import ipaddr from "ipaddr.js";
 import { UserError } from "./argument.mjs";
-
-export { htmlToMarkdown };
 
 export const FETCH_TIMEOUT_MS = 5000;
 export const MAX_REDIRECTS = 3;

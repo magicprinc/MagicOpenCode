@@ -106,9 +106,10 @@ function runPnpmInstall(stageDir) {
 
 /** Verify the staged helper can load its dependencies and run under the configured Node executable. */
 function verifyInstalledDeps(stageDir, node) {
-  const moduleUrl = pathToFileURL(join(stageDir, "opencode", "deps.mjs")).href;
-  const script = "const m = await import(process.argv[1]); for (const name of ['TurndownService','parseHTML','ipaddr']) if (!m[name]) process.exit(1);";
-  const deps = spawnSync(node, ["--input-type=module", "--eval", script, moduleUrl], {
+  const webUrl = pathToFileURL(join(stageDir, "inputs", "web.mjs")).href;
+  const convertUrl = pathToFileURL(join(stageDir, "inputs", "convert.mjs")).href;
+  const script = "const web = await import(process.argv[1]); const convert = await import(process.argv[2]); if (typeof web.isPublicAddress !== 'function' || typeof convert.htmlToMarkdown !== 'function') process.exit(1);";
+  const deps = spawnSync(node, ["--input-type=module", "--eval", script, webUrl, convertUrl], {
     cwd: stageDir,
     encoding: "utf8",
     timeout: 30000,

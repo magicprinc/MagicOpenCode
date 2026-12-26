@@ -4,10 +4,10 @@ import { EventEmitter } from "node:events";
 import http from "node:http";
 
 import { extractSingleHttpUrl, readClipboardText, UserError } from "../app/nuka/inputs/argument.mjs";
+import { htmlToMarkdown } from "../app/nuka/inputs/convert.mjs";
 import {
   isPublicAddress,
   validateHttpUrl,
-  htmlToMarkdown,
   fetchPageAsMarkdown,
   requestPinned,
   convertWithDeadline,

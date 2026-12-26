@@ -8,6 +8,10 @@
 const WORD = /[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu;
 const TRAILING_SENTENCE_PUNCTUATION = /[\s.!?,;:…]+$/u;
 const QUESTION_OR_EXCLAMATION_END = /[?!]$/u;
+// Explicit source punctuation that carries meaning in a short inline fragment:
+// questions/exclamations and command/code delimiters such as `git show HEAD:`
+// or `./run.sh;`, including combinations like `?!`.
+const SOURCE_SIGNIFICANT_SUFFIX = /([?!:;]+)$/u;
 // Standalone paths, file names, versioned identifiers and qualified names must
 // not be stripped as if they were a prose fragment.
 const STANDALONE_LITERAL = /^(?:[A-Za-z]:[\\/]|[^\s]*[\\/][^\s]*|[^\s]+\.[A-Za-z0-9]{1,16})$/u;
@@ -24,19 +28,36 @@ export function wordCount(text) {
  * Short inline dictation is treated as a correction, not a standalone sentence:
  * for 1–3 words remove trailing sentence punctuation while preserving the
  * model's casing so proper names (Москва, Андрей) stay capitalized and ordinary
- * words stay lowercase as requested by the prompt. Preserve a returned
- * question/exclamation for 2–3 words and leave longer dictation alone.
+ * words stay lowercase as requested by the prompt. Explicit source suffixes
+ * (`?`, `!`, `:`, `;` and sequences such as `?!`) are restored even for one
+ * word or a standalone literal, so `Да?` keeps its question mark,
+ * `git show HEAD:` keeps its colon and `./run.sh;` keeps its semicolon, while
+ * model-added marks on a plain one-word fragment are stripped. Preserve a
+ * returned question/exclamation for 2–3 words and leave longer dictation alone.
  * @param {string} input
  * @param {string} output
  * @returns {string}
  */
 export function normalizeCleanupText(input, output) {
   const trimmed = output.trim();
+  if (!trimmed) return trimmed;
   const source = typeof input === "string" ? input.trim() : "";
-  if (STANDALONE_LITERAL.test(source)) return trimmed;
+  const sourceSuffix = SOURCE_SIGNIFICANT_SUFFIX.exec(source)?.[1] ?? "";
+  if (STANDALONE_LITERAL.test(source)) {
+    // Literal file names may contain punctuation such as `./release.;`, so
+    // compare and restore the complete source trailing punctuation sequence.
+    const literalSuffix = TRAILING_SENTENCE_PUNCTUATION.exec(source)?.[0] ?? "";
+    const outputSuffix = TRAILING_SENTENCE_PUNCTUATION.exec(trimmed)?.[0] ?? "";
+    if (!literalSuffix || outputSuffix === literalSuffix) return trimmed;
+    const stripped = trimmed.replace(TRAILING_SENTENCE_PUNCTUATION, "");
+    return stripped ? `${stripped}${literalSuffix}` : trimmed;
+  }
   const words = wordCount(input);
   if (words === 0 || words > 3) return trimmed;
-  if (words > 1 && QUESTION_OR_EXCLAMATION_END.test(trimmed)) return trimmed;
+  if (!sourceSuffix && words > 1 && QUESTION_OR_EXCLAMATION_END.test(trimmed)) return trimmed;
   const stripped = trimmed.replace(TRAILING_SENTENCE_PUNCTUATION, "");
-  return stripped || trimmed;
+  if (!stripped) return trimmed;
+  // Explicit source punctuation wins over a model-added or missing final mark;
+  // for a plain source marker only model-returned explicit marks survive above.
+  return sourceSuffix ? `${stripped}${sourceSuffix}` : stripped;
 }

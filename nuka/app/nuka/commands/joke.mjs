@@ -13,9 +13,21 @@ export const JOKE_SITES = Object.freeze([
 ]);
 export const MAX_JOKE_TOPIC_CHARS = 240;
 export const MAX_JOKE_CANDIDATES = 10;
+// Bound raw search snippets before synchronous Markdown parsing; snippets much
+// larger than a search result are not useful joke candidates.
+export const MAX_JOKE_RAW_CANDIDATE_CHARS = 8000;
 export const MAX_JOKE_CANDIDATE_CHARS = 1500;
 export const MIN_GROUNDED_JOKE_CHARS = 16;
 export const MAX_JOKE_REPLY_CHARS = 4000;
+// Combining marks belong to the surrounding word for boundary checks, so a
+// cutoff before a combining accent cannot create a false word boundary.
+const WORD_CHAR_BEFORE = /[\p{L}\p{N}\p{M}]$/u;
+const WORD_CHAR_AFTER = /^[\p{L}\p{N}\p{M}]/u;
+const COMBINING_MARK = /^\p{M}$/u;
+// Candidates truncated inside a single long word cannot be represented by a
+// complete-word cut; remember their cutoff so grounding cannot accept a match
+// ending at that partial word.
+const CANDIDATE_CUTOFFS = new WeakMap();
 
 /** @typedef {{ kind: "joke" | "thought", text: string }} JokeReply */
 
@@ -30,69 +42,113 @@ function normalizeForGrounding(value) {
 }
 
 /**
- * Find the matching closing bracket for a Markdown link label or destination,
- * honoring nesting and backslash escapes, or return -1 when it is not closed.
+ * Precompute matching closing positions for one delimiter kind in linear time,
+ * so repeated unmatched or nested brackets cannot trigger quadratic rescans.
  * @param {string} text
- * @param {number} start
  * @param {string} open
  * @param {string} close
- * @returns {number}
+ * @returns {Map<number, number>}
  */
-function findMatchingBracket(text, start, open, close) {
-  let depth = 0;
-  for (let index = start; index < text.length; index++) {
+function buildDelimiterMap(text, open, close) {
+  const stack = [];
+  const matches = new Map();
+  for (let index = 0; index < text.length; index++) {
     const char = text[index];
     if (char === "\\") {
       index++;
       continue;
     }
-    if (char === open) depth++;
-    else if (char === close) {
-      depth--;
-      if (depth === 0) return index;
-    }
+    if (char === open) stack.push(index);
+    else if (char === close && stack.length > 0) matches.set(stack.pop(), index);
   }
-  return -1;
+  return matches;
 }
 
 /**
  * Replace Markdown inline/reference links and images with their visible label.
- * The scanner supports nested brackets in labels and nested parentheses in
- * absolute or relative destinations, which regex replacements miss.
+ * Builds delimiter maps once and processes nested label ranges iteratively, so
+ * scanning stays linear even for deeply nested linked labels.
  * @param {string} input
  * @returns {string}
  */
 function stripMarkdownLinks(input) {
+  const square = buildDelimiterMap(input, "[", "]");
+  const round = buildDelimiterMap(input, "(", ")");
   let output = "";
-  let index = 0;
-  while (index < input.length) {
-    const char = input[index];
-    if (char === "\\") {
-      output += input.slice(index, index + 2);
-      index += 2;
-      continue;
-    }
-    const image = char === "!" && input[index + 1] === "[";
-    if (char === "[" || image) {
-      const openLabel = image ? index + 1 : index;
-      const closeLabel = findMatchingBracket(input, openLabel, "[", "]");
-      if (closeLabel > openLabel) {
-        const next = input[closeLabel + 1];
-        if (next === "(" || next === "[") {
-          const closeTarget = findMatchingBracket(input, closeLabel + 1, next, next === "(" ? ")" : "]");
-          if (closeTarget > closeLabel + 1) {
-            const label = input.slice(openLabel + 1, closeLabel);
-            output += stripMarkdownLinks(label);
-            index = closeTarget + 1;
-            continue;
+  /** @type {Array<[number, number]>} */
+  const ranges = [[0, input.length]];
+  while (ranges.length > 0) {
+    const range = ranges.pop();
+    if (!range) break;
+    const [start, end] = range;
+    let index = start;
+    while (index < end) {
+      const char = input[index];
+      if (char === "\\") {
+        output += input.slice(index, Math.min(index + 2, end));
+        index += 2;
+        continue;
+      }
+      const image = char === "!" && index + 1 < end && input[index + 1] === "[";
+      if (char === "[" || image) {
+        const openLabel = image ? index + 1 : index;
+        const closeLabel = square.get(openLabel) ?? -1;
+        if (closeLabel > openLabel && closeLabel < end) {
+          const next = closeLabel + 1 < end ? input[closeLabel + 1] : "";
+          if (next === "(" || next === "[") {
+            const closeTarget = (next === "(" ? round : square).get(closeLabel + 1) ?? -1;
+            if (closeTarget > closeLabel + 1 && closeTarget < end) {
+              if (closeTarget + 1 < end) ranges.push([closeTarget + 1, end]);
+              if (closeLabel > openLabel + 1) ranges.push([openLabel + 1, closeLabel]);
+              index = end;
+              break;
+            }
           }
         }
       }
+      output += char;
+      index++;
     }
-    output += char;
-    index++;
   }
   return output;
+}
+
+/**
+ * Extend a matched source range through any combining marks attached to its
+ * final letter, so an accented word is not mistaken for a partial word.
+ * @param {string} text
+ * @param {number} index
+ * @returns {number}
+ */
+function extendThroughCombiningMarks(text, index) {
+  let end = index;
+  while (end < text.length) {
+    const codePoint = text.codePointAt(end);
+    if (codePoint === undefined) break;
+    const char = String.fromCodePoint(codePoint);
+    if (!COMBINING_MARK.test(char)) break;
+    end += char.length;
+  }
+  return end;
+}
+
+/**
+ * Truncate a candidate at a complete-word boundary when one exists before the
+ * cap. If the prefix is one giant word, keep the capped prefix and report a
+ * mid-word cutoff so grounding rejects matches ending at that partial word.
+ * @param {string} text
+ * @param {number} maxChars
+ * @returns {{ text: string, midWordCut: boolean }}
+ */
+function truncateCandidateText(text, maxChars) {
+  if (maxChars <= 0) return { text: "", midWordCut: false };
+  if (text.length <= maxChars) return { text, midWordCut: false };
+  let end = maxChars;
+  if (WORD_CHAR_BEFORE.test(text[end - 1]) && WORD_CHAR_AFTER.test(text[end])) {
+    while (end > 0 && WORD_CHAR_BEFORE.test(text[end - 1])) end--;
+    if (end === 0) return { text: text.slice(0, maxChars), midWordCut: true };
+  }
+  return { text: text.slice(0, end).trimEnd(), midWordCut: false };
 }
 
 /**
@@ -200,11 +256,17 @@ export function selectJokeCandidates(responses, { limit = MAX_JOKE_CANDIDATES, m
       if (!rawUrl || !isJokeSite(rawUrl)) continue;
       const canonical = canonicalJokeUrl(rawUrl) || rawUrl;
       if (seen.has(canonical)) continue;
-      const text = typeof item?.content === "string" ? stripLinks(item.content.replace(/\r\n?/gu, "\n")) : "";
-      if (!text) continue;
+      const rawContent = typeof item?.content === "string" ? item.content : "";
+      if (rawContent.length > MAX_JOKE_RAW_CANDIDATE_CHARS) continue;
+      const text = rawContent ? stripLinks(rawContent.replace(/\r\n?/gu, "\n")) : "";
+      if (!text || hasLinkMarkup(text)) continue;
+      const bounded = truncateCandidateText(text, maxChars);
+      if (!bounded.text) continue;
       const title = typeof item?.title === "string" ? item.title.replace(/\s+/gu, " ").trim() : "";
+      const candidate = { title: title.slice(0, 200), text: bounded.text };
+      if (bounded.midWordCut) CANDIDATE_CUTOFFS.set(candidate, true);
       seen.add(canonical);
-      candidates.push({ title: title.slice(0, 200), text: text.slice(0, maxChars) });
+      candidates.push(candidate);
     }
   }
   return candidates;
@@ -271,15 +333,30 @@ export function groundedJokeExcerpt(text, candidates) {
     const original = stripLinks(candidate.text);
     if (!original) continue;
     const { normalized, ranges } = normalizeWithRanges(original);
-    const at = normalized.indexOf(needle);
-    if (at < 0) continue;
-    const start = ranges[at][0];
-    let end = ranges[at + needle.length - 1][1];
-    // Keep terminal punctuation right after the last matched word, but stop
-    // before trailing Markdown markers (for example ** around a candidate).
-    while (end < original.length && /[.!?…]/u.test(original[end])) end++;
-    const excerpt = original.slice(start, end).trim();
-    if (excerpt) return excerpt;
+    let searchFrom = 0;
+    while (searchFrom < normalized.length) {
+      const at = normalized.indexOf(needle, searchFrom);
+      if (at < 0) break;
+      const startRange = ranges[at];
+      const endRange = ranges[at + needle.length - 1];
+      if (!startRange || !endRange) break;
+      const start = startRange[0];
+      let end = extendThroughCombiningMarks(original, endRange[1]);
+      // Reject substring hits that begin or end inside a word, such as
+      // «тест…» inside «Протест…», or at a marked mid-word truncation cutoff.
+      if (WORD_CHAR_BEFORE.test(original.slice(0, start))
+        || WORD_CHAR_AFTER.test(original.slice(end))
+        || (CANDIDATE_CUTOFFS.has(candidate) && end >= original.length)) {
+        searchFrom = at + 1;
+        continue;
+      }
+      // Keep terminal punctuation right after the last matched word, but stop
+      // before trailing Markdown markers (for example ** around a candidate).
+      while (end < original.length && /[.!?…]/u.test(original[end])) end++;
+      const excerpt = original.slice(start, end).trim();
+      if (excerpt) return excerpt;
+      searchFrom = at + 1;
+    }
   }
   return "";
 }

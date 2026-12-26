@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { resolveRoute, buildPrompt, MAX_INPUT_CHARS } from "./routing/route.mjs";
+import { isEmojiSequence } from "./routing/emoji.mjs";
 import { normalizeCleanupText } from "./routing/cleanup.mjs";
 import { createTransport, MODEL_TIMEOUT_MS } from "./opencode/opencode.mjs";
 import { appendTask, parseTaskResult, INBOX_PATH } from "./inbox/inbox.mjs";
@@ -48,20 +49,9 @@ export const HELP_TEXT = [
   "Ctrl+NumPad 1 — локальная диктовка без обработки и без OpenCode.",
 ].join("\n");
 
+export { isEmojiSequence };
+
 const MAX_STDIN_BYTES = 65536;
-// Unicode's RGI_Emoji property describes the complete standard emoji sequences
-// (including flags, keycaps, modifiers and standard ZWJ sequences). It rejects
-// non-standard joins such as a woman followed by a train.
-const RGI_EMOJI = /^\p{RGI_Emoji}$/v;
-const EMOJI_MODIFIER_ONLY = /^\p{Emoji_Modifier}+$/u;
-const MAX_EMOJI_SEQUENCE = 8;
-
-// RGI_Emoji also contains standalone modifier code points such as U+1F3FD;
-// those are only valid as part of a complete emoji, never as a standalone glyph.
-function isRgiEmojiGlyph(value) {
-  return RGI_EMOJI.test(value) && !EMOJI_MODIFIER_ONLY.test(value);
-}
-
 const SYMBOL_SEGMENTER = new Intl.Segmenter("und", { granularity: "grapheme" });
 const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
 const SYMBOL_BASE = /[\p{L}\p{N}\p{P}\p{S}]/u;
@@ -88,20 +78,6 @@ export function isSingleSymbol(value) {
   // characters alone are invisible (e.g. U+200B, U+3164) and must not be pasted.
   if (!hasVisibleSymbolBase(value)) return false;
   return [...SYMBOL_SEGMENTER.segment(value)].length === 1;
-}
-
-/**
- * Accept 1–8 concatenated RGI emoji graphemes, with no prose or separators.
- * Shared by the emoji and emoji-story commands; segmenting into graphemes
- * keeps the count aligned with visible glyphs instead of UTF-16 code units.
- */
-export function isEmojiSequence(value) {
-  if (typeof value !== "string" || value.length === 0) return false;
-  let count = 0;
-  for (const { segment } of SYMBOL_SEGMENTER.segment(value)) {
-    if (!isRgiEmojiGlyph(segment) || ++count > MAX_EMOJI_SEQUENCE) return false;
-  }
-  return count > 0;
 }
 
 function failed(route, original, message = COMMAND_FAILED) {
@@ -203,7 +179,7 @@ export async function handle(request, transport, {
       if (input.length > MAX_INPUT_CHARS) {
         throw new UserError(`Текст из буфера больше ${MAX_INPUT_CHARS} символов.`);
       }
-      route = { ...route, input, prompt: buildPrompt(route.action, input) };
+      route = { ...route, input, prompt: buildPrompt(route.action, input, route.source) };
     } catch (error) {
       return { text: error instanceof UserError ? error.message : COMMAND_FAILED };
     }
@@ -237,8 +213,7 @@ export async function handle(request, transport, {
   const raw = typeof response?.text === "string" ? response.text : "";
   const result = raw.trim();
   if (!result
-    || (route.action === "emoji" && !isEmojiSequence(result))
-    || (route.action === "emoji_story" && !isEmojiSequence(raw))
+    || ((route.action === "emoji" || route.action === "emoji_story") && !isEmojiSequence(result))
     || (route.action === "unicode" && !isSingleSymbol(result))) {
     return failed(route, text, COMMAND_INVALID_REPLY);
   }
