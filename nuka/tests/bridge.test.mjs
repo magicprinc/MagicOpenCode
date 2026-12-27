@@ -38,7 +38,7 @@ test("all listed live paths follow the tested prompts and exact model references
   assert.match(ACTIONS.cleanup.system, /^Minimize thinking tokens\. Reason only as much as necessary\./);
   assert.match(ACTIONS.cleanup.system, /одно слово или короткий фрагмент из 2–3 слов/);
   assert.match(ACTIONS.cleanup.system, /без конечного знака препинания/);
-  for (const term of ["Java 25", "SQL", "Python", "highload System Architect and Senior Developer", "строго по-английски", "консьюмер", "consumer", "producer", "сервер", "topic", "subject", "NATS", "SMPP", "чат GPT", "ChatGPT", "GitHub", "Node.js", "Kafka"]) {
+  for (const term of ["Java 25", "SQL", "Python", "highload System Architect and Senior Developer", "строго по-английски", "консьюмер", "consumer", "producer", "сервер", "topic", "subject", "NATS", "SMPP", "чат GPT", "ChatGPT", "GitHub", "Node.js", "Kafka", "«фикс» → fix", "«индекс» → index", "«Проверь.» → «проверь»", "«Вот такая штука.» → «вот такая штука»"]) {
     assert.ok(ACTIONS.cleanup.system.includes(term), term);
   }
   const cleanup = model("почисти", "проверь смс");
