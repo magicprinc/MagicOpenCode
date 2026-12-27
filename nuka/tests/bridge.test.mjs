@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/routing/route.mjs";
+import { resolveRoute, MAX_INPUT_CHARS, ROUTE_ALIASES, MULTIWORD_TRIGGERS, LOCAL_TRIGGERS } from "../app/nuka/routing/route.mjs";
 import { normalizeCleanupText, normalizeAsIsText } from "../app/nuka/routing/cleanup.mjs";
 import { handle, isEmojiSequence, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
 import { UserError } from "../app/nuka/inputs/argument.mjs";
@@ -26,6 +26,8 @@ import {
 import { appendTask, parseTaskResult, inboxLockName, TASK_STATUS } from "../app/nuka/inbox/inbox.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
+const noClipboardImage = async () => null;
+const rejectMediaFetch = async () => { throw new Error("not media"); };
 const helper = fileURLToPath(new URL("../app/nuka/bridge.mjs", import.meta.url));
 const node = "C:\\Program Files\\nodejs\\node.exe";
 const model = (action, input) => resolveRoute(`Ну-ка, ${action} ${input}`, appContext);
@@ -428,6 +430,8 @@ test("save raw reads clipboard automatically, models minimal cleanup and tags, a
   };
   const options = {
     readClipboard: async () => { reads++; return "https://example.com/a"; },
+    readClipboardImage: noClipboardImage,
+    fetchAsset: rejectMediaFetch,
     fetchPage: async () => { fetches++; return "page"; },
     saveRaw: async (block, opts) => { savedBlock = block; savedOptions = opts; return { path: "INBOX_RAW.md" }; },
     deadlineAt: Date.now() + 20000,
@@ -478,18 +482,20 @@ test("save raw reads clipboard automatically, models minimal cleanup and tags, a
   const noCallTransport = { generate: async () => { noCalls++; return { text: "{}" }; } };
   assert.equal((await handle({ text: "Ну-ка, сохрани", context: appContext }, noCallTransport, {
     readClipboard: async () => "   ",
+    readClipboardImage: noClipboardImage,
     saveRaw: async () => { noCalls++; },
   })).text, "Нечего сохранять: нет текста и буфера обмена.");
   assert.equal((await handle({ text: "Ну-ка, сохрани заметка", context: appContext }, noCallTransport, {
     readClipboard: async () => "x".repeat(20001),
+    readClipboardImage: noClipboardImage,
     saveRaw: async () => { noCalls++; },
   })).text, "Текст для сохранения больше 20000 символов.");
   assert.equal((await handle({ text: "Ну-ка, сохрани заметка", context: appContext }, {
     generate: async () => { noCalls++; return { text: "not json" }; },
-  }, { readClipboard: async () => "", saveRaw: async () => { noCalls++; } })).text, COMMAND_INVALID_REPLY);
+  }, { readClipboard: async () => "", readClipboardImage: noClipboardImage, fetchAsset: rejectMediaFetch, saveRaw: async () => { noCalls++; } })).text, COMMAND_INVALID_REPLY);
   assert.equal((await handle({ text: "Ну-ка, сохрани заметка", context: appContext }, {
     generate: async () => { noCalls++; return { text: '{"text":"заметка","tags":[]}' }; },
-  }, { readClipboard: async () => "", saveRaw: async () => { throw new Error("disk full: secret"); } })).text, COMMAND_FAILED);
+  }, { readClipboard: async () => "", readClipboardImage: noClipboardImage, fetchAsset: rejectMediaFetch, saveRaw: async () => { throw new Error("disk full: secret"); } })).text, COMMAND_FAILED);
   assert.equal(noCalls, 2);
   let failureSaves = 0;
   const privateSpeech = "секретная заметка";
@@ -510,6 +516,7 @@ test("save raw reads clipboard automatically, models minimal cleanup and tags, a
     generate: async () => ({ unavailable: true }),
   }, {
     readClipboard: async () => "приватный буфер",
+    readClipboardImage: noClipboardImage,
     saveRaw: async () => { failureSaves++; },
   });
   assert.equal(unavailableSave.text, COMMAND_UNAVAILABLE);
@@ -537,6 +544,8 @@ test("save command accepts 20000-character speech with the command prefix and re
   };
   const ok = await handle({ text: `Ну-ка, сохрани ${speech20000}`, context: appContext }, transport, {
     readClipboard: async () => "",
+    readClipboardImage: noClipboardImage,
+    fetchAsset: rejectMediaFetch,
     saveRaw: async () => { saved++; },
     now: 0,
     timeZone: "UTC",
@@ -585,9 +594,36 @@ test("help is local, works in either form and with punctuation, and never calls 
   for (const text of ["Ну-ка, команда", "Ну-ка, команды", "нука команда.", "Ну ка, команды!"]) {
     assert.equal((await handle({ text, context: appContext }, spy)).text, HELP_TEXT, text);
   }
-  for (const token of ["переведи", "смайл", "смайл история", "дело", "LinkedIn", "по-русски", "LinkedIn Jargon", "перефразируй", "кратко", "коротко", "подробнее", "объясняй", "as is", "сохрани", "действуй", "стоп", "план", "build", "review", "взбодрись", "сильно взбодрись", "отформатируй", "Unicode", "отвечай", "что от меня хотят", "анекдот", "команда", "Ctrl+NumPad 1"]) assert.ok(HELP_TEXT.includes(token), token);
-  assert.doesNotMatch(HELP_TEXT, /Ну-ка, почисти/);
-  assert.doesNotMatch(HELP_TEXT, /Ну-ка, объясни/);
+  const localHeading = "Локальные команды (работают без OpenCode):";
+  const localIndex = HELP_TEXT.indexOf(localHeading);
+  assert.ok(localIndex > 0);
+  const openCodePart = HELP_TEXT.slice(0, localIndex);
+  const localPart = HELP_TEXT.slice(localIndex);
+  const hasExactToken = (text, token) => {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    return new RegExp(`(?<![\\p{L}\\p{N}_-])${escaped}(?![\\p{L}\\p{N}_-])`, "iu").test(text);
+  };
+  for (const alias of ROUTE_ALIASES) {
+    assert.ok(hasExactToken(HELP_TEXT, alias), `missing exact route alias in help: ${alias}`);
+    if (["взбодрись", "стоп"].includes(alias)) assert.ok(hasExactToken(localPart, alias), alias);
+    else assert.ok(hasExactToken(openCodePart, alias), `model alias missing from OpenCode help: ${alias}`);
+  }
+  for (const phrase of MULTIWORD_TRIGGERS) {
+    assert.ok(hasExactToken(HELP_TEXT, phrase), `missing exact multiword trigger: ${phrase}`);
+  }
+  for (const trigger of LOCAL_TRIGGERS) assert.ok(hasExactToken(localPart, trigger), trigger);
+  assert.match(localPart, /действуй \(без задачи\)/u);
+  assert.ok(hasExactToken(localPart, "стоп"));
+  assert.ok(hasExactToken(localPart, "сильно взбодрись"));
+  assert.ok(!hasExactToken(openCodePart, "стоп"));
+  assert.ok(!hasExactToken(openCodePart, "взбодрись"));
+  assert.ok(!hasExactToken(openCodePart, "сильно взбодрись"));
+  for (const token of ["команда", "команды", "Ctrl+NumPad 1", "LinkedIn Jargon", "assets", "по русски", "порусски", "Линкидын", "Линкедин", "Линкидин", "линкдин", "саммари", "суммари", "объяснить", "перефразировать", "отформатировать", "юникод", "эмодзи", "ответить", "спланируй самостоятельно"]) {
+    assert.ok(hasExactToken(HELP_TEXT, token), token);
+  }
+  for (const line of HELP_TEXT.split("\n").filter(item => item.startsWith("• ") && !item.includes("буфер") && !item.includes("команда или"))) {
+    assert.match(line, / — \S/u, line);
+  }
   assert.match(HELP_TEXT, /Справка \(работает всегда, даже без OpenCode\)/);
   assert.doesNotMatch(HELP_TEXT, /Голосовые команды \(OpenCode должен быть запущен\)/);
   for (const phrase of ["Ну-ка, команда деплоя", "Ну-ка, команды сервисов", "Ну-ка, командовать", "Ну-ка, переведи.", "Ну-ка, переведи :", "Ну-ка, почисти ,", "Ну-ка, смайл ;", "Ну-ка, анекдот", "Ну-ка, перефразируй", "Ну-ка, кратко", "Ну-ка, отформатируй", "Ну-ка, Unicode", "Ну-ка, отвечай", "Ну-ка, что от меня хотят?"]) {
@@ -883,6 +919,8 @@ test("buffer text and URL reach the command once; inline text and raw context ne
   } };
   const options = {
     readClipboard: async () => { reads++; return "  Проверь смс.  "; },
+    readClipboardImage: noClipboardImage,
+    fetchAsset: rejectMediaFetch,
     fetchPage: async (url, opts) => { fetches.push(url); deadlineSeen = opts.deadlineAt; return "# Страница\n\nТекст страницы."; },
     saveTask: async task => { savedTask = task; return { anchor: "from_buffer_1", title: task.title }; },
     deadlineAt: Date.now() + 20000,
@@ -917,7 +955,13 @@ test("buffer text and URL reach the command once; inline text and raw context ne
 
   // Task and emoji work through the same buffer source.
   assert.equal((await handle({ text: "Ну-ка, дело буфер", context: appContext }, transport, options)).text, "☑️ 2026-12-20T10:15 ┼ from_buffer_1 ┼ Из буфера");
-  assert.deepEqual(savedTask, { slug: "from_buffer", title: "Из буфера", description: "Сделать дело.", tags: ["#todo"] });
+  assert.deepEqual(savedTask, {
+    slug: "from_buffer",
+    title: "Из буфера",
+    description: "Сделать дело.",
+    tags: ["#todo"],
+    links: ["https://example.com/article"],
+  });
 
   // Raw/non-GUI context never reads clipboard.
   const before = reads;
@@ -959,9 +1003,61 @@ test("buffer errors are short, private, and stop before the model or INBOX write
   const unavailable = { generate: async () => ({ unavailable: true }) };
   for (const action of ["почисти", "переведи", "смайл", "дело", "кратко", "отформатируй", "Unicode", "перефразируй", "что от меня хотят?"]) {
     const text = `Ну-ка, ${action} буфер`;
-    assert.equal((await handle({ text, context: appContext }, unavailable, { readClipboard: async () => "проверь", saveTask: async () => { throw new Error("must not save"); } })).text, COMMAND_UNAVAILABLE, text);
+    assert.equal((await handle({ text, context: appContext }, unavailable, {
+      readClipboard: async () => "проверь",
+      readClipboardImage: noClipboardImage,
+      fetchAsset: rejectMediaFetch,
+      saveTask: async () => { throw new Error("must not save"); },
+    })).text, COMMAND_UNAVAILABLE, text);
   }
   assert.equal((await handle({ text: "проверь смс", context: appContext }, unavailable)).text, "проверь смс");
+});
+
+test("дело буфер rejects credentialed URLs before any fetch or model call and does not echo them", async () => {
+  let fetches = 0;
+  let generates = 0;
+  let saves = 0;
+  const result = await handle({ text: "Ну-ка, дело буфер", context: appContext }, {
+    generate: async () => { generates++; return { text: "{}" }; },
+  }, {
+    readClipboard: async () => "https://user:secret@example.com/private",
+    readClipboardImage: noClipboardImage,
+    fetchAsset: async () => { fetches++; throw new Error("must not fetch"); },
+    fetchPage: async () => { fetches++; throw new Error("must not fetch"); },
+    saveTask: async () => { saves++; return { anchor: "x_1", title: "x" }; },
+  });
+  assert.equal(result.text, "Ссылки с логином и паролем не поддерживаются.");
+  assert.equal(fetches, 0);
+  assert.equal(generates, 0);
+  assert.equal(saves, 0);
+  assert.ok(!result.text.includes("secret"));
+  assert.ok(!result.text.includes("user"));
+});
+
+test("дело буфер keeps a valid unfetchable URL out of the model prompt and writes it as a safe task link", async () => {
+  const url = "https://example.com/private?token=abc";
+  let modelInput = "";
+  let savedTask = null;
+  const result = await handle({ text: "Ну-ка, дело буфер", context: appContext }, {
+    generate: async route => {
+      modelInput = route.input;
+      return { text: '{"slug":"saved_link","title":"Ссылка","description":"Открыть позже."}' };
+    },
+  }, {
+    readClipboard: async () => url,
+    readClipboardImage: noClipboardImage,
+    fetchAsset: rejectMediaFetch,
+    fetchPage: async () => { throw new Error("page fetch failed"); },
+    saveTask: async task => { savedTask = task; return { anchor: "saved_link_1", title: task.title }; },
+    deadlineAt: Date.now() + 20000,
+    now: Date.parse("2026-12-20T10:15:00.000Z"),
+    timeZone: "UTC",
+  });
+  assert.equal(result.text, "☑️ 2026-12-20T10:15 ┼ saved_link_1 ┼ Ссылка");
+  assert.ok(!modelInput.includes(url));
+  assert.ok(!modelInput.includes("token"));
+  assert.match(modelInput, /Сохранить ссылку из буфера обмена/u);
+  assert.deepEqual(savedTask.links, [url]);
 });
 
 test("missing or non-GUI context, empty text, numbers and standalone symbols never route to a model", async () => {

@@ -7,8 +7,10 @@ import { lookup as defaultLookup } from "node:dns/promises";
 import { Worker } from "node:worker_threads";
 import ipaddr from "ipaddr.js";
 import { UserError } from "./argument.mjs";
+import { isMediaContentType, matchesMediaSignature, mediaMaxBytes } from "./media-types.mjs";
 
 export const FETCH_TIMEOUT_MS = 5000;
+export const ASSET_FETCH_TIMEOUT_MS = 15000;
 export const MAX_REDIRECTS = 3;
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const MAX_MARKDOWN_CHARS = 20000;
@@ -136,7 +138,15 @@ async function resolveAndValidate(hostname, resolveHost, deadlineAt) {
 }
 
 /** Real HTTP adapter boundary: connect only to the already-validated pinned address. */
-export function requestPinned(url, pinned, deadlineAt, requestImpl) {
+export function requestPinned(url, pinned, deadlineAt, requestImpl, {
+  allowedTypes = ALLOWED_TYPES,
+  isAllowedType,
+  maxBytes = MAX_BODY_BYTES,
+  accept = "text/html,application/xhtml+xml,text/plain,text/markdown;q=0.9,*/*;q=0.1",
+  unsupportedMessage = "Страница не является текстом или HTML.",
+  tooLargeMessage = "Страница слишком большая.",
+  incompleteMessage = "Страница загружена не полностью.",
+} = {}) {
   return new Promise((resolve, reject) => {
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) {
@@ -171,7 +181,7 @@ export function requestPinned(url, pinned, deadlineAt, requestImpl) {
       headers: {
         "Host": url.host,
         "User-Agent": "HexNuka/1.0",
-        "Accept": "text/html,application/xhtml+xml,text/plain,text/markdown;q=0.9,*/*;q=0.1",
+        "Accept": accept,
         "Accept-Encoding": "identity",
         "Connection": "close",
       },
@@ -198,6 +208,12 @@ export function requestPinned(url, pinned, deadlineAt, requestImpl) {
           response.destroy();
           return;
         }
+        if (status === 206) {
+          response.on("error", () => {});
+          finish(reject, new UserError("Сайт вернул неполный ответ."));
+          response.destroy();
+          return;
+        }
         if (status < 200 || status >= 300) {
           response.on("error", () => {});
           finish(reject, new UserError("Сайт вернул ошибку при загрузке страницы."));
@@ -205,16 +221,22 @@ export function requestPinned(url, pinned, deadlineAt, requestImpl) {
           return;
         }
         const contentType = String(headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
-        if (!ALLOWED_TYPES.has(contentType)) {
+        const permitted = typeof isAllowedType === "function"
+          ? isAllowedType(contentType)
+          : allowedTypes instanceof Set
+            ? allowedTypes.has(contentType)
+            : Array.isArray(allowedTypes) && allowedTypes.includes(contentType);
+        if (!permitted) {
           response.on("error", () => {});
-          finish(reject, new UserError("Страница не является текстом или HTML."));
+          finish(reject, new UserError(unsupportedMessage));
           response.destroy();
           return;
         }
+        const limit = typeof maxBytes === "function" ? maxBytes(contentType) : maxBytes;
         const declared = Number(headers["content-length"]);
-        if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        if (Number.isFinite(declared) && declared > limit) {
           response.on("error", () => {});
-          finish(reject, new UserError("Страница слишком большая."));
+          finish(reject, new UserError(tooLargeMessage));
           response.destroy();
           return;
         }
@@ -223,14 +245,21 @@ export function requestPinned(url, pinned, deadlineAt, requestImpl) {
         response.on("data", chunk => {
           if (settled) return;
           bytes += chunk.length;
-          if (bytes > MAX_BODY_BYTES) {
+          if (bytes > limit) {
             response.destroy();
-            finish(reject, new UserError("Страница слишком большая."));
+            finish(reject, new UserError(tooLargeMessage));
             return;
           }
           chunks.push(chunk);
         });
-        response.on("end", () => finish(resolve, { status, headers, body: Buffer.concat(chunks) }));
+        response.on("end", () => {
+          if (settled) return;
+          if ((Number.isFinite(declared) && bytes !== declared) || response.complete === false) {
+            finish(reject, new UserError(incompleteMessage));
+            return;
+          }
+          finish(resolve, { status, headers, body: Buffer.concat(chunks) });
+        });
         response.on("error", onError);
         response.on("aborted", onError);
       });
@@ -291,4 +320,55 @@ export async function fetchPageAsMarkdown(rawUrl, {
     throw new UserError(`Страница слишком большая для голосовой команды: ${markdown.length} символов при лимите ${MAX_MARKDOWN_CHARS}.`);
   }
   return markdown;
+}
+
+/**
+ * Fetch a public image, PDF or video within a bounded budget using the same
+ * DNS pinning and redirect revalidation as page fetching. Non-media responses
+ * fail before their body is read.
+ * @param {unknown} rawUrl
+ * @param {{ deadlineAt?: number, resolveHost?: typeof defaultLookup, requestImpl?: unknown }} [options]
+ */
+export async function fetchMediaFromUrl(rawUrl, {
+  deadlineAt = Date.now() + ASSET_FETCH_TIMEOUT_MS,
+  resolveHost = defaultLookup,
+  requestImpl,
+} = {}) {
+  const effectiveDeadline = Math.min(deadlineAt, Date.now() + ASSET_FETCH_TIMEOUT_MS);
+  let current = validateHttpUrl(rawUrl);
+  let redirects = 0;
+  let result;
+  for (;;) {
+    const pinned = await resolveAndValidate(current.hostname.replace(/^\[|\]$/g, ""), resolveHost, effectiveDeadline);
+    result = await requestPinned(current, pinned, effectiveDeadline, requestImpl, {
+      isAllowedType: isMediaContentType,
+      maxBytes: mediaMaxBytes,
+      accept: "image/*,application/pdf,video/*;q=0.9,*/*;q=0.1",
+      unsupportedMessage: "Ссылка не ведёт на изображение, PDF или видео.",
+      tooLargeMessage: "Медиафайл слишком большой.",
+      incompleteMessage: "Медиафайл загружен не полностью.",
+    });
+    if (!(result.status >= 300 && result.status < 400)) break;
+    if (redirects >= MAX_REDIRECTS) throw new UserError("Слишком много перенаправлений.");
+    const location = result.headers?.location;
+    if (!location) throw new UserError("Сайт вернул некорректное перенаправление.");
+    let next;
+    try {
+      next = new URL(String(location), current);
+    } catch {
+      throw new UserError("Сайт вернул некорректное перенаправление.");
+    }
+    next = validateHttpUrl(next);
+    if (current.protocol === "https:" && next.protocol === "http:") {
+      throw new UserError("Перенаправление на небезопасный адрес запрещено.");
+    }
+    redirects++;
+    current = next;
+  }
+  if (Date.now() > effectiveDeadline) throw new UserError("Сайт не ответил вовремя.");
+  const contentType = String(result.headers?.["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  if (!matchesMediaSignature(result.body, contentType)) {
+    throw new UserError("Содержимое ответа не соответствует типу медиафайла.");
+  }
+  return { buffer: result.body, contentType, sourceUrl: current.href };
 }

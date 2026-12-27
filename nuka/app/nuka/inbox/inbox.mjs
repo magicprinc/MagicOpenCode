@@ -165,12 +165,63 @@ export function parseTaskResult(raw, input = "") {
 }
 
 /**
+ * Render safe generated asset links (`assets/<safe-file>`) as a Markdown line.
+ * Rejects anything outside that fixed relative folder and flat filename shape.
+ * @param {unknown} attachments
+ * @returns {string[]}
+ */
+function renderAttachments(attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return [];
+  const links = [];
+  for (const raw of attachments) {
+    if (typeof raw !== "string") throw new Error("Недопустимый путь вложения");
+    const relative = raw.trim();
+    if (!/^assets\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(relative) || relative.includes("..")) {
+      throw new Error("Недопустимый путь вложения");
+    }
+    const filename = relative.slice("assets/".length);
+    links.push(`[${filename}](${relative})`);
+  }
+  return Array.from(new Set(links));
+}
+
+/**
+ * Validate original HTTP(S) task links that did not become local assets.
+ * Malformed, non-HTTP(S) and credentialed candidates are skipped so dictated
+ * text containing an unfinished URL still saves. Parsed hrefs are emitted as
+ * Markdown autolinks with URL-parser encoding (literal `<`, `>` and quotes are
+ * percent-encoded), preventing raw markup injection.
+ * @param {unknown} links
+ * @returns {string[]}
+ */
+function renderTaskLinks(links) {
+  if (!Array.isArray(links) || links.length === 0) return [];
+  const result = [];
+  for (const raw of links) {
+    if (typeof raw !== "string") continue;
+    const value = raw.trim();
+    if (!value) continue;
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      continue;
+    }
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) continue;
+    if (/[<>\s]/u.test(url.href)) continue;
+    const rendered = `<${url.href}>`;
+    if (!result.includes(rendered)) result.push(rendered);
+  }
+  return result;
+}
+
+/**
  * Append one task without rewriting existing notes. A short-lived OS-managed
  * lease serializes concurrent helpers so anchor selection and the append are
  * one critical section and another writer cannot corrupt the file.
  * New tasks start with the `☐` status marker; only the marker needs replacing
  * later (`TASK_STATUS`) to change state without touching history.
- * @param {{slug: string, title: string, description: string, tags?: string[]}} task
+ * @param {{slug: string, title: string, description: string, tags?: string[], attachments?: string[], links?: string[]}} task
  * @param {string} inboxPath
  * @param {{ lockTimeoutMs?: number, deadlineAt?: number, createdAt?: string }} options
  */
@@ -183,6 +234,8 @@ export async function appendTask(task, inboxPath = INBOX_PATH, {
   const description = plainText(task.description, 2000);
   if (!title || !description) throw new Error("Task needs a title and description");
   const tags = renderTagTokens(task.tags, { includeTodo: true });
+  const attachmentLinks = renderAttachments(task.attachments);
+  const taskLinks = renderTaskLinks(task.links);
 
   // With a command deadline, keep polling until the shared budget is nearly
   // exhausted instead of giving up on the first busy attempt. An already
@@ -208,11 +261,25 @@ export async function appendTask(task, inboxPath = INBOX_PATH, {
       : existing.endsWith(newline + newline)
         ? ""
         : existing.endsWith(newline) ? newline : newline + newline;
+    const attachmentLine = attachmentLinks.length > 0 ? `Вложения: ${attachmentLinks.join(" · ")}` : "";
+    const linksLine = taskLinks.length > 0 ? `Ссылки: ${taskLinks.join(" · ")}` : "";
+    const body = [
+      escapeMarkdownText(description),
+      ...(attachmentLine ? [attachmentLine] : []),
+      ...(linksLine ? [linksLine] : []),
+    ].join(newline);
     const tagsLine = tags.length > 0 ? `${newline}Теги: ${tags.join(" ")}` : "";
-    const block = `##${TASK_STATUS.open} ${createdAt} ┼ ${anchor} ┼ ${escapeMarkdownText(title)}${newline}${newline}${escapeMarkdownText(description)}${tagsLine}${newline}`;
+    const block = `##${TASK_STATUS.open} ${createdAt} ┼ ${anchor} ┼ ${escapeMarkdownText(title)}${newline}${newline}${body}${tagsLine}${newline}`;
     if (Date.now() + reserveMs > effectiveDeadline) throw new Error("Время на запись в INBOX.md истекло");
     await appendFile(inboxPath, separator + block, "utf8");
-    return { anchor, title, description, tags };
+    return {
+      anchor,
+      title,
+      description,
+      tags,
+      ...(attachmentLinks.length > 0 ? { attachments: attachmentLinks } : {}),
+      ...(taskLinks.length > 0 ? { links: taskLinks } : {}),
+    };
   } finally {
     await releaseInboxLock(lock);
   }

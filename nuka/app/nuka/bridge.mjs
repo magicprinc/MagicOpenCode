@@ -5,7 +5,9 @@ import { isEmojiSequence } from "./routing/emoji.mjs";
 import { normalizeCleanupText, normalizeAsIsText } from "./routing/cleanup.mjs";
 import { createTransport, MODEL_TIMEOUT_MS } from "./opencode/opencode.mjs";
 import { appendTask, parseTaskResult, appendRawEntry, INBOX_PATH, INBOX_RAW_PATH } from "./inbox/inbox.mjs";
-import { readClipboardText, extractSingleHttpUrl, UserError } from "./inputs/argument.mjs";
+import { readClipboardText, readClipboardImage as readClipboardImageDefault, extractSingleHttpUrl, UserError } from "./inputs/argument.mjs";
+import { ASSETS_DIR, saveAssetBuffer } from "./inputs/assets.mjs";
+import { isMediaContentType, MAX_IMAGE_ASSET_BYTES } from "./inputs/media-types.mjs";
 import {
   buildJokePrompt,
   buildAnswerPrompt,
@@ -33,6 +35,146 @@ async function fetchWebPage(url, options) {
   return fetchPageAsMarkdown(url, options);
 }
 
+async function fetchWebAsset(url, options) {
+  const { fetchMediaFromUrl } = await import("./inputs/web.mjs");
+  return fetchMediaFromUrl(url, options);
+}
+
+const MAX_MEDIA_URLS = 3;
+const MEDIA_PROBE_BUDGET_MS = 5000;
+const INBOX_WRITE_RESERVE_MS = 1000;
+const TASK_CLIPBOARD_PROBE_BUDGET_MS = 5000;
+const TASK_CLIPBOARD_GENERATION_RESERVE_MS = 8000;
+const TASK_CLIPBOARD_URL_FALLBACK = "Сохранить ссылку из буфера обмена (содержимое не загружено).";
+
+/**
+ * Try to save up to MAX_MEDIA_URLS URLs as assets. Probes share an earlier
+ * aggregate deadline that leaves time for INBOX append; non-media responses and
+ * fetch failures fall back to the original URL in the caller.
+ */
+async function saveMediaUrlAssets(urls, { fetchAsset, saveAsset, assetsDir, deadlineAt }) {
+  const replacements = new Map();
+  const assets = [];
+  const uniqueUrls = Array.from(new Set(urls)).slice(0, MAX_MEDIA_URLS);
+  if (uniqueUrls.length === 0) return { replacements, assets };
+  const probeDeadline = Math.min(deadlineAt - INBOX_WRITE_RESERVE_MS, Date.now() + MEDIA_PROBE_BUDGET_MS);
+  if (probeDeadline <= Date.now()) return { replacements, assets };
+  for (const url of uniqueUrls) {
+    if (Date.now() >= probeDeadline) break;
+    let media;
+    try {
+      media = await fetchAsset(url, { deadlineAt: probeDeadline });
+    } catch {
+      continue;
+    }
+    if (!media || !Buffer.isBuffer(media.buffer) || media.buffer.length === 0 || !isMediaContentType(media.contentType)) continue;
+    const asset = await saveAsset(media.buffer, {
+      contentType: media.contentType,
+      sourceUrl: url,
+      assetsDir,
+    });
+    replacements.set(url, asset.markdownLink);
+    assets.push(asset);
+  }
+  return { replacements, assets };
+}
+
+async function saveClipboardImage(image, { saveAsset, assetsDir }) {
+  if (!Buffer.isBuffer(image) || image.length === 0) return null;
+  if (image.length > MAX_IMAGE_ASSET_BYTES) throw new UserError("Изображение из буфера слишком большое.");
+  return saveAsset(image, { contentType: "image/png", sourceUrl: "", assetsDir, hint: "image" });
+}
+
+/**
+ * Resolve `дело буфер` clipboard content: image bitmaps and media URLs are saved
+ * into assets; HTML/plain URLs keep the page-to-Markdown branch.
+ */
+async function resolveTaskClipboard({ readClipboard, readClipboardImage, fetchPage, fetchAsset, saveAsset, assetsDir, deadlineAt }) {
+  let clipboard = "";
+  try {
+    clipboard = String(await readClipboard() ?? "").trim();
+  } catch (error) {
+    if (!(error instanceof UserError && error.message === "Буфер обмена пуст.")) {
+      return { error: error instanceof UserError ? error.message : COMMAND_FAILED };
+    }
+  }
+  let image = null;
+  try {
+    image = await readClipboardImage();
+  } catch (error) {
+    return { error: error instanceof UserError ? error.message : COMMAND_FAILED };
+  }
+  if (!clipboard && !image) return { error: "Буфер обмена пуст." };
+  const attachments = [];
+  const savedUrls = new Set();
+  let input = "";
+  let mediaUrls = [];
+  let originalUrls = [];
+  if (clipboard) {
+    const single = extractSingleHttpUrl(clipboard);
+    if (single) {
+      // Never forward credentialed clipboard URLs to a model or fetch them.
+      if (single.username || single.password) return { error: "Ссылки с логином и паролем не поддерживаются." };
+      originalUrls = [single.href];
+      const startedAt = Date.now();
+      const probeDeadline = Math.min(
+        deadlineAt - TASK_CLIPBOARD_GENERATION_RESERVE_MS,
+        startedAt + TASK_CLIPBOARD_PROBE_BUDGET_MS,
+      );
+      let savedMedia = null;
+      let pageText = "";
+      if (probeDeadline > startedAt) {
+        try {
+          const media = await fetchAsset(single.href, { deadlineAt: probeDeadline });
+          if (media && Buffer.isBuffer(media.buffer) && media.buffer.length > 0 && isMediaContentType(media.contentType)) {
+            savedMedia = await saveAsset(media.buffer, {
+              contentType: media.contentType,
+              sourceUrl: single.href,
+              assetsDir,
+            });
+          }
+        } catch {
+          // Not media or download failed: fall through to the page/URL branch.
+        }
+        if (!savedMedia) {
+          try {
+            pageText = await fetchPage(single.href, { deadlineAt: probeDeadline });
+          } catch {
+            // Both media and page fetching failed: retain the URL locally below.
+          }
+        }
+      }
+      if (savedMedia) {
+        attachments.push(savedMedia.relativePath);
+        savedUrls.add(single.href);
+        input = `Вложение: ${savedMedia.filename}`;
+      } else {
+        // A neutral description keeps the raw URL out of the model prompt; the
+        // original URL is written deterministically to the task's Ссылки line.
+        input = pageText || TASK_CLIPBOARD_URL_FALLBACK;
+        if (input.length > MAX_INPUT_CHARS) return { error: `Текст из буфера больше ${MAX_INPUT_CHARS} символов.` };
+      }
+    } else {
+      input = clipboard;
+      if (input.length > MAX_INPUT_CHARS) return { error: `Текст из буфера больше ${MAX_INPUT_CHARS} символов.` };
+      originalUrls = extractHttpUrls(input);
+      mediaUrls = originalUrls;
+    }
+  }
+  if (image) {
+    try {
+      const asset = await saveClipboardImage(image, { saveAsset, assetsDir });
+      if (asset) {
+        attachments.push(asset.relativePath);
+        if (!input) input = `Вложение: ${asset.filename}`;
+      }
+    } catch (error) {
+      return { error: error instanceof UserError ? error.message : COMMAND_FAILED };
+    }
+  }
+  return { input, attachments, mediaUrls, savedUrls, originalUrls };
+}
+
 export const COMMAND_FAILED = "Не удалось выполнить команду через OpenCode.";
 export const COMMAND_TIMEOUT = "OpenCode не ответил вовремя.";
 export const COMMAND_UNAVAILABLE = "OpenCode не запущен или недоступен.";
@@ -41,29 +183,33 @@ export const COMMAND_INVALID_REPLY = "Модель вернула некорре
 // Help is generated locally so it keeps working when OpenCode is not running.
 export const HELP_TEXT = [
   "Команды (нужен запущенный OpenCode):",
+  "• Ну-ка, почисти / почистить / очисти <текст> — обычная чистка диктовки; без «Ну-ка» работает Right Shift.",
   "• Ну-ка, переведи / перевод / перевести <текст> — перевести на технический английский.",
-  "• Ну-ка, по-русски / объясни / объясняй <текст> — что это, как работает и почему важно; понимает LinkedIn Jargon и термины.",
-  "• Ну-ка, перефразируй / переформулируй <текст> — вежливо и солидно переписать фразу.",
-  "• Ну-ка, кратко / коротко / саммари / summary <текст> — краткое summary текста или страницы по ссылке.",
+  "• Ну-ка, по-русски (по русски, порусски) / объясни / объяснить / объясняй <текст> — что это, как работает и почему важно; понимает LinkedIn Jargon и термины.",
+  "• Ну-ка, перефразируй / перефразировать / переформулируй <текст> — вежливо и солидно переписать фразу.",
+  "• Ну-ка, кратко / коротко / саммари / суммари / summary <текст> — краткое summary текста или страницы по ссылке.",
   "• Ну-ка, подробнее <тезис> — развернуть короткую мысль в понятный текст для коллег.",
   "• Ну-ка, as is / asys / asis / асыз <текст> — минимальная правка орфографии и грамматики, без перевода и финального знака.",
-  "• Ну-ка, отформатируй / форматируй <текст> — почистить и красиво отформатировать текст.",
-  "• Ну-ка, смайл / смайлик / эмоджи <описание> — вернуть 1–8 эмодзи.",
+  "• Ну-ка, отформатируй / отформатировать / форматируй <текст> — почистить и красиво отформатировать текст.",
+  "• Ну-ка, смайл / смайлик / эмоджи / эмодзи <описание> — вернуть 1–8 эмодзи.",
   "• Ну-ка, смайл история <мини-история> — креативно перевести историю в 1–8 эмодзи.",
-  "• Ну-ка, Unicode <описание> — вернуть один Unicode-символ.",
-  "• Ну-ка, дело / задача <описание> — добавить дело в INBOX.md с тегами и вернуть уникальный номер (Anchor Label).",
-  "• Ну-ка, сохрани <текст> — сохранить речь и буфер обмена в INBOX_RAW.md с тегами.",
-  "• Ну-ка, LinkedIn <фраза> — превратить обычную фразу в серьёзный, правдоподобный LinkedIn/HR-пост.",
-  "• Ну-ка, отвечай / ответь <вопрос> — кратко ответить, при необходимости с поиском в интернете.",
+  "• Ну-ка, Unicode / юникод <описание> — вернуть один Unicode-символ.",
+  "• Ну-ка, дело / задача <описание> — добавить дело в INBOX.md с тегами и вложениями (медиа из буфера/ссылок) и вернуть уникальный номер (Anchor Label).",
+  "• Ну-ка, сохрани <текст> — сохранить речь и буфер обмена (включая картинки и медиа-ссылки) в INBOX_RAW.md с тегами.",
+  "• Ну-ка, LinkedIn / Линкидын / Линкедин / Линкидин / линкдин <фраза> — превратить обычную фразу в серьёзный, правдоподобный LinkedIn/HR-пост.",
+  "• Ну-ка, отвечай / ответь / ответить <вопрос> — кратко ответить, при необходимости с поиском в интернете.",
   "• Ну-ка, что от меня хотят? <текст> — выделить действия, сроки и открытые вопросы.",
   "• Ну-ка, анекдот <ситуация> — найти подходящий анекдот на русских сайтах или вернуть мудрую мысль.",
   "• Ну-ка, действуй <задача> — сформулировать команду для голосового агента.",
-  "• Ну-ка, стоп — вставить просьбу безопасно приостановить работу (не отменяет процесс).",
   "• Ну-ка, план <черновик> — дополнить мысль с веб-поиском и дать задание агенту для плана.",
-  "• Ну-ка, build / билд / спланируй сам / сделай <черновик> — составить план-задание исполнителю.",
+  "• Ну-ка, build / билд / спланируй сам / спланируй самостоятельно / сделай <черновик> — составить план-задание исполнителю.",
   "• Ну-ка, review / ревью <черновик> — задание независимому ревьюеру.",
+  "• Вместо текста можно сказать «буфер»: возьмёт текст или ссылку из буфера обмена; для as is, сохрани и черновиков заданий ссылка остаётся текстом; медиа сохраняется в assets.",
+  "",
+  "Локальные команды (работают без OpenCode):",
+  "• Ну-ка, действуй (без задачи) — вставить общую директиву продолжить согласованную задачу.",
+  "• Ну-ка, стоп — вставить просьбу безопасно приостановить работу (не отменяет процесс).",
   "• Ну-ка, взбодрись / сильно взбодрись — короткая или усиленная директива агенту.",
-  "• Вместо текста можно сказать «буфер»: возьмёт текст или ссылку из буфера обмена; для as is, сохрани и черновиков заданий ссылка остаётся текстом.",
   "",
   "Справка (работает всегда, даже без OpenCode):",
   "• Ну-ка, команда или Ну-ка, команды — этот список.",
@@ -146,7 +292,15 @@ async function handleWebCommand(route, original, transport, queries, selectSourc
   return result ? { text: result } : failed(route, original, COMMAND_INVALID_REPLY);
 }
 
-async function handleSaveRaw(route, original, transport, readClipboard, saveRaw, { deadlineAt, now, timeZone }) {
+async function handleSaveRaw(route, original, transport, readClipboard, saveRaw, {
+  deadlineAt,
+  now,
+  timeZone,
+  readClipboardImage: readImage,
+  fetchAsset,
+  saveAsset,
+  assetsDir,
+}) {
   const speech = typeof route.input === "string" ? route.input.trim() : "";
   let clipboard = "";
   try {
@@ -156,7 +310,13 @@ async function handleSaveRaw(route, original, transport, readClipboard, saveRaw,
       return { text: error instanceof UserError ? error.message : COMMAND_FAILED };
     }
   }
-  if (!speech && !clipboard) return { text: "Нечего сохранять: нет текста и буфера обмена." };
+  let image = null;
+  try {
+    image = await readImage();
+  } catch (error) {
+    return { text: error instanceof UserError ? error.message : COMMAND_FAILED };
+  }
+  if (!speech && !clipboard && !image) return { text: "Нечего сохранять: нет текста и буфера обмена." };
   if (speech.length + clipboard.length > MAX_SAVE_RAW_CHARS) {
     return { text: `Текст для сохранения больше ${MAX_SAVE_RAW_CHARS} символов.` };
   }
@@ -175,7 +335,21 @@ async function handleSaveRaw(route, original, transport, readClipboard, saveRaw,
     return failed(route, original, COMMAND_INVALID_REPLY);
   }
   const cleanedSpeech = speech ? (parsed.text || speech) : "";
-  const links = Array.from(new Set([...extractHttpUrls(cleanedSpeech), ...extractHttpUrls(clipboard)]));
+  // Download targets and link inventory come only from the user's original
+  // speech and clipboard, never from model-rewritten text.
+  const originalLinks = Array.from(new Set([...extractHttpUrls(speech), ...extractHttpUrls(clipboard)]));
+  let imageAsset = null;
+  let media = { replacements: new Map(), assets: [] };
+  try {
+    imageAsset = await saveClipboardImage(image, { saveAsset, assetsDir });
+    media = await saveMediaUrlAssets(originalLinks, { fetchAsset, saveAsset, assetsDir, deadlineAt });
+  } catch (error) {
+    return failed(route, original, error instanceof UserError ? error.message : COMMAND_FAILED);
+  }
+  const links = [
+    ...(imageAsset ? [imageAsset.markdownLink] : []),
+    ...originalLinks.map(url => media.replacements.get(url) ?? url),
+  ];
   const clipboardOnlyLinks = clipboard !== ""
     && extractHttpUrls(clipboard).length > 0
     && clipboard.replace(/https?:\/\/[^\s<>]+/giu, "").trim() === "";
@@ -202,7 +376,15 @@ async function handleSaveRaw(route, original, transport, readClipboard, saveRaw,
   return { text: `Сохранено в INBOX_RAW.md (${timestamp}).` };
 }
 
-async function handleTask(route, original, transport, saveTask, deadlineAt, createdAt) {
+async function handleTask(route, original, transport, saveTask, deadlineAt, createdAt, {
+  baseAssets = [],
+  mediaUrls = [],
+  originalUrls = [],
+  savedUrls = [],
+  fetchAsset,
+  saveAsset,
+  assetsDir,
+} = {}) {
   const fallback = route.source === "clipboard" ? COMMAND_FAILED : original;
   let response;
   try {
@@ -217,10 +399,27 @@ async function handleTask(route, original, transport, saveTask, deadlineAt, crea
   } catch {
     return failed(route, original, COMMAND_INVALID_REPLY);
   }
+  const attachments = Array.from(new Set(baseAssets));
+  const assetUrls = new Set(savedUrls);
+  if (mediaUrls.length > 0) {
+    try {
+      const media = await saveMediaUrlAssets(mediaUrls, { fetchAsset, saveAsset, assetsDir, deadlineAt });
+      for (const asset of media.assets) attachments.push(asset.relativePath);
+      for (const url of media.replacements.keys()) assetUrls.add(url);
+    } catch {
+      return failed(route, original, COMMAND_FAILED);
+    }
+  }
+  const taskLinks = originalUrls.filter(url => !assetUrls.has(url));
+  const taskWithAssets = {
+    ...task,
+    ...(attachments.length > 0 ? { attachments: Array.from(new Set(attachments)) } : {}),
+    ...(taskLinks.length > 0 ? { links: Array.from(new Set(taskLinks)) } : {}),
+  };
   try {
     // Confirmation is returned only after the append succeeded, so its anchor is
     // proof that the note exists and a stable reference for later messages.
-    const saved = await saveTask(task, { deadlineAt, createdAt });
+    const saved = await saveTask(taskWithAssets, { deadlineAt, createdAt });
     return { text: `☑️ ${createdAt} ┼ ${saved.anchor} ┼ ${saved.title}` };
   } catch {
     return { text: fallback };
@@ -239,7 +438,11 @@ export async function handle(request, transport, {
   inboxPath = INBOX_PATH,
   inboxRawPath = INBOX_RAW_PATH,
   readClipboard = readClipboardText,
+  readClipboardImage = readClipboardImageDefault,
   fetchPage = fetchWebPage,
+  fetchAsset = fetchWebAsset,
+  saveAsset = saveAssetBuffer,
+  assetsDir = ASSETS_DIR,
   deadlineAt = Date.now() + MODEL_TIMEOUT_MS,
   now = Date.now(),
   timeZone,
@@ -283,10 +486,42 @@ export async function handle(request, transport, {
     return { text: buildLocalCommandText(route.action, input) };
   }
   if (route.action === "save_raw") {
-    return handleSaveRaw(route, text, transport, readClipboard, saveRawNote, { deadlineAt, now, timeZone });
+    return handleSaveRaw(route, text, transport, readClipboard, saveRawNote, {
+      deadlineAt,
+      now,
+      timeZone,
+      readClipboardImage,
+      fetchAsset,
+      saveAsset,
+      assetsDir,
+    });
   }
 
-  if (route.source === "clipboard") {
+  let taskBaseAssets = [];
+  let taskMediaUrls = [];
+  let taskOriginalUrls = [];
+  let taskSavedUrls = [];
+  let taskClipboardResolved = false;
+  if (route.action === "task" && route.source === "clipboard") {
+    const resolved = await resolveTaskClipboard({
+      readClipboard,
+      readClipboardImage,
+      fetchPage,
+      fetchAsset,
+      saveAsset,
+      assetsDir,
+      deadlineAt,
+    });
+    if (resolved.error) return { text: resolved.error };
+    route = { ...route, input: resolved.input, prompt: buildPrompt("task", resolved.input, route.source) };
+    taskBaseAssets = resolved.attachments ?? [];
+    taskMediaUrls = resolved.mediaUrls ?? [];
+    taskOriginalUrls = resolved.originalUrls ?? [];
+    taskSavedUrls = Array.from(resolved.savedUrls ?? []);
+    taskClipboardResolved = true;
+  }
+
+  if (!taskClipboardResolved && route.source === "clipboard") {
     try {
       const clipboard = String(await readClipboard()).trim();
       if (!clipboard) throw new UserError("Буфер обмена пуст.");
@@ -302,7 +537,21 @@ export async function handle(request, transport, {
       return { text: error instanceof UserError ? error.message : COMMAND_FAILED };
     }
   }
-  if (route.action === "task") return handleTask(route, text, transport, save, deadlineAt, `${currentTime.date}T${currentTime.time}`);
+  if (route.action === "task") {
+    if (!taskClipboardResolved && route.source === "inline" && typeof route.input === "string") {
+      taskOriginalUrls = extractHttpUrls(route.input);
+      taskMediaUrls = taskOriginalUrls;
+    }
+    return handleTask(route, text, transport, save, deadlineAt, `${currentTime.date}T${currentTime.time}`, {
+      baseAssets: taskBaseAssets,
+      mediaUrls: taskMediaUrls,
+      originalUrls: taskOriginalUrls,
+      savedUrls: taskSavedUrls,
+      fetchAsset,
+      saveAsset,
+      assetsDir,
+    });
+  }
   if (route.action === "action_items") route = { ...route, prompt: buildActionItemsPrompt(route.input, currentTime) };
   if (route.action === "joke") {
     return handleWebCommand(route, text, transport, jokeQueries(route.input), selectJokeCandidates, buildJokePrompt, selectJokeReply);

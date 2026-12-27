@@ -2,13 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import http from "node:http";
+import { access, writeFile } from "node:fs/promises";
 
-import { extractSingleHttpUrl, readClipboardText, UserError } from "../app/nuka/inputs/argument.mjs";
+import { extractSingleHttpUrl, readClipboardText, readClipboardImage, UserError } from "../app/nuka/inputs/argument.mjs";
 import { htmlToMarkdown } from "../app/nuka/inputs/convert.mjs";
 import {
   isPublicAddress,
   validateHttpUrl,
   fetchPageAsMarkdown,
+  fetchMediaFromUrl,
   requestPinned,
   convertWithDeadline,
   MAX_BODY_BYTES,
@@ -45,6 +47,8 @@ function fakeRequestFactory(handler) {
 }
 
 const publicDns = async () => [{ address: "93.184.216.34", family: 4 }];
+const REAL_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/l5x5WQAAAABJRU5ErkJggg==", "base64");
+const REAL_PDF = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n", "latin1");
 const htmlFixture = `<!doctype html><html><body><nav>Меню сайта</nav>
 <main><article><h1>Заголовок</h1><p>Привет <strong>мир</strong>.</p>
 <pre><code>const x = 1;</code></pre><img src="x.png"><script>alert('bad')</script></article></main>
@@ -79,6 +83,51 @@ test("readClipboardText uses fixed PowerShell command, normalizes output and hid
   assert.equal(seen.options.maxBuffer, 1_100_000);
   await assert.rejects(readClipboardText({ runCommand: async () => ({ stdout: " \r\n " }) }), error => error instanceof UserError && error.message === "Буфер обмена пуст.");
   await assert.rejects(readClipboardText({ runCommand: async () => { throw new Error("private clipboard text"); } }), error => error instanceof UserError && error.message === "Не удалось прочитать буфер обмена." && !error.message.includes("private"));
+});
+
+test("readClipboardImage reads bitmap PNG bytes from a private temp file and hides failures", async () => {
+  let seen = null;
+  let copiedPath = "";
+  const result = await readClipboardImage({
+    runCommand: async (command, args, options) => {
+      seen = { command, args, options };
+      copiedPath = options.env.NUKA_CLIPBOARD_IMAGE_PATH;
+      await writeFile(copiedPath, Buffer.from("PNGDATA"));
+      return { stdout: "image" };
+    },
+  });
+  assert.equal(result.toString(), "PNGDATA");
+  assert.equal(seen.command, "pwsh");
+  assert.ok(seen.args.includes("-Sta"));
+  assert.ok(seen.args.some(arg => arg.includes("$ErrorActionPreference = 'Stop'")));
+  assert.ok(seen.args.some(arg => arg.includes("GetImage")));
+  assert.ok(seen.args.some(arg => arg.includes("NUKA_CLIPBOARD_IMAGE_MAX_PIXELS")));
+  assert.ok(seen.options.env.NUKA_CLIPBOARD_IMAGE_MAX_PIXELS.length > 0);
+  assert.ok(copiedPath.endsWith("clipboard.png"));
+  await assert.rejects(access(copiedPath));
+  assert.equal(await readClipboardImage({ runCommand: async () => ({ stdout: "none" }) }), null);
+  await assert.rejects(
+    readClipboardImage({ runCommand: async () => ({ stdout: "too-large" }) }),
+    error => error instanceof UserError && /слишком большое/u.test(error.message),
+  );
+  await assert.rejects(
+    readClipboardImage({ runCommand: async () => ({ stdout: "unexpected-marker" }) }),
+    error => error instanceof UserError && /Не удалось прочитать изображение/u.test(error.message),
+  );
+  await assert.rejects(
+    readClipboardImage({
+      maxBytes: 4,
+      runCommand: async (_command, _args, options) => {
+        await writeFile(options.env.NUKA_CLIPBOARD_IMAGE_PATH, Buffer.from("12345"));
+        return { stdout: "image" };
+      },
+    }),
+    error => error instanceof UserError && /слишком большое/u.test(error.message),
+  );
+  await assert.rejects(
+    readClipboardImage({ runCommand: async () => { throw new Error("private clipboard image"); } }),
+    error => error instanceof UserError && error.message === "Не удалось прочитать изображение из буфера обмена." && !error.message.includes("private"),
+  );
 });
 
 test("isPublicAddress allows only public unicast IPv4/IPv6, including mapped IPv4 checks", () => {
@@ -144,6 +193,104 @@ test("IPv6 literal URLs strip brackets for DNS validation and pinning", async ()
   assert.deepEqual(seenHosts, ["2606:4700:4700::1111"]);
   assert.equal(request.calls[0].options.hostname, "2606:4700:4700::1111");
   assert.equal(request.calls[0].options.headers.Host, "[2606:4700:4700::1111]");
+});
+
+test("fetchMediaFromUrl downloads allowed media with pinned DNS and rejects non-media/oversized/SVG responses", async () => {
+  const png = fakeRequestFactory(() => ({
+    status: 200,
+    headers: { "content-type": "image/png; charset=binary" },
+    body: REAL_PNG,
+  }));
+  const result = await fetchMediaFromUrl("https://example.com/photo", {
+    resolveHost: async () => [{ address: "93.184.216.34", family: 4 }],
+    requestImpl: png,
+    deadlineAt: Date.now() + 5000,
+  });
+  assert.equal(result.contentType, "image/png");
+  assert.equal(result.sourceUrl, "https://example.com/photo");
+  assert.deepEqual(result.buffer, REAL_PNG);
+  assert.equal(png.calls.length, 1);
+  assert.match(png.calls[0].options.headers.Accept, /image\/\*/u);
+
+  const redirected = fakeRequestFactory((url) => url.pathname === "/start"
+    ? { status: 302, headers: { location: "/doc.pdf" } }
+    : { status: 200, headers: { "content-type": "application/pdf" }, body: REAL_PDF });
+  const pdf = await fetchMediaFromUrl("https://example.com/start", {
+    resolveHost: publicDns,
+    requestImpl: redirected,
+    deadlineAt: Date.now() + 5000,
+  });
+  assert.equal(pdf.contentType, "application/pdf");
+  assert.deepEqual(pdf.buffer, REAL_PDF);
+  assert.equal(redirected.calls.length, 2);
+
+  for (const [headers, pattern] of [
+    [{ "content-type": "text/html; charset=utf-8" }, /не ведёт на изображение/u],
+    [{ "content-type": "image/svg+xml" }, /не ведёт на изображение/u],
+    [{ "content-type": "image/png", "content-length": String(16 * 1024 * 1024) }, /слишком большой/u],
+    [{ "content-type": "application/pdf", "content-length": String(26 * 1024 * 1024) }, /слишком большой/u],
+  ]) {
+    const request = fakeRequestFactory(() => ({ status: 200, headers, body: "nope" }));
+    await assert.rejects(fetchMediaFromUrl("https://example.com/media", {
+      resolveHost: publicDns,
+      requestImpl: request,
+      deadlineAt: Date.now() + 5000,
+    }), pattern);
+  }
+  const mismatched = fakeRequestFactory(() => ({
+    status: 200,
+    headers: { "content-type": "image/png" },
+    body: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"),
+  }));
+  await assert.rejects(fetchMediaFromUrl("https://example.com/media", {
+    resolveHost: publicDns,
+    requestImpl: mismatched,
+    deadlineAt: Date.now() + 5000,
+  }), /не соответствует типу/u);
+  const partial = fakeRequestFactory(() => ({
+    status: 200,
+    headers: { "content-type": "image/png", "content-length": String(REAL_PNG.length + 10) },
+    body: REAL_PNG,
+  }));
+  await assert.rejects(fetchMediaFromUrl("https://example.com/media", {
+    resolveHost: publicDns,
+    requestImpl: partial,
+    deadlineAt: Date.now() + 5000,
+  }), /не полностью/u);
+  const partial206 = fakeRequestFactory(() => ({
+    status: 206,
+    headers: { "content-type": "image/png", "content-range": "bytes 0-10/100" },
+    body: REAL_PNG,
+  }));
+  await assert.rejects(fetchMediaFromUrl("https://example.com/media", {
+    resolveHost: publicDns,
+    requestImpl: partial206,
+    deadlineAt: Date.now() + 5000,
+  }), /неполный ответ/u);
+  const htmlAsPdf = fakeRequestFactory(() => ({
+    status: 200,
+    headers: { "content-type": "application/pdf" },
+    body: Buffer.from("<html><body>%PDF-1.4 not a pdf</body></html>", "latin1"),
+  }));
+  await assert.rejects(fetchMediaFromUrl("https://example.com/media.pdf", {
+    resolveHost: publicDns,
+    requestImpl: htmlAsPdf,
+    deadlineAt: Date.now() + 5000,
+  }), /не соответствует типу/u);
+
+  const downgrade = fakeRequestFactory(() => ({ status: 302, headers: { location: "http://example.com/a.png" } }));
+  await assert.rejects(fetchMediaFromUrl("https://example.com/a.png", {
+    resolveHost: publicDns,
+    requestImpl: downgrade,
+    deadlineAt: Date.now() + 5000,
+  }), /небезопасный адрес/);
+  const local = fakeRequestFactory(() => ({ status: 200, headers: { "content-type": "image/png" }, body: "x" }));
+  await assert.rejects(fetchMediaFromUrl("https://example.com/a.png", {
+    resolveHost: async () => [{ address: "127.0.0.1", family: 4 }],
+    requestImpl: local,
+    deadlineAt: Date.now() + 5000,
+  }), /недопустимый или внутренний адрес/);
+  assert.equal(local.calls.length, 0);
 });
 
 test("redirects are manual, re-resolved, limited to three and may not downgrade HTTPS", async () => {

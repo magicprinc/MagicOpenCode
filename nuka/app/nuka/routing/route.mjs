@@ -45,7 +45,6 @@ const ACTION_ALIASES = new Map([
   ["перевод", "translate"],
   ["перевести", "translate"],
   ["смайл", "emoji"],
-  ["emoji_story", "emoji_story"],
   ["смайлик", "emoji"],
   ["эмоджи", "emoji"],
   ["эмодзи", "emoji"],
@@ -95,6 +94,20 @@ const ACTION_ALIASES = new Map([
 ]);
 
 const LOCAL_ACTIONS = new Set(["refresh", "refresh_hard", "stop"]);
+
+// Exported for the help completeness contract test.
+export const ROUTE_ALIASES = Object.freeze(Array.from(ACTION_ALIASES.keys()));
+export const MULTIWORD_TRIGGERS = Object.freeze([
+  "as is",
+  "спланируй сам",
+  "спланируй самостоятельно",
+  "сильно взбодрись",
+  "смайл история",
+  "что от меня хотят?",
+  "по русски",
+  "порусски",
+]);
+export const LOCAL_TRIGGERS = Object.freeze(["действуй", "стоп", "взбодрись"]);
 
 /**
  * Strip only the connector after an action word, never characters of its argument.
