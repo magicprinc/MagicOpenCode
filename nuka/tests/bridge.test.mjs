@@ -9,11 +9,20 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolveRoute, MAX_INPUT_CHARS } from "../app/nuka/routing/route.mjs";
-import { normalizeCleanupText } from "../app/nuka/routing/cleanup.mjs";
+import { normalizeCleanupText, normalizeAsIsText } from "../app/nuka/routing/cleanup.mjs";
 import { handle, isEmojiSequence, isSingleSymbol, COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY, HELP_TEXT } from "../app/nuka/bridge.mjs";
 import { UserError } from "../app/nuka/inputs/argument.mjs";
 import { createTransport, computeCallBudget, discoverService, MODEL_TIMEOUT_MS, SEARCH_TIMEOUT_MS, GENERATION_RESERVE_MS } from "../app/nuka/opencode/opencode.mjs";
-import { ACTIONS, MODELS, parseModelProfiles, buildJokePrompt, buildAnswerPrompt } from "../app/nuka/routing/prompts.mjs";
+import {
+  ACTIONS,
+  MODELS,
+  parseModelProfiles,
+  buildJokePrompt,
+  buildAnswerPrompt,
+  buildPlanBriefPrompt,
+  buildSaveRawPrompt,
+  LOCAL_COMMAND_TEXTS,
+} from "../app/nuka/routing/prompts.mjs";
 import { appendTask, parseTaskResult, inboxLockName, TASK_STATUS } from "../app/nuka/inbox/inbox.mjs";
 
 const appContext = { source: "dictation", application: "notepad" };
@@ -38,7 +47,7 @@ test("all listed live paths follow the tested prompts and exact model references
   assert.match(ACTIONS.cleanup.system, /^Minimize thinking tokens\. Reason only as much as necessary\./);
   assert.match(ACTIONS.cleanup.system, /одно слово или короткий фрагмент из 2–3 слов/);
   assert.match(ACTIONS.cleanup.system, /без конечного знака препинания/);
-  for (const term of ["Java 25", "SQL", "Python", "highload System Architect and Senior Developer", "строго по-английски", "консьюмер", "consumer", "producer", "сервер", "topic", "subject", "NATS", "SMPP", "чат GPT", "ChatGPT", "GitHub", "Node.js", "Kafka", "«фикс» → fix", "«индекс» → index", "«Проверь.» → «проверь»", "«Вот такая штука.» → «вот такая штука»"]) {
+  for (const term of ["Java 25", "SQL", "Python", "highload System Architect and Senior Developer", "строго по-английски", "консьюмер", "consumer", "producer", "сервер", "topic", "subject", "NATS", "SMPP", "чат GPT", "ChatGPT", "GitHub", "Node.js", "Kafka", "«фикс» → fix", "«индекс» → index", "«Проверь.» → «проверь»", "«Вот такая штука.» → «вот такая штука»", "никогда не переводи английские фразы", "смесь русского и английского", "самостоятельное русское слово"]) {
     assert.ok(ACTIONS.cleanup.system.includes(term), term);
   }
   const cleanup = model("почисти", "проверь смс");
@@ -94,6 +103,13 @@ test("all listed live paths follow the tested prompts and exact model references
     ["unicode", "юникод", "стрелка вправо", DEEPSEEK_NONE],
     ["answer", "отвечай", "кто такой Алан Тьюринг", SOL],
     ["action_items", "что от меня хотят?", "сделай отчёт к пятнице", SOL],
+    ["as_is", "asis", "проверь смс.", DEEPSEEK_NONE],
+    ["expand", "подробнее", "Лучший враг хорошего", SOL],
+    ["act", "действуй", "запусти калькулятор", SOL],
+    ["plan_brief", "план", "сделать сервис", SOL],
+    ["build_brief", "build", "сделать сервис", SOL],
+    ["review_brief", "review", "проверь изменение", SOL],
+    ["save_raw", "сохрани", "заметка", DEEPSEEK_LOW],
   ];
   for (const [action, phrase, input, expectedModel] of newActions) {
     const route = model(phrase, input);
@@ -116,6 +132,18 @@ test("all listed live paths follow the tested prompts and exact model references
   assert.deepEqual(resolveRoute("Ну-ка, анекдот", appContext), { kind: "passthrough" });
   assert.match(ACTIONS.rephrase.system, /Java/);
   assert.match(ACTIONS.summary.system, /summary/);
+  assert.match(ACTIONS.explain.system, /что перед нами/);
+  assert.match(ACTIONS.explain.system, /как это работает/);
+  assert.match(ACTIONS.explain.system, /почему это важно/);
+  assert.match(ACTIONS.as_is.system, /Не перефразируй, не переводи/);
+  assert.match(ACTIONS.as_is.system, /Имена собственные/);
+  assert.match(ACTIONS.expand.system, /для коллег/);
+  assert.match(ACTIONS.act.system, /голосового агента/);
+  assert.match(ACTIONS.plan_brief.system, /другого агента/);
+  assert.match(ACTIONS.build_brief.system, /DRY, KISS и YAGNI/);
+  assert.match(ACTIONS.review_brief.system, /независимого ревьюера/);
+  assert.match(ACTIONS.save_raw.system, /INBOX_RAW/);
+  assert.match(ACTIONS.save_raw.system, /#todo здесь не добавляй/);
   assert.match(ACTIONS.format.system, /списки/);
   assert.match(ACTIONS.format.system, /Markdown, когда он реально улучшает читаемость/);
   assert.match(ACTIONS.format.system, /без фанатизма/);
@@ -132,6 +160,8 @@ test("all listed live paths follow the tested prompts and exact model references
   }
   assert.match(buildJokePrompt("ситуация", [{ title: "Т", text: "Шутка" }]), /"situation":"ситуация"/);
   assert.match(buildAnswerPrompt("вопрос", [{ title: "Т", url: "https://example.com", text: "Факт" }]), /"question":"вопрос"/);
+  assert.match(buildPlanBriefPrompt("черновик", [{ title: "Т", url: "https://example.com", text: "Факт" }], { date: "2026-12-27", weekday: "воскресенье", time: "09:30", timeZone: "UTC" }), /"request":"черновик"/);
+  assert.match(buildSaveRawPrompt("речь", "буфер"), /"speech":"речь","clipboard":"буфер"/);
 });
 
 test("spoken action aliases route locally to the canonical model and prompt", () => {
@@ -139,12 +169,18 @@ test("spoken action aliases route locally to the canonical model and prompt", ()
     ["cleanup", ["почисти", "почистить", "очисти"], "проверь смс"],
     ["translate", ["переведи", "перевод", "перевести"], "Проверь SMS"],
     ["emoji", ["смайл", "смайлик", "эмоджи", "эмодзи"], "старый поезд"],
-    ["explain", ["по-русски", "объясни", "объяснить"], "этот текст"],
+    ["explain", ["по-русски", "объясни", "объяснить", "объясняй"], "этот текст"],
     ["rephrase", ["перефразируй", "перефразировать", "переформулируй"], "эта штука не работает"],
-    ["summary", ["кратко", "саммари", "суммари", "summary"], "длинный текст"],
+    ["summary", ["кратко", "коротко", "саммари", "суммари", "summary"], "длинный текст"],
     ["format", ["отформатируй", "отформатировать", "форматируй"], "план релиза"],
     ["task", ["дело", "задача"], "Изучить Obsidian"],
     ["answer", ["отвечай", "ответь", "ответить"], "кто такой Алан Тьюринг"],
+    ["as_is", ["asys", "asis", "асыз"], "Проверь смс."],
+    ["expand", ["подробнее"], "Лучший враг хорошего"],
+    ["act", ["действуй"], "запусти калькулятор"],
+    ["plan_brief", ["план"], "сделать сервис"],
+    ["build_brief", ["build", "билд", "сделай"], "сделать сервис"],
+    ["review_brief", ["review", "ревью"], "проверь изменение"],
   ];
   for (const [action, phrases, input] of aliases) {
     const expected = model(phrases[0], input);
@@ -194,6 +230,334 @@ test("summary alias accepts actual Hex template output for inline and clipboard 
   }
 });
 
+test("new aliases, multiword phrases and Hex review replacement route correctly", async () => {
+  const cases = [
+    ["Ну-ка, as is: Проверь смс.", "as_is", "Проверь смс."],
+    ["Ну-ка, ASYS Проверь смс.", "as_is", "Проверь смс."],
+    ["Ну-ка, asis Проверь смс.", "as_is", "Проверь смс."],
+    ["Ну-ка, асыз Проверь смс.", "as_is", "Проверь смс."],
+    ["Ну-ка, объясняй этот текст", "explain", "этот текст"],
+    ["Ну-ка, коротко длинный текст", "summary", "длинный текст"],
+    ["Ну-ка, подробнее Лучший враг хорошего", "expand", "Лучший враг хорошего"],
+    ["Ну-ка, действуй, запусти калькулятор", "act", "запусти калькулятор"],
+    ["Ну-ка, план сделать сервис", "plan_brief", "сделать сервис"],
+    ["Ну-ка, билд сделать сервис", "build_brief", "сделать сервис"],
+    ["Ну-ка, спланируй сам сделать сервис", "build_brief", "сделать сервис"],
+    ["Ну-ка, спланируй самостоятельно сделать сервис", "build_brief", "сделать сервис"],
+    ["Ну-ка, сделай сделать сервис", "build_brief", "сделать сервис"],
+    ["Ну-ка, ревью проверь изменение", "review_brief", "проверь изменение"],
+  ];
+  for (const [text, action, input] of cases) {
+    const route = resolveRoute(text, appContext);
+    assert.equal(route.kind, "model", text);
+    assert.equal(route.action, action, text);
+    assert.equal(route.input, input, text);
+  }
+  const template = JSON.parse(await readFile(new URL("../../hex/settings.template.json", import.meta.url), "utf8"));
+  const rewritten = applyHexReplacements(template, "Ну-ка, ревью проверь изменение");
+  assert.equal(rewritten, "Ну-ка, review проверь изменение");
+  assert.equal(resolveRoute(rewritten, appContext).action, "review_brief");
+});
+
+test("local template commands make zero model calls and support empty, extra and clipboard input", async () => {
+  let calls = 0;
+  const spy = { generate: async () => { calls++; return { text: "model must not run" }; } };
+  for (const [text, action] of [
+    ["Ну-ка, стоп", "stop"],
+    ["Ну-ка, стоп!", "stop"],
+    ["Ну-ка, взбодрись", "refresh"],
+    ["Ну-ка, сильно взбодрись", "refresh_hard"],
+    ["Ну-ка, действуй", "act"],
+  ]) {
+    const route = resolveRoute(text, appContext);
+    assert.equal(route.kind, "local", text);
+    assert.equal(route.action, action, text);
+    assert.equal((await handle({ text, context: appContext }, spy)).text, LOCAL_COMMAND_TEXTS[action], text);
+  }
+  assert.equal(calls, 0);
+  const extra = await handle({ text: "Ну-ка, сильно взбодрись, не трогай тесты", context: appContext }, spy);
+  assert.equal(extra.text, `${LOCAL_COMMAND_TEXTS.refresh_hard}\n\nне трогай тесты`);
+  let reads = 0;
+  const clip = await handle({ text: "Ну-ка, стоп буфер", context: appContext }, spy, {
+    readClipboard: async () => { reads++; return "  дополнительный контекст  "; },
+  });
+  assert.equal(clip.text, `${LOCAL_COMMAND_TEXTS.stop}\n\nдополнительный контекст`);
+  assert.equal(reads, 1);
+  assert.equal(calls, 0);
+  assert.match(HELP_TEXT, /Ну-ка, стоп/u);
+  assert.match(HELP_TEXT, /Ну-ка, действуй/u);
+  assert.match(HELP_TEXT, /сильно взбодрись/u);
+});
+
+test("as is does minimal cleanup, strips final punctuation and keeps clipboard URLs literal", async () => {
+  assert.equal(normalizeAsIsText("Проверь смс! Внутри?"), "Проверь смс! Внутри");
+  assert.equal(normalizeAsIsText("Москва приехала."), "Москва приехала");
+  assert.equal(normalizeAsIsText("https://example.com/path!"), "https://example.com/path!");
+  assert.equal(normalizeAsIsText("   "), "");
+  let seen;
+  let fetches = 0;
+  const fetchesSpy = async () => { fetches++; return "page markdown"; };
+  const transport = { generate: async route => { seen = route; return { text: "Проверь смс! Внутри?" }; } };
+  const inline = await handle({ text: "Ну-ка, as is Проверь смс! Внутри?", context: appContext }, transport, { fetchPage: fetchesSpy });
+  assert.equal(inline.text, "Проверь смс! Внутри");
+  assert.equal(seen.action, "as_is");
+  assert.deepEqual(seen.model, ACTIONS.as_is.model);
+  assert.equal(seen.prompt, `${ACTIONS.as_is.system}\n"Проверь смс! Внутри?"`);
+  let clipboardModelCalls = 0;
+  const clippy = await handle({ text: "Ну-ка, as is буфер", context: appContext }, {
+    generate: async () => { clipboardModelCalls++; return { text: "испорченный URL" }; },
+  }, {
+    readClipboard: async () => "https://example.com/guide!",
+    fetchPage: fetchesSpy,
+  });
+  assert.equal(clippy.text, "https://example.com/guide!");
+  assert.equal(clipboardModelCalls, 0);
+  assert.equal(fetches, 0);
+});
+
+test("expand, act, build, review and plan reach the model with the right prompts and plan uses web search", async () => {
+  const cases = [
+    ["Ну-ка, подробнее Лучший враг хорошего", "expand", "Лучший враг хорошего", "Развёрнутый тезис."],
+    ["Ну-ка, действуй, запусти калькулятор", "act", "запусти калькулятор", "Запусти калькулятор."],
+    ["Ну-ка, билд сделать сервис", "build_brief", "сделать сервис", "План работ."],
+    ["Ну-ка, спланируй сам сделать сервис", "build_brief", "сделать сервис", "План работ."],
+    ["Ну-ка, review проверь изменение", "review_brief", "проверь изменение", "Задание ревьюеру."],
+  ];
+  for (const [text, action, input, reply] of cases) {
+    let seen;
+    const transport = { generate: async route => { seen = route; return { text: `  ${reply}  ` }; } };
+    const output = await handle({ text, context: appContext }, transport);
+    assert.equal(output.text, reply, text);
+    assert.equal(seen.action, action, text);
+    assert.equal(seen.input, input, text);
+    assert.equal(seen.prompt, `${ACTIONS[action].system}\n${JSON.stringify(input)}`, text);
+    assert.deepEqual(seen.model, ACTIONS[action].model, text);
+  }
+
+  const searches = [];
+  let generated;
+  const planTransport = {
+    search: async query => {
+      searches.push(query);
+      return { results: [{ url: "https://example.com/a", title: "Источник A", content: "Полезный факт." }] };
+    },
+    generate: async route => { generated = route; return { text: "  Задание планировщику.  " }; },
+  };
+  const now = Date.parse("2026-12-20T09:30:00Z");
+  const plan = await handle({ text: "Ну-ка, план сделать сервис", context: appContext }, planTransport, { now, timeZone: "UTC" });
+  assert.equal(plan.text, "Задание планировщику.");
+  assert.deepEqual(searches, ["сделать сервис"]);
+  assert.equal(generated.action, "plan_brief");
+  assert.equal(generated.prompt, buildPlanBriefPrompt("сделать сервис", [
+    { title: "Источник A", url: "https://example.com/a", text: "Полезный факт." },
+  ], { date: "2026-12-20", weekday: "воскресенье", time: "09:30", timeZone: "UTC" }));
+
+  const failedSearchPrompts = [];
+  const noSearch = {
+    search: async () => { throw new Error("search failed"); },
+    generate: async route => { failedSearchPrompts.push(route.prompt); return { text: "Задание без поиска." }; },
+  };
+  const fallbackPlan = await handle({ text: "Ну-ка, план черновик", context: appContext }, noSearch, { now, timeZone: "UTC" });
+  assert.equal(fallbackPlan.text, "Задание без поиска.");
+  assert.deepEqual(JSON.parse(failedSearchPrompts[0].slice(ACTIONS.plan_brief.system.length + 1)).sources, []);
+
+  let reviewFetches = 0;
+  let reviewRoute;
+  const reviewTransport = { generate: async route => { reviewRoute = route; return { text: "Ревью." }; } };
+  await handle({ text: "Ну-ка, review буфер", context: appContext }, reviewTransport, {
+    readClipboard: async () => "https://example.com/guide",
+    fetchPage: async () => { reviewFetches++; return "page"; },
+  });
+  assert.equal(reviewRoute.input, "https://example.com/guide");
+  assert.equal(reviewFetches, 0);
+
+  // URL-only clipboard for «план» stays in the prompt but is never sent to websearch.
+  let urlSearches = 0;
+  let urlGenerated;
+  const secretUrl = "https://example.com/path?token=SECRET123";
+  const urlTransport = {
+    search: async () => { urlSearches++; return { results: [] }; },
+    generate: async route => { urlGenerated = route; return { text: "План." }; },
+  };
+  const urlPlan = await handle({ text: "Ну-ка, план буфер", context: appContext }, urlTransport, {
+    readClipboard: async () => secretUrl,
+  });
+  assert.equal(urlPlan.text, "План.");
+  assert.equal(urlSearches, 0);
+  const urlPayload = JSON.parse(urlGenerated.prompt.slice(ACTIONS.plan_brief.system.length + 1));
+  assert.equal(urlPayload.request, secretUrl);
+  assert.deepEqual(urlPayload.sources, []);
+
+  // Clipboard prose drafts never go to websearch automatically.
+  let clipboardSearches = 0;
+  let clipboardGenerated;
+  const clipboardTransport = {
+    search: async () => { clipboardSearches++; return { results: [] }; },
+    generate: async route => { clipboardGenerated = route; return { text: "План." }; },
+  };
+  await handle({ text: "Ну-ка, план буфер", context: appContext }, clipboardTransport, {
+    readClipboard: async () => "Секретный заказчик Ромашка https://secret.example/x?token=abc",
+  });
+  assert.equal(clipboardSearches, 0);
+  assert.equal(JSON.parse(clipboardGenerated.prompt.slice(ACTIONS.plan_brief.system.length + 1)).request, "Секретный заказчик Ромашка https://secret.example/x?token=abc");
+
+  // Inline drafts still get a scrubbed query without raw URLs/emails/tokens.
+  let querySent;
+  const draftTransport = {
+    search: async query => { querySent = query; return { results: [] }; },
+    generate: async () => ({ text: "План." }),
+  };
+  await handle({ text: "Ну-ка, план Улучшить сервис https://secret.example/x?token=abc и писать user@example.com ключ sk-1234567890abcdef", context: appContext }, draftTransport);
+  assert.match(querySent, /Улучшить сервис/u);
+  assert.ok(!querySent.includes("secret.example"));
+  assert.ok(!querySent.includes("user@example.com"));
+  assert.ok(!querySent.includes("sk-"));
+});
+
+test("save raw reads clipboard automatically, models minimal cleanup and tags, and hides note content", async () => {
+  let reads = 0;
+  let fetches = 0;
+  let generated;
+  let savedBlock = null;
+  let savedOptions = null;
+  const transport = {
+    generate: async route => {
+      generated = route;
+      return { text: JSON.stringify({ text: "  Проверь смс.  ", tags: ["#blood", "lib", "🔥"] }) };
+    },
+  };
+  const options = {
+    readClipboard: async () => { reads++; return "https://example.com/a"; },
+    fetchPage: async () => { fetches++; return "page"; },
+    saveRaw: async (block, opts) => { savedBlock = block; savedOptions = opts; return { path: "INBOX_RAW.md" }; },
+    deadlineAt: Date.now() + 20000,
+    now: Date.parse("2026-12-27T03:04:05.000Z"),
+    timeZone: "UTC",
+  };
+  const result = await handle({ text: "Ну-ка, сохрани Проверь смс.", context: appContext }, transport, options);
+  assert.equal(result.text, "Сохранено в INBOX_RAW.md (2026-12-27 03:04:05).");
+  assert.ok(!result.text.includes("Проверь"));
+  assert.ok(!result.text.includes("example.com"));
+  assert.equal(reads, 1);
+  assert.equal(fetches, 0);
+  assert.equal(generated.action, "save_raw");
+  assert.equal(generated.prompt, buildSaveRawPrompt("Проверь смс.", "https://example.com/a"));
+  assert.equal(savedOptions.deadlineAt, options.deadlineAt);
+  assert.equal(savedBlock, [
+    "2026-12-27 03:04:05",
+    "Проверь смс.",
+    "",
+    "Ссылки:",
+    "https://example.com/a",
+    "",
+    "Проверь смс.",
+    "",
+    "Теги: #blood #lib 🔥",
+    "",
+  ].join("\n"));
+
+  let bareReads = 0;
+  let bareBlock = "";
+  let bareGenerated;
+  const bare = await handle({ text: "Ну-ка, сохрани", context: appContext }, {
+    generate: async route => {
+      bareGenerated = route;
+      return { text: JSON.stringify({ text: "лишнее", tags: [] }) };
+    },
+  }, {
+    ...options,
+    readClipboard: async () => { bareReads++; return "https://example.com/only"; },
+    saveRaw: async block => { bareBlock = block; },
+  });
+  assert.equal(bare.text, "Сохранено в INBOX_RAW.md (2026-12-27 03:04:05).");
+  assert.equal(bareReads, 1);
+  assert.equal(bareGenerated.prompt, buildSaveRawPrompt("", "https://example.com/only"));
+  assert.equal(bareBlock, "2026-12-27 03:04:05\n\nСсылки:\nhttps://example.com/only\n\nТеги: #inbox\n");
+
+  let noCalls = 0;
+  const noCallTransport = { generate: async () => { noCalls++; return { text: "{}" }; } };
+  assert.equal((await handle({ text: "Ну-ка, сохрани", context: appContext }, noCallTransport, {
+    readClipboard: async () => "   ",
+    saveRaw: async () => { noCalls++; },
+  })).text, "Нечего сохранять: нет текста и буфера обмена.");
+  assert.equal((await handle({ text: "Ну-ка, сохрани заметка", context: appContext }, noCallTransport, {
+    readClipboard: async () => "x".repeat(20001),
+    saveRaw: async () => { noCalls++; },
+  })).text, "Текст для сохранения больше 20000 символов.");
+  assert.equal((await handle({ text: "Ну-ка, сохрани заметка", context: appContext }, {
+    generate: async () => { noCalls++; return { text: "not json" }; },
+  }, { readClipboard: async () => "", saveRaw: async () => { noCalls++; } })).text, COMMAND_INVALID_REPLY);
+  assert.equal((await handle({ text: "Ну-ка, сохрани заметка", context: appContext }, {
+    generate: async () => { noCalls++; return { text: '{"text":"заметка","tags":[]}' }; },
+  }, { readClipboard: async () => "", saveRaw: async () => { throw new Error("disk full: secret"); } })).text, COMMAND_FAILED);
+  assert.equal(noCalls, 2);
+  let failureSaves = 0;
+  const privateSpeech = "секретная заметка";
+  const readFailure = await handle({ text: `Ну-ка, сохрани ${privateSpeech}`, context: appContext }, noCallTransport, {
+    readClipboard: async () => { throw new UserError("Не удалось прочитать буфер обмена."); },
+    saveRaw: async () => { failureSaves++; },
+  });
+  assert.equal(readFailure.text, "Не удалось прочитать буфер обмена.");
+  assert.ok(!readFailure.text.includes(privateSpeech));
+  const genericFailure = await handle({ text: `Ну-ка, сохрани ${privateSpeech}`, context: appContext }, noCallTransport, {
+    readClipboard: async () => { throw new Error("private clipboard detail"); },
+    saveRaw: async () => { failureSaves++; },
+  });
+  assert.equal(genericFailure.text, COMMAND_FAILED);
+  assert.ok(!genericFailure.text.includes(privateSpeech));
+  assert.ok(!genericFailure.text.includes("private clipboard detail"));
+  const unavailableSave = await handle({ text: `Ну-ка, сохрани ${privateSpeech}`, context: appContext }, {
+    generate: async () => ({ unavailable: true }),
+  }, {
+    readClipboard: async () => "приватный буфер",
+    saveRaw: async () => { failureSaves++; },
+  });
+  assert.equal(unavailableSave.text, COMMAND_UNAVAILABLE);
+  assert.ok(!unavailableSave.text.includes(privateSpeech));
+  assert.ok(!unavailableSave.text.includes("приватный буфер"));
+  assert.equal(failureSaves, 0);
+  assert.equal(noCalls, 2);
+  assert.equal((await handle({ text: "Ну-ка, сохрани", context: appContext }, noCallTransport, {
+    readClipboard: async () => { throw new UserError("Буфер обмена недоступен."); },
+    saveRaw: async () => { noCalls++; },
+  })).text, "Буфер обмена недоступен.");
+});
+
+test("save command accepts 20000-character speech with the command prefix and refuses 20001 after routing", async () => {
+  const speech20000 = "а".repeat(20000);
+  let generated = 0;
+  let saved = 0;
+  let seenPrompt = "";
+  const transport = {
+    generate: async route => {
+      generated++;
+      seenPrompt = route.prompt;
+      return { text: '{"text":"ok","tags":["raw"]}' };
+    },
+  };
+  const ok = await handle({ text: `Ну-ка, сохрани ${speech20000}`, context: appContext }, transport, {
+    readClipboard: async () => "",
+    saveRaw: async () => { saved++; },
+    now: 0,
+    timeZone: "UTC",
+  });
+  assert.equal(ok.text, "Сохранено в INBOX_RAW.md (1970-01-01 00:00:00).");
+  assert.equal(generated, 1);
+  assert.equal(saved, 1);
+  assert.ok(seenPrompt.includes(speech20000));
+
+  let calls = 0;
+  let saves = 0;
+  for (const length of [20001, 23000]) {
+    const tooLong = await handle({ text: `Ну-ка, сохрани ${"а".repeat(length)}`, context: appContext }, {
+      generate: async () => { calls++; return { text: '{"text":"ok","tags":[]}' }; },
+    }, { readClipboard: async () => "", saveRaw: async () => { saves++; } });
+    assert.equal(tooLong.text, "Текст для сохранения больше 20000 символов.");
+  }
+  assert.equal(calls, 0);
+  assert.equal(saves, 0);
+});
+
 test("prefix variants, a technical word starting like the prefix, and unknown commands", () => {
   for (const prefix of ["Ну-ка,", "нука", "Ну ка", "  НУ–КА: "]) {
     assert.equal(resolveRoute(`${prefix} переведи проверь`, appContext).action, "translate");
@@ -221,7 +585,7 @@ test("help is local, works in either form and with punctuation, and never calls 
   for (const text of ["Ну-ка, команда", "Ну-ка, команды", "нука команда.", "Ну ка, команды!"]) {
     assert.equal((await handle({ text, context: appContext }, spy)).text, HELP_TEXT, text);
   }
-  for (const token of ["переведи", "смайл", "смайл история", "дело", "LinkedIn", "по-русски", "LinkedIn Jargon", "перефразируй", "кратко", "отформатируй", "Unicode", "отвечай", "что от меня хотят", "анекдот", "команда", "Ctrl+NumPad 1"]) assert.ok(HELP_TEXT.includes(token), token);
+  for (const token of ["переведи", "смайл", "смайл история", "дело", "LinkedIn", "по-русски", "LinkedIn Jargon", "перефразируй", "кратко", "коротко", "подробнее", "объясняй", "as is", "сохрани", "действуй", "стоп", "план", "build", "review", "взбодрись", "сильно взбодрись", "отформатируй", "Unicode", "отвечай", "что от меня хотят", "анекдот", "команда", "Ctrl+NumPad 1"]) assert.ok(HELP_TEXT.includes(token), token);
   assert.doesNotMatch(HELP_TEXT, /Ну-ка, почисти/);
   assert.doesNotMatch(HELP_TEXT, /Ну-ка, объясни/);
   assert.match(HELP_TEXT, /Справка \(работает всегда, даже без OpenCode\)/);
@@ -238,7 +602,7 @@ test("task command validates model JSON, calls saver once, and keeps original on
   const route = resolveRoute(original, appContext);
   assert.equal(route.action, "task");
   assert.equal(route.input, "изучить Obsidian и Notion");
-  const good = '```json\n{"slug":"Obsidian Setup!","title":"## Изучить Obsidian","description":"Найти живые плагины.  Импортировать данные."}\n```';
+  const good = '```json\n{"slug":"Obsidian Setup!","title":"## Изучить Obsidian","description":"Найти живые плагины.  Импортировать данные.","tags":["#Blood","lib","🔥","плохой тег","#blood"]}\n```';
   let calls = 0;
   let saved = null;
   const transport = { generate: async r => { calls++; assert.deepEqual(r, route); return { text: good }; } };
@@ -250,7 +614,7 @@ test("task command validates model JSON, calls saver once, and keeps original on
       return { anchor: "obsidian_setup_1", title: task.title };
     },
   });
-  assert.deepEqual(saved, { slug: "obsidian_setup", title: "Изучить Obsidian", description: "Найти живые плагины. Импортировать данные." });
+  assert.deepEqual(saved, { slug: "obsidian_setup", title: "Изучить Obsidian", description: "Найти живые плагины. Импортировать данные.", tags: ["#todo", "#blood", "#lib", "🔥"] });
   assert.equal(result.text, "☑️ 2026-12-20T10:15 ┼ obsidian_setup_1 ┼ Изучить Obsidian");
   assert.equal(calls, 1);
 
@@ -270,8 +634,24 @@ test("task command validates model JSON, calls saver once, and keeps original on
   })).text, "☑️ 2026-12-20T10:15 ┼ task_1 ┼ t");
   assert.throws(() => parseTaskResult('{"slug":"x","title":"### ","description":"d"}'));
   assert.deepEqual(parseTaskResult('{"slug":"x","title":"[Заголовок](javascript:bad)","description":"Текст ![img](http://evil) <b>жирный</b> [ссылка](http://evil)"}'), {
-    slug: "x", title: "Заголовок", description: "Текст img жирный ссылка",
+    slug: "x", title: "Заголовок", description: "Текст img жирный ссылка", tags: ["#todo"],
   });
+  assert.deepEqual(parseTaskResult('{"slug":"x","title":"t","description":"d","tags":["#c++","a_b-1","1","кириллица","🔥","😀","😎","😭"]}'), {
+    slug: "x", title: "t", description: "d", tags: ["#todo", "#c++", "#a_b-1", "#1", "🔥", "😀", "😎"],
+  });
+  assert.deepEqual(parseTaskResult('{"slug":"x","title":"t","description":"d","tags":["#inferred"]}', "Сделать docs теги docs release и #lib"), {
+    slug: "x", title: "t", description: "d", tags: ["#todo", "#docs", "#release", "#lib", "#inferred"],
+  });
+  assert.deepEqual(parseTaskResult('{"slug":"x","title":"t","description":"d","tags":["#inferred"]}', "Fix tagging in Kafka"), {
+    slug: "x", title: "t", description: "d", tags: ["#todo", "#inferred"],
+  });
+  let explicitTask = null;
+  await handle({ text: "Ну-ка, дело docs теги docs release", context: appContext }, {
+    generate: async () => ({ text: '{"slug":"x","title":"t","description":"d","tags":["#inferred"]}' }),
+  }, {
+    saveTask: async task => { explicitTask = task; return { anchor: "x_1", title: task.title }; },
+  });
+  assert.deepEqual(explicitTask.tags, ["#todo", "#docs", "#release", "#inferred"]);
 });
 
 test("task command uses the real default appender with inboxPath and deadline options", async () => {
@@ -288,8 +668,8 @@ test("task command uses the real default appender with inboxPath and deadline op
     });
     assert.equal(result.text, "☑️ 2026-12-21T02:30 ┼ real_task_1 ┼ Проверить запись");
     const content = await readFile(file, "utf8");
-    assert.equal(content, "existing note\n\n##☐ 2026-12-21T02:30 ┼ real_task_1 ┼ Проверить запись\n\nЗаписать через реальный writer.\n");
-    assert.ok(content.endsWith("\n\nЗаписать через реальный writer.\n"));
+    assert.equal(content, "existing note\n\n##☐ 2026-12-21T02:30 ┼ real_task_1 ┼ Проверить запись\n\nЗаписать через реальный writer.\nТеги: #todo\n");
+    assert.ok(content.endsWith("\n\nЗаписать через реальный writer.\nТеги: #todo\n"));
     await assert.rejects(readFile(join(dir, ".INBOX.md.lock"), "utf8"), error => error.code === "ENOENT");
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -332,16 +712,17 @@ test("appendTask writes once, preserves existing notes, separates entries and pi
       createdAt: "2026-12-20T13:45",
     });
     assert.equal(first.anchor, "obsidian_setup_1");
-    assert.equal(await readFile(file, "utf8"), "##☐ 2026-12-20T13:45 ┼ obsidian_setup_1 ┼ Изучить Obsidian\n\nНайти плагины.\n");
+    assert.equal(await readFile(file, "utf8"), "##☐ 2026-12-20T13:45 ┼ obsidian_setup_1 ┼ Изучить Obsidian\n\nНайти плагины.\nТеги: #todo\n");
 
-    const second = await appendTask({ slug: "obsidian_setup", title: "Второе дело", description: "Проверить календарь." }, file, {
+    const second = await appendTask({ slug: "obsidian_setup", title: "Второе дело", description: "Проверить календарь.", tags: ["#blood", "lib", "#blood", "🔥"] }, file, {
       createdAt: "2026-12-20T13:45",
     });
     assert.equal(second.anchor, "obsidian_setup_2");
+    assert.deepEqual(second.tags, ["#todo", "#blood", "#lib", "🔥"]);
     const content = await readFile(file, "utf8");
     assert.equal(content.match(/obsidian_setup_1/g).length, 1);
-    assert.ok(content.includes("##☐ 2026-12-20T13:45 ┼ obsidian_setup_1 ┼ Изучить Obsidian\n\nНайти плагины.\n"));
-    assert.ok(content.endsWith("\n##☐ 2026-12-20T13:45 ┼ obsidian_setup_2 ┼ Второе дело\n\nПроверить календарь.\n"));
+    assert.ok(content.includes("##☐ 2026-12-20T13:45 ┼ obsidian_setup_1 ┼ Изучить Obsidian\n\nНайти плагины.\nТеги: #todo\n"));
+    assert.ok(content.endsWith("\n##☐ 2026-12-20T13:45 ┼ obsidian_setup_2 ┼ Второе дело\n\nПроверить календарь.\nТеги: #todo #blood #lib 🔥\n"));
     await assert.rejects(appendTask({ slug: "x", title: "t", description: "d" }, join(dir, "missing.md")));
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -536,7 +917,7 @@ test("buffer text and URL reach the command once; inline text and raw context ne
 
   // Task and emoji work through the same buffer source.
   assert.equal((await handle({ text: "Ну-ка, дело буфер", context: appContext }, transport, options)).text, "☑️ 2026-12-20T10:15 ┼ from_buffer_1 ┼ Из буфера");
-  assert.deepEqual(savedTask, { slug: "from_buffer", title: "Из буфера", description: "Сделать дело." });
+  assert.deepEqual(savedTask, { slug: "from_buffer", title: "Из буфера", description: "Сделать дело.", tags: ["#todo"] });
 
   // Raw/non-GUI context never reads clipboard.
   const before = reads;
@@ -884,6 +1265,14 @@ test("a spawned helper with no service registration returns the exact original a
   } finally {
     await rm(isolated, { recursive: true, force: true });
   }
+});
+
+test("spawned helper accepts launcher-sized CJK save request and returns the size error", async () => {
+  const input = JSON.stringify({ text: `Ну-ка, сохрани ${"中".repeat(21900)}`, context: appContext });
+  assert.ok(Buffer.byteLength(input) > 65536);
+  const result = spawnSync(node, [helper], { input, encoding: "utf8", timeout: 6000, windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { text: "Текст для сохранения больше 20000 символов." });
 });
 
 async function mockService(handler) {

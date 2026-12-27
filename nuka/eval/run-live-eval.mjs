@@ -22,7 +22,7 @@ import { resolveRoute } from "../app/nuka/routing/route.mjs";
 import { SYNTHETIC_CASES } from "./synthetic-cases.mjs";
 
 const CONTEXT = Object.freeze({ source: "dictation", application: "opencode-desktop" });
-const FORBIDDEN_LIVE_ACTIONS = new Set(["task"]);
+const FORBIDDEN_LIVE_ACTIONS = new Set(["task", "save_raw"]);
 
 function sameModel(actual, expected) {
   return actual?.providerID === expected?.providerID
@@ -92,6 +92,7 @@ export const FAIL_CLOSED_HOOKS = Object.freeze({
   readClipboard: async () => { throw new Error("Live eval must not read the clipboard"); },
   fetchPage: async () => { throw new Error("Live eval must not fetch pages"); },
   saveTask: async () => { throw new Error("Live eval must not write INBOX"); },
+  saveRaw: async () => { throw new Error("Live eval must not write INBOX_RAW"); },
 });
 
 const COMMAND_FAILURES = new Set([COMMAND_FAILED, COMMAND_TIMEOUT, COMMAND_UNAVAILABLE, COMMAND_MODEL_FAILED, COMMAND_INVALID_REPLY]);

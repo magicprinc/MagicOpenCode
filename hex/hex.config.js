@@ -15,6 +15,10 @@ const run = promisify(execFile);
 const NODE = "node";
 const HELPER = "C:\\opt\\zi_infra\\MagicOpenCode\\nuka\\app\\nuka\\bridge.mjs";
 const MAX_INPUT_CHARS = 20000;
+// Mirror nuka/routing/route.mjs MAX_REQUEST_CHARS: reserve room for the spoken
+// command prefix; the helper enforces the payload limit after routing.
+const MAX_REQUEST_CHARS = MAX_INPUT_CHARS + 2048;
+const SAVE_COMMAND_PREFIX = /^\s*ну[\s—–-]*ка(?=$|[\s,:;.!?—–-])[\s,:;.!?—–-]*сохрани(?=$|[\s,:;.!?—–-])/iu;
 
 export default defineHexConfig({
   transformations: {
@@ -23,8 +27,11 @@ export default defineHexConfig({
       description: "Чистит обычную диктовку и выполняет команды «Ну-ка» через работающий OpenCode",
       timeout: 30000,
       transform: async (text, context) => {
-        if (context?.source !== "dictation" || typeof context.application !== "string" || !context.application.trim() || text.length > MAX_INPUT_CHARS) {
+        if (context?.source !== "dictation" || typeof context.application !== "string" || !context.application.trim()) {
           return text;
+        }
+        if (text.length > MAX_REQUEST_CHARS) {
+          return SAVE_COMMAND_PREFIX.test(text) ? `Текст для сохранения больше ${MAX_INPUT_CHARS} символов.` : text;
         }
         try {
           const { stdout } = await run(NODE, [HELPER], {

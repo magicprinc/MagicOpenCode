@@ -1,8 +1,10 @@
 // Pure helpers for the web-grounded «Ну-ка, отвечай» command: one search query,
 // a bounded deduplicated source list, and citation verification after generation.
 import { normalizeSearchText } from "./search-query.mjs";
+import { extractSingleHttpUrl } from "../inputs/http-url.mjs";
 
 export const MAX_ANSWER_QUERY_CHARS = 300;
+export const MAX_PLAN_SEARCH_QUERY_CHARS = 240;
 export const MAX_ANSWER_SOURCES = 5;
 export const MAX_ANSWER_SOURCE_CHARS = 1200;
 export const MAX_CITATION_URL_CHARS = 2048;
@@ -13,6 +15,24 @@ export const MAX_CITATION_URL_CHARS = 2048;
  */
 export function answerQuery(question) {
   return normalizeSearchText(question, MAX_ANSWER_QUERY_CHARS);
+}
+
+/**
+ * Derive a public-safe search query for «план»: URL-only input never becomes
+ * a search query, and URLs, emails and token-like strings are removed before
+ * the remaining draft words are compacted.
+ * @param {unknown} draft
+ * @returns {string}
+ */
+export function planSearchQuery(draft) {
+  if (typeof draft !== "string") return "";
+  if (extractSingleHttpUrl(draft)) return "";
+  const scrubbed = draft
+    .replace(/https?:\/\/[^\s<>]+/giu, " ")
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu, " ")
+    .replace(/\b(?:sk|ghp|gho|ghu|ghs|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{8,}\b/gu, " ")
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, " ");
+  return normalizeSearchText(scrubbed, MAX_PLAN_SEARCH_QUERY_CHARS);
 }
 
 /**

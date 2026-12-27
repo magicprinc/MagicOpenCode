@@ -1,15 +1,29 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { resolveRoute, buildPrompt, MAX_INPUT_CHARS } from "./routing/route.mjs";
+import { resolveRoute, buildPrompt, MAX_INPUT_CHARS, MAX_REQUEST_CHARS } from "./routing/route.mjs";
 import { isEmojiSequence } from "./routing/emoji.mjs";
-import { normalizeCleanupText } from "./routing/cleanup.mjs";
+import { normalizeCleanupText, normalizeAsIsText } from "./routing/cleanup.mjs";
 import { createTransport, MODEL_TIMEOUT_MS } from "./opencode/opencode.mjs";
-import { appendTask, parseTaskResult, INBOX_PATH } from "./inbox/inbox.mjs";
+import { appendTask, parseTaskResult, appendRawEntry, INBOX_PATH, INBOX_RAW_PATH } from "./inbox/inbox.mjs";
 import { readClipboardText, extractSingleHttpUrl, UserError } from "./inputs/argument.mjs";
-import { buildJokePrompt, buildAnswerPrompt, buildActionItemsPrompt } from "./routing/prompts.mjs";
+import {
+  buildJokePrompt,
+  buildAnswerPrompt,
+  buildActionItemsPrompt,
+  buildPlanBriefPrompt,
+  buildSaveRawPrompt,
+  buildLocalCommandText,
+} from "./routing/prompts.mjs";
 import { currentTimeContext } from "./routing/temporal.mjs";
 import { jokeQueries, selectJokeCandidates, selectJokeReply } from "./commands/joke.mjs";
-import { answerQuery, selectAnswerSources, filterAnswerCitations } from "./commands/research.mjs";
+import { answerQuery, planSearchQuery, selectAnswerSources, filterAnswerCitations } from "./commands/research.mjs";
+import {
+  MAX_SAVE_RAW_CHARS,
+  parseSaveRawResult,
+  formatRawTimestamp,
+  extractHttpUrls,
+  formatSaveRawEntry,
+} from "./commands/save-raw.mjs";
 
 // Main helper pipeline for one dictation: route → resolve clipboard/URL →
 // one model call (or local append) → validated text for Hex to paste.
@@ -28,19 +42,28 @@ export const COMMAND_INVALID_REPLY = "Модель вернула некорре
 export const HELP_TEXT = [
   "Команды (нужен запущенный OpenCode):",
   "• Ну-ка, переведи / перевод / перевести <текст> — перевести на технический английский.",
-  "• Ну-ка, по-русски / объясни <текст> — перевести на русский и понятно объяснить; понимает LinkedIn Jargon и термины.",
+  "• Ну-ка, по-русски / объясни / объясняй <текст> — что это, как работает и почему важно; понимает LinkedIn Jargon и термины.",
   "• Ну-ка, перефразируй / переформулируй <текст> — вежливо и солидно переписать фразу.",
-  "• Ну-ка, кратко / саммари <текст> — краткое summary текста или страницы по ссылке.",
+  "• Ну-ка, кратко / коротко / саммари / summary <текст> — краткое summary текста или страницы по ссылке.",
+  "• Ну-ка, подробнее <тезис> — развернуть короткую мысль в понятный текст для коллег.",
+  "• Ну-ка, as is / asys / asis / асыз <текст> — минимальная правка орфографии и грамматики, без перевода и финального знака.",
   "• Ну-ка, отформатируй / форматируй <текст> — почистить и красиво отформатировать текст.",
   "• Ну-ка, смайл / смайлик / эмоджи <описание> — вернуть 1–8 эмодзи.",
   "• Ну-ка, смайл история <мини-история> — креативно перевести историю в 1–8 эмодзи.",
   "• Ну-ка, Unicode <описание> — вернуть один Unicode-символ.",
-  "• Ну-ка, дело / задача <описание> — добавить дело в INBOX.md и вернуть его уникальный номер (Anchor Label).",
+  "• Ну-ка, дело / задача <описание> — добавить дело в INBOX.md с тегами и вернуть уникальный номер (Anchor Label).",
+  "• Ну-ка, сохрани <текст> — сохранить речь и буфер обмена в INBOX_RAW.md с тегами.",
   "• Ну-ка, LinkedIn <фраза> — превратить обычную фразу в серьёзный, правдоподобный LinkedIn/HR-пост.",
   "• Ну-ка, отвечай / ответь <вопрос> — кратко ответить, при необходимости с поиском в интернете.",
   "• Ну-ка, что от меня хотят? <текст> — выделить действия, сроки и открытые вопросы.",
   "• Ну-ка, анекдот <ситуация> — найти подходящий анекдот на русских сайтах или вернуть мудрую мысль.",
-  "• Вместо текста можно сказать «буфер»: возьмёт текст или ссылку из буфера обмена.",
+  "• Ну-ка, действуй <задача> — сформулировать команду для голосового агента.",
+  "• Ну-ка, стоп — вставить просьбу безопасно приостановить работу (не отменяет процесс).",
+  "• Ну-ка, план <черновик> — дополнить мысль с веб-поиском и дать задание агенту для плана.",
+  "• Ну-ка, build / билд / спланируй сам / сделай <черновик> — составить план-задание исполнителю.",
+  "• Ну-ка, review / ревью <черновик> — задание независимому ревьюеру.",
+  "• Ну-ка, взбодрись / сильно взбодрись — короткая или усиленная директива агенту.",
+  "• Вместо текста можно сказать «буфер»: возьмёт текст или ссылку из буфера обмена; для as is, сохрани и черновиков заданий ссылка остаётся текстом.",
   "",
   "Справка (работает всегда, даже без OpenCode):",
   "• Ну-ка, команда или Ну-ка, команды — этот список.",
@@ -51,7 +74,10 @@ export const HELP_TEXT = [
 
 export { isEmojiSequence };
 
-const MAX_STDIN_BYTES = 65536;
+// Align with the launcher-accepted JSON envelope: MAX_REQUEST_CHARS UTF-16
+// code units can take up to 3 UTF-8 bytes each (BMP/CJK) plus JSON overhead.
+const MAX_STDIN_BYTES = MAX_REQUEST_CHARS * 3 + 8 * 1024;
+const LITERAL_CLIPBOARD_ACTIONS = new Set(["as_is", "act", "plan_brief", "build_brief", "review_brief"]);
 const SYMBOL_SEGMENTER = new Intl.Segmenter("und", { granularity: "grapheme" });
 const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
 const SYMBOL_BASE = /[\p{L}\p{N}\p{P}\p{S}]/u;
@@ -120,6 +146,62 @@ async function handleWebCommand(route, original, transport, queries, selectSourc
   return result ? { text: result } : failed(route, original, COMMAND_INVALID_REPLY);
 }
 
+async function handleSaveRaw(route, original, transport, readClipboard, saveRaw, { deadlineAt, now, timeZone }) {
+  const speech = typeof route.input === "string" ? route.input.trim() : "";
+  let clipboard = "";
+  try {
+    clipboard = String(await readClipboard() ?? "").trim();
+  } catch (error) {
+    if (!(error instanceof UserError && error.message === "Буфер обмена пуст.")) {
+      return { text: error instanceof UserError ? error.message : COMMAND_FAILED };
+    }
+  }
+  if (!speech && !clipboard) return { text: "Нечего сохранять: нет текста и буфера обмена." };
+  if (speech.length + clipboard.length > MAX_SAVE_RAW_CHARS) {
+    return { text: `Текст для сохранения больше ${MAX_SAVE_RAW_CHARS} символов.` };
+  }
+  let response;
+  try {
+    response = await transport.generate({ ...route, prompt: buildSaveRawPrompt(speech, clipboard) });
+  } catch (error) {
+    return failedByError(route, original, error);
+  }
+  // Never echo the private transcript when the model service is unavailable.
+  if (response?.unavailable) return { text: COMMAND_UNAVAILABLE };
+  let parsed;
+  try {
+    parsed = parseSaveRawResult(response?.text, speech);
+  } catch {
+    return failed(route, original, COMMAND_INVALID_REPLY);
+  }
+  const cleanedSpeech = speech ? (parsed.text || speech) : "";
+  const links = Array.from(new Set([...extractHttpUrls(cleanedSpeech), ...extractHttpUrls(clipboard)]));
+  const clipboardOnlyLinks = clipboard !== ""
+    && extractHttpUrls(clipboard).length > 0
+    && clipboard.replace(/https?:\/\/[^\s<>]+/giu, "").trim() === "";
+  const clipboardBody = clipboardOnlyLinks ? "" : clipboard;
+  const description = links.length > 0
+    ? (cleanedSpeech || clipboard.replace(/https?:\/\/[^\s<>]+/giu, " ").replace(/\s+/gu, " ").trim())
+    : "";
+  const timestamp = formatRawTimestamp(new Date(now), timeZone ? { timeZone } : {});
+  const block = formatSaveRawEntry({
+    timestamp,
+    text: cleanedSpeech,
+    clipboard: clipboardBody,
+    links,
+    description,
+    tags: parsed.tags,
+  });
+  try {
+    // Confirmation is returned only after the append succeeds; note content is
+    // never echoed into the focused field.
+    await saveRaw(block, { deadlineAt });
+  } catch {
+    return failed(route, original, COMMAND_FAILED);
+  }
+  return { text: `Сохранено в INBOX_RAW.md (${timestamp}).` };
+}
+
 async function handleTask(route, original, transport, saveTask, deadlineAt, createdAt) {
   const fallback = route.source === "clipboard" ? COMMAND_FAILED : original;
   let response;
@@ -131,7 +213,7 @@ async function handleTask(route, original, transport, saveTask, deadlineAt, crea
   if (response?.unavailable) return unavailable(route, original);
   let task;
   try {
-    task = parseTaskResult(response?.text);
+    task = parseTaskResult(response?.text, route.input);
   } catch {
     return failed(route, original, COMMAND_INVALID_REPLY);
   }
@@ -153,7 +235,9 @@ async function handleTask(route, original, transport, saveTask, deadlineAt, crea
  */
 export async function handle(request, transport, {
   saveTask,
+  saveRaw,
   inboxPath = INBOX_PATH,
+  inboxRawPath = INBOX_RAW_PATH,
   readClipboard = readClipboardText,
   fetchPage = fetchWebPage,
   deadlineAt = Date.now() + MODEL_TIMEOUT_MS,
@@ -163,19 +247,53 @@ export async function handle(request, transport, {
   // The default saver keeps inboxPath in the second argument and passes the
   // command deadline as appendTask's third argument.
   const save = saveTask ?? ((task, options) => appendTask(task, inboxPath, options));
+  const saveRawNote = saveRaw ?? ((block, options) => appendRawEntry(block, inboxRawPath, options));
   const currentTime = currentTimeContext(new Date(now), timeZone ? { timeZone } : {});
   const { text, context } = request;
-  if (typeof text === "string" && text.length > MAX_INPUT_CHARS) return { text };
+  if (typeof text === "string" && text.length > MAX_REQUEST_CHARS) {
+    if (resolveRoute(text, context).action === "save_raw") {
+      return { text: `Текст для сохранения больше ${MAX_INPUT_CHARS} символов.` };
+    }
+    return { text };
+  }
   let route = resolveRoute(text, context);
   if (route.kind === "passthrough") return { text };
   if (route.kind === "help") return { text: HELP_TEXT };
+  // The command envelope may push the transcript past MAX_INPUT_CHARS; enforce
+  // the payload limit only on the extracted argument, never silently.
+  if (route.action === "save_raw" && typeof route.input === "string" && route.input.length > MAX_INPUT_CHARS) {
+    return { text: `Текст для сохранения больше ${MAX_INPUT_CHARS} символов.` };
+  }
+  if (route.kind === "model" && route.source === "inline"
+    && typeof route.input === "string" && route.input.length > MAX_INPUT_CHARS) {
+    return { text };
+  }
+
+  if (route.kind === "local") {
+    let input = route.input ?? "";
+    if (route.source === "clipboard") {
+      try {
+        input = String(await readClipboard()).trim();
+        if (!input) throw new UserError("Буфер обмена пуст.");
+        if (input.length > MAX_INPUT_CHARS) throw new UserError(`Текст из буфера больше ${MAX_INPUT_CHARS} символов.`);
+      } catch (error) {
+        return { text: error instanceof UserError ? error.message : COMMAND_FAILED };
+      }
+    }
+    return { text: buildLocalCommandText(route.action, input) };
+  }
+  if (route.action === "save_raw") {
+    return handleSaveRaw(route, text, transport, readClipboard, saveRawNote, { deadlineAt, now, timeZone });
+  }
 
   if (route.source === "clipboard") {
     try {
       const clipboard = String(await readClipboard()).trim();
       if (!clipboard) throw new UserError("Буфер обмена пуст.");
       const url = extractSingleHttpUrl(clipboard);
-      const input = url ? await fetchPage(url.href, { deadlineAt }) : clipboard;
+      const input = url && !LITERAL_CLIPBOARD_ACTIONS.has(route.action)
+        ? await fetchPage(url.href, { deadlineAt })
+        : clipboard;
       if (input.length > MAX_INPUT_CHARS) {
         throw new UserError(`Текст из буфера больше ${MAX_INPUT_CHARS} символов.`);
       }
@@ -201,6 +319,22 @@ export async function handle(request, transport, {
       (raw, sources) => filterAnswerCitations(typeof raw === "string" ? raw : "", sources),
     );
   }
+  if (route.action === "plan_brief") {
+    // Clipboard drafts may hold private customer context; never forward them
+    // to the search provider automatically. URLs still stay in the prompt.
+    const query = route.source === "clipboard" ? "" : planSearchQuery(route.input);
+    return handleWebCommand(
+      route,
+      text,
+      transport,
+      query ? [query] : [],
+      selectAnswerSources,
+      (input, sources) => buildPlanBriefPrompt(input, sources, currentTime),
+    );
+  }
+  if (route.action === "as_is" && extractSingleHttpUrl(route.input)) {
+    return { text: route.input.trim() };
+  }
 
   let response;
   try {
@@ -217,6 +351,7 @@ export async function handle(request, transport, {
     || (route.action === "unicode" && !isSingleSymbol(result))) {
     return failed(route, text, COMMAND_INVALID_REPLY);
   }
+  if (route.action === "as_is") return { text: normalizeAsIsText(result) };
   if (route.action === "cleanup" && route.source === "inline") {
     return { text: normalizeCleanupText(route.input, result) };
   }

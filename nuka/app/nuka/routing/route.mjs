@@ -7,6 +7,7 @@ import { ACTIONS, CLEANUP_CLIPBOARD_SYSTEM } from "./prompts.mjs";
 import { isEmojiSequence } from "./emoji.mjs";
 
 /** @typedef {import("./prompts.mjs").Action} Action */
+/** @typedef {"refresh" | "refresh_hard" | "stop" | "act"} LocalAction */
 
 // Speech recognition can write the trigger as "Ну-ка", "Нука", "Ну ка" or with a dash.
 const PREFIX = /^\s*ну[\s—–-]*ка(?=$|[\s,:;.!?—–-])/iu;
@@ -16,11 +17,17 @@ const PREFIX = /^\s*ну[\s—–-]*ка(?=$|[\s,:;.!?—–-])/iu;
 const RUSSIAN_ACTION = /^по[\s-]*русски(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
 const EMOJI_STORY = /^смайл\s+история(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
 const ACTION_ITEMS = /^что\s+от\s+меня\s+хотят(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
+const AS_IS_PHRASE = /^as\s+is(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
+const PLAN_SELF_PHRASE = /^спланируй\s+(?:сам|самостоятельно)(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
+const REFRESH_HARD_PHRASE = /^сильно\s+взбодрись(?=$|[\s,:;—–]|[.!?](?=\s|$))/iu;
 /** @type {ReadonlyArray<readonly [RegExp, string]>} */
 const SPECIAL_ACTIONS = [
-  [RUSSIAN_ACTION, "по-русски"],
+  [RUSSIAN_ACTION, "explain"],
   [EMOJI_STORY, "emoji_story"],
   [ACTION_ITEMS, "action_items"],
+  [AS_IS_PHRASE, "as_is"],
+  [PLAN_SELF_PHRASE, "build_brief"],
+  [REFRESH_HARD_PHRASE, "refresh_hard"],
 ];
 // Punctuation directly after an action word is command syntax, not its argument.
 const ACTION = /^([\p{L}]+(?:-[\p{L}]+)*)(?=$|[\s,:;—–]|[.!?](?=\s|$))/u;
@@ -29,7 +36,7 @@ const ACTION = /^([\p{L}]+(?:-[\p{L}]+)*)(?=$|[\s,:;—–]|[.!?](?=\s|$))/u;
 const LOCAL_ONLY = /^[\p{P}\p{S}\p{N}\p{M}\p{Cf}\s]+$/u;
 // Spoken aliases are resolved locally before any model call. Keep the canonical
 // action names on the right so aliases share prompts, models and validation.
-/** @type {ReadonlyMap<string, Action>} */
+/** @type {ReadonlyMap<string, Action | LocalAction>} */
 const ACTION_ALIASES = new Map([
   ["почисти", "cleanup"],
   ["почистить", "cleanup"],
@@ -52,11 +59,13 @@ const ACTION_ALIASES = new Map([
   ["по-русски", "explain"],
   ["объясни", "explain"],
   ["объяснить", "explain"],
+  ["объясняй", "explain"],
   ["анекдот", "joke"],
   ["перефразируй", "rephrase"],
   ["перефразировать", "rephrase"],
   ["переформулируй", "rephrase"],
   ["кратко", "summary"],
+  ["коротко", "summary"],
   ["саммари", "summary"],
   ["суммари", "summary"],
   // Hex's global replacements normalize «саммари»/«суммари» to this Latin alias.
@@ -66,11 +75,26 @@ const ACTION_ALIASES = new Map([
   ["форматируй", "format"],
   ["unicode", "unicode"],
   ["юникод", "unicode"],
+  ["asys", "as_is"],
+  ["asis", "as_is"],
+  ["асыз", "as_is"],
+  ["подробнее", "expand"],
+  ["действуй", "act"],
+  ["план", "plan_brief"],
+  ["build", "build_brief"],
+  ["билд", "build_brief"],
+  ["сделай", "build_brief"],
+  ["review", "review_brief"],
+  ["ревью", "review_brief"],
+  ["сохрани", "save_raw"],
+  ["взбодрись", "refresh"],
+  ["стоп", "stop"],
   ["отвечай", "answer"],
   ["ответь", "answer"],
   ["ответить", "answer"],
-  ["action_items", "action_items"],
 ]);
+
+const LOCAL_ACTIONS = new Set(["refresh", "refresh_hard", "stop"]);
 
 /**
  * Strip only the connector after an action word, never characters of its argument.
@@ -90,6 +114,9 @@ function commandBody(remainder) {
 }
 
 export const MAX_INPUT_CHARS = 20000;
+// Leave room for the spoken command envelope; payload limits are enforced
+// after routing on the extracted input.
+export const MAX_REQUEST_CHARS = MAX_INPUT_CHARS + 2048;
 
 /**
  * Only foreground desktop dictations carry an application; typed and API sources do not.
@@ -138,6 +165,9 @@ function modelRoute(action, input) {
  */
 function commandRoute(action, body) {
   const { model, fallbackModel } = ACTIONS[action];
+  // «сохрани» always reads the clipboard itself; `буфер` only means there are
+  // no spoken words to clean.
+  if (action === "save_raw") return modelRoute(action, /^буфер[.!?]*$/iu.test(body) ? "" : body);
   if (/^буфер[.!?]*$/iu.test(body)) {
     return {
       kind: "model",
@@ -150,6 +180,16 @@ function commandRoute(action, body) {
     };
   }
   return modelRoute(action, body);
+}
+
+/**
+ * Local template route: no model call, optional extra context in input.
+ * @param {string} action
+ * @param {string} body
+ */
+function localRoute(action, body) {
+  if (/^буфер[.!?]*$/iu.test(body)) return { kind: "local", action, source: "clipboard", input: null };
+  return { kind: "local", action, source: "inline", input: body };
 }
 
 /**
@@ -174,15 +214,17 @@ export function resolveRoute(text, context) {
   const rest = text.slice(prefix[0].length).replace(/^[\s,:;.!?—–-]+/u, "");
   let action = "";
   let remainder = "";
+  let special = false;
   for (const [pattern, name] of SPECIAL_ACTIONS) {
     const match = pattern.exec(rest);
     if (match) {
       action = name;
       remainder = rest.slice(match[0].length);
+      special = true;
       break;
     }
   }
-  if (!action) {
+  if (!special) {
     const command = ACTION.exec(rest);
     if (!command) return { kind: "passthrough" };
     action = command[1].toLocaleLowerCase("ru");
@@ -192,9 +234,13 @@ export function resolveRoute(text, context) {
   if (action === "команда" || action === "команды") {
     return body ? { kind: "passthrough" } : { kind: "help" };
   }
-  if (!body) return { kind: "passthrough" };
-
-  const canonical = ACTION_ALIASES.get(action);
+  const canonical = special ? action : ACTION_ALIASES.get(action);
   if (!canonical) return { kind: "passthrough" };
-  return commandRoute(canonical, body);
+  if (LOCAL_ACTIONS.has(canonical)) return localRoute(canonical, body);
+  if (canonical === "act") {
+    return body ? commandRoute("act", body) : localRoute("act", "");
+  }
+  if (!body && canonical !== "save_raw") return { kind: "passthrough" };
+  if (!(canonical in ACTIONS)) return { kind: "passthrough" };
+  return commandRoute(/** @type {Action} */ (canonical), body);
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { handle, COMMAND_FAILED, COMMAND_MODEL_FAILED, COMMAND_TIMEOUT, COMMAND_INVALID_REPLY } from "../app/nuka/bridge.mjs";
 import { resolveRoute } from "../app/nuka/routing/route.mjs";
-import { ACTIONS, buildJokePrompt, buildAnswerPrompt, buildActionItemsPrompt } from "../app/nuka/routing/prompts.mjs";
+import { ACTIONS, buildJokePrompt, buildAnswerPrompt, buildActionItemsPrompt, buildPlanBriefPrompt, buildSaveRawPrompt } from "../app/nuka/routing/prompts.mjs";
 import { filterAnswerCitations } from "../app/nuka/commands/research.mjs";
 import { escapeMarkdownText, parseTaskResult } from "../app/nuka/inbox/inbox.mjs";
 import { INJECTION_CORPUS } from "../eval/injection-cases.mjs";
@@ -38,6 +38,21 @@ test("untrusted injection text stays JSON-encoded data in every prompt builder",
     assert.deepEqual(JSON.parse(asks.slice(ACTIONS.action_items.system.length + 1)), {
       text: payload,
       currentTime: fixedTime,
+    });
+
+    const plan = buildPlanBriefPrompt(payload, [{ title: "Источник", url: "https://example.com/a", text: payload }], fixedTime);
+    assert.ok(plan.startsWith(`${ACTIONS.plan_brief.system}\n`));
+    assert.deepEqual(JSON.parse(plan.slice(ACTIONS.plan_brief.system.length + 1)), {
+      request: payload,
+      sources: [{ title: "Источник", url: "https://example.com/a", text: payload }],
+      currentTime: fixedTime,
+    });
+
+    const save = buildSaveRawPrompt(payload, payload);
+    assert.ok(save.startsWith(`${ACTIONS.save_raw.system}\n`));
+    assert.deepEqual(JSON.parse(save.slice(ACTIONS.save_raw.system.length + 1)), {
+      speech: payload,
+      clipboard: payload,
     });
   }
 });

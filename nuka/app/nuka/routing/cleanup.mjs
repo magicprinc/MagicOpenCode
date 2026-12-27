@@ -5,6 +5,8 @@
 // Hex's local ASR may already add capitalization/periods before Nuka sees the
 // text, so short-input detection relies on word count, not source punctuation.
 
+import { extractSingleHttpUrl } from "../inputs/http-url.mjs";
+
 const WORD = /[\p{L}\p{N}]+(?:[-'’][\p{L}\p{N}]+)*/gu;
 const TRAILING_SENTENCE_PUNCTUATION = /[\s.!?,;:…]+$/u;
 const QUESTION_OR_EXCLAMATION_END = /[?!]$/u;
@@ -60,4 +62,20 @@ export function normalizeCleanupText(input, output) {
   // Explicit source punctuation wins over a model-added or missing final mark;
   // for a plain source marker only model-returned explicit marks survive above.
   return sourceSuffix ? `${stripped}${sourceSuffix}` : stripped;
+}
+
+/**
+ * Minimal «as is» output: keep internal punctuation/casing from the model, but
+ * remove any final sentence punctuation as requested for inline insertion.
+ * @param {string} output
+ * @returns {string}
+ */
+export function normalizeAsIsText(output) {
+  const trimmed = typeof output === "string" ? output.trim() : "";
+  if (!trimmed) return trimmed;
+  // A standalone URL is a literal, not prose: keep valid trailing punctuation
+  // such as `!` that belongs to the URL itself.
+  if (extractSingleHttpUrl(trimmed)) return trimmed;
+  const stripped = trimmed.replace(/[\s.,;:!?…]+$/u, "");
+  return stripped || trimmed;
 }

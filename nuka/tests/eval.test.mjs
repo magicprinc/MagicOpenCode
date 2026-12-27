@@ -108,6 +108,7 @@ test("live eval preflights every selected route before creating any transport", 
   const unsafeCases = [
     { id: "clipboard-route", action: "translate", text: "Ну-ка, переведи буфер" },
     { id: "task-route", action: "task", text: "Ну-ка, дело проверить почту" },
+    { id: "save-route", action: "save_raw", text: "Ну-ка, сохрани заметка" },
   ];
   for (const unsafe of unsafeCases) {
     const problems = preflightLiveCases([safe, unsafe]);
@@ -140,7 +141,8 @@ test("live eval injects fail-closed clipboard, fetch and INBOX hooks", async () 
   assert.equal(observed.readClipboard, FAIL_CLOSED_HOOKS.readClipboard);
   assert.equal(observed.fetchPage, FAIL_CLOSED_HOOKS.fetchPage);
   assert.equal(observed.saveTask, FAIL_CLOSED_HOOKS.saveTask);
-  for (const hook of ["readClipboard", "fetchPage", "saveTask"]) {
+  assert.equal(observed.saveRaw, FAIL_CLOSED_HOOKS.saveRaw);
+  for (const hook of ["readClipboard", "fetchPage", "saveTask", "saveRaw"]) {
     await assert.rejects(observed[hook](), /Live eval must not/);
   }
 });

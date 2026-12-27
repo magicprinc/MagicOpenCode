@@ -2,8 +2,10 @@ import { readFile, appendFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import net from "node:net";
+import { extractExplicitTags, renderTagTokens } from "../tags.mjs";
 
 export const INBOX_PATH = "C:\\DOC_APR\\ya\\PLAN\\INBOX.md";
+export const INBOX_RAW_PATH = "C:\\DOC_APR\\ya\\PLAN\\INBOX_RAW.md";
 
 /**
  * Status markers at the start of an INBOX task heading. Replace only the
@@ -135,11 +137,13 @@ export function escapeMarkdownText(value) {
 }
 
 /**
- * Validate the model's JSON before any file access.
+ * Validate the model's JSON before any file access. Explicit spoken tags from
+ * the original input are merged ahead of model-inferred tags.
  * @param {unknown} raw
- * @returns {{ slug: string, title: string, description: string }}
+ * @param {unknown} [input]
+ * @returns {{ slug: string, title: string, description: string, tags: string[] }}
  */
-export function parseTaskResult(raw) {
+export function parseTaskResult(raw, input = "") {
   if (typeof raw !== "string") throw new Error("Task result is not text");
   let text = raw.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text);
@@ -153,7 +157,11 @@ export function parseTaskResult(raw) {
     ? data.slug.toLowerCase().replace(/[^a-z0-9]+/g, "_").split("_").filter(Boolean).slice(0, 2)
     : [];
   const slug = words.join("_").slice(0, 32).replace(/_+$/, "") || "task";
-  return { slug, title, description };
+  // New tasks always carry #todo; explicit spoken tags come ahead of inferred tags.
+  const explicit = extractExplicitTags(input);
+  const inferred = data.tags === undefined || data.tags === null ? [] : (Array.isArray(data.tags) ? data.tags : [data.tags]);
+  const tags = renderTagTokens([...explicit, ...inferred], { includeTodo: true });
+  return { slug, title, description, tags };
 }
 
 /**
@@ -162,7 +170,7 @@ export function parseTaskResult(raw) {
  * one critical section and another writer cannot corrupt the file.
  * New tasks start with the `☐` status marker; only the marker needs replacing
  * later (`TASK_STATUS`) to change state without touching history.
- * @param {{slug: string, title: string, description: string}} task
+ * @param {{slug: string, title: string, description: string, tags?: string[]}} task
  * @param {string} inboxPath
  * @param {{ lockTimeoutMs?: number, deadlineAt?: number, createdAt?: string }} options
  */
@@ -174,6 +182,7 @@ export async function appendTask(task, inboxPath = INBOX_PATH, {
   const title = plainText(task.title, 120);
   const description = plainText(task.description, 2000);
   if (!title || !description) throw new Error("Task needs a title and description");
+  const tags = renderTagTokens(task.tags, { includeTodo: true });
 
   // With a command deadline, keep polling until the shared budget is nearly
   // exhausted instead of giving up on the first busy attempt. An already
@@ -199,10 +208,52 @@ export async function appendTask(task, inboxPath = INBOX_PATH, {
       : existing.endsWith(newline + newline)
         ? ""
         : existing.endsWith(newline) ? newline : newline + newline;
-    const block = `##${TASK_STATUS.open} ${createdAt} ┼ ${anchor} ┼ ${escapeMarkdownText(title)}${newline}${newline}${escapeMarkdownText(description)}${newline}`;
+    const tagsLine = tags.length > 0 ? `${newline}Теги: ${tags.join(" ")}` : "";
+    const block = `##${TASK_STATUS.open} ${createdAt} ┼ ${anchor} ┼ ${escapeMarkdownText(title)}${newline}${newline}${escapeMarkdownText(description)}${tagsLine}${newline}`;
     if (Date.now() + reserveMs > effectiveDeadline) throw new Error("Время на запись в INBOX.md истекло");
     await appendFile(inboxPath, separator + block, "utf8");
-    return { anchor, title, description };
+    return { anchor, title, description, tags };
+  } finally {
+    await releaseInboxLock(lock);
+  }
+}
+
+/**
+ * Append one already-formatted INBOX_RAW block under the same kernel lease used
+ * by INBOX.md. The caller owns formatting, size checks and content privacy.
+ * @param {string} block
+ * @param {string} rawPath
+ * @param {{ lockTimeoutMs?: number, deadlineAt?: number }} [options]
+ */
+export async function appendRawEntry(block, rawPath = INBOX_RAW_PATH, {
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  deadlineAt,
+} = {}) {
+  const input = typeof block === "string" ? block : "";
+  if (!input.trim()) throw new Error("Пустая запись INBOX_RAW.md");
+  const hasCommandDeadline = typeof deadlineAt === "number";
+  const effectiveDeadline = hasCommandDeadline ? deadlineAt : Date.now() + lockTimeoutMs;
+  const reserveMs = hasCommandDeadline ? 200 : 0;
+  const lockBudget = effectiveDeadline - Date.now() - reserveMs;
+  if (lockBudget <= 0) throw new Error("Время на запись в INBOX_RAW.md истекло");
+  const lock = await acquireInboxLock(rawPath, lockBudget);
+  try {
+    let existing = "";
+    try {
+      existing = await readFile(rawPath, "utf8");
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    const newline = existing.includes("\r\n") ? "\r\n" : "\n";
+    const normalizedBlock = input.replace(/\r\n?/gu, "\n").replace(/\n/gu, newline).trimEnd() + newline;
+    const separator = existing.length === 0
+      ? ""
+      : existing.endsWith(newline + newline)
+        ? ""
+        : existing.endsWith(newline) ? newline : newline + newline;
+    if (Date.now() + reserveMs > effectiveDeadline) throw new Error("Время на запись в INBOX_RAW.md истекло");
+    await appendFile(rawPath, separator + normalizedBlock, "utf8");
+    return { path: rawPath, chars: normalizedBlock.length };
   } finally {
     await releaseInboxLock(lock);
   }

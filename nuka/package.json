@@ -10,7 +10,7 @@
     "turndown": "7.2.5"
   },
   "scripts": {
-    "test": "node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs tests/config.test.mjs tests/eval.test.mjs tests/prompt-injection.test.mjs",
+    "test": "node --test tests/bridge.test.mjs tests/argument-web.test.mjs tests/joke.test.mjs tests/research.test.mjs tests/save-raw.test.mjs tests/config.test.mjs tests/eval.test.mjs tests/prompt-injection.test.mjs",
     "lint": "biome lint app tests eval && eslint app tests eval",
     "check": "node --check app/nuka/bridge.mjs && biome lint app tests eval && eslint app tests eval"
   }

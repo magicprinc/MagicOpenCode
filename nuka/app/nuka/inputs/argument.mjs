@@ -1,5 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { extractSingleHttpUrl } from "./http-url.mjs";
+
+export { extractSingleHttpUrl };
 
 const run = promisify(execFile);
 const PWSH = "pwsh";
@@ -7,19 +10,6 @@ export const CLIPBOARD_TIMEOUT_MS = 1500;
 
 /** Expected user-facing failures; their message may be pasted instead of raw provider errors. */
 export class UserError extends Error {}
-
-/** A URL is fetched only when the whole trimmed clipboard is one http(s) address. */
-export function extractSingleHttpUrl(text) {
-  if (typeof text !== "string") return null;
-  const trimmed = text.trim();
-  if (!trimmed || /\s/u.test(trimmed)) return null;
-  try {
-    const url = new URL(trimmed);
-    return url.protocol === "http:" || url.protocol === "https:" ? url : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Read the Windows clipboard through a fixed PowerShell 7 command. Dictated
